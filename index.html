@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Zero to Hero: Machine Learning &amp; NLP</title>
+<link rel="stylesheet" href="assets/style.css">
+</head>
+<body>
+<main>
+<div class="content">
+
+<span class="hero-badge">Personal study guide · built June 2026</span>
+<h1>Zero to Hero: Machine Learning &amp; NLP</h1>
+<p class="chapter-meta">From "what is learning, formally?" to the modern LLM stack — a ground-up tour of ML and NLP, cross-checked against the verified literature.</p>
+
+<p>This site is a general ML and NLP background, taught from scratch. It is the companion
+to the transformers/steering deep-dive site: where that one drills vertically into one
+architecture and one research agenda, this one builds the <em>horizontal</em> foundation —
+classical machine learning, the NLP tradition that led to LLMs, and the modern ecosystem
+around them.</p>
+
+<p>It is built around two cross-checked pillars:</p>
+<ul>
+  <li><strong>A complete curriculum</strong> — classical ML, calculus and linear-algebra foundations, the NLP tradition, and the modern LLM stack, each taught with worked numeric examples, checkpoints, and exam-style problem sets so the material is genuinely self-contained.</li>
+  <li><strong>The literature</strong> — ~160 canonical papers and textbooks, each verified against its actual arXiv page or canonical source. Free full-text links throughout (Bishop, ESL, ISLR, Jurafsky &amp; Martin, CS229 notes).</li>
+</ul>
+
+<h2>The learning path</h2>
+
+<p><strong>Part I — ML Foundations</strong> follows the ML-foundations arc: what learning means
+formally, then the classical model zoo, then deep learning and the parts of ML beyond
+prediction.</p>
+
+<div class="card-grid">
+  <a class="card" href="chapters/01-learning-problem.html"><span class="card-num">Chapter 1</span><h3>Math &amp; the Learning Problem</h3><p>Calculus/linear-algebra refresher, ERM, loss–representation–optimization–generalization: the framework everything else plugs into.</p></a>
+  <a class="card" href="chapters/02-linear-regression.html"><span class="card-num">Chapter 2</span><h3>Linear Regression &amp; Optimization</h3><p>Least squares, gradient descent, SGD, Newton's method, convexity and saddle points.</p></a>
+  <a class="card" href="chapters/03-linear-classification.html"><span class="card-num">Chapter 3</span><h3>Linear Classification</h3><p>Perceptron, logistic regression, surrogate losses, softmax and multiclass.</p></a>
+  <a class="card" href="chapters/04-generalization.html"><span class="card-num">Chapter 4</span><h3>Generalization &amp; Regularization</h3><p>Overfitting, bias–variance, ridge, lasso and sparsity, cross-validation, double descent.</p></a>
+  <a class="card" href="chapters/05-kernels-svm.html"><span class="card-num">Chapter 5</span><h3>Kernels &amp; SVMs</h3><p>Nonlinear features, the kernel trick, margins, hard/soft SVM, the dual.</p></a>
+  <a class="card" href="chapters/06-trees-ensembles.html"><span class="card-num">Chapter 6</span><h3>Trees, Forests &amp; Boosting</h3><p>Decision trees and entropy, bagging, random forests, AdaBoost (with the full worked example), XGBoost.</p></a>
+  <a class="card" href="chapters/07-neural-networks.html"><span class="card-num">Chapter 7</span><h3>Neural Networks &amp; Backprop</h3><p>The backprop derivation in three forms, CNNs and convolution arithmetic, why depth works.</p></a>
+  <a class="card" href="chapters/08-training-in-practice.html"><span class="card-num">Chapter 8</span><h3>Training Deep Nets in Practice</h3><p>Adam, schedules, initialization, normalization, dropout — plus PyTorch, mixed precision, distributed training, LoRA.</p></a>
+  <a class="card" href="chapters/09-unsupervised.html"><span class="card-num">Chapter 9</span><h3>Clustering, EM &amp; PCA</h3><p>k-means and its convergence, Gaussian mixtures, the EM algorithm, PCA as top-k eigenvectors.</p></a>
+  <a class="card" href="chapters/10-bandits.html"><span class="card-num">Chapter 10</span><h3>Bandits &amp; Online Decisions</h3><p>Explore vs exploit, regret, epsilon-greedy, UCB and optimism — learning when you choose your own data.</p></a>
+</div>
+
+<p><strong>Part II — Core NLP</strong> follows the core-NLP arc: how machines handle language,
+from bag-of-words to pretrained language models.</p>
+
+<div class="card-grid">
+  <a class="card" href="chapters/11-nlp-text-classification.html"><span class="card-num">Chapter 11</span><h3>NLP &amp; Text Classification</h3><p>What makes language hard, Naive Bayes vs logistic regression, feature engineering, evaluation.</p></a>
+  <a class="card" href="chapters/12-word-vectors.html"><span class="card-num">Chapter 12</span><h3>Word Vectors</h3><p>The distributional hypothesis, word2vec mechanics and gradients, GloVe, analogies and embedded bias.</p></a>
+  <a class="card" href="chapters/13-sequence-labeling.html"><span class="card-num">Chapter 13</span><h3>Sequence Labeling: HMMs &amp; CRFs</h3><p>POS tagging and NER, hidden Markov models, the Viterbi algorithm step by step, CRFs.</p></a>
+  <a class="card" href="chapters/14-language-models-rnns.html"><span class="card-num">Chapter 14</span><h3>Language Models &amp; RNNs</h3><p>n-grams and their sparsity problem, neural LMs, recurrent networks, vanishing gradients.</p></a>
+  <a class="card" href="chapters/15-seq2seq-attention.html"><span class="card-num">Chapter 15</span><h3>Seq2seq, Attention &amp; MT</h3><p>Encoder–decoder models, the original attention mechanism, beam search, BLEU.</p></a>
+  <a class="card" href="chapters/16-transformers-pretraining.html"><span class="card-num">Chapter 16</span><h3>Transformers &amp; Pretraining</h3><p>The architecture in brief, then the pretrain–finetune–prompt paradigm: ELMo, BERT, GPT, T5, in-context learning.</p></a>
+</div>
+
+<p><strong>Part III — The Modern LLM Stack</strong> covers what surrounds the model in
+real systems: how we measure them, ground them, extend them, inspect them, and where they fail.</p>
+
+<div class="card-grid">
+  <a class="card" href="chapters/17-evaluation.html"><span class="card-num">Chapter 17</span><h3>Evaluation &amp; Benchmarks</h3><p>Perplexity to BLEU to LLM-as-judge — metrics, benchmarks, contamination, and how evaluation goes wrong.</p></a>
+  <a class="card" href="chapters/18-retrieval-rag.html"><span class="card-num">Chapter 18</span><h3>Retrieval &amp; RAG</h3><p>BM25, dense retrieval, approximate nearest neighbors, RAG architectures and their evaluation.</p></a>
+  <a class="card" href="chapters/19-agents.html"><span class="card-num">Chapter 19</span><h3>LLM Agents</h3><p>Tool use, ReAct, planning and reflection, agent benchmarks, and documented failure modes.</p></a>
+  <a class="card" href="chapters/20-multimodal.html"><span class="card-num">Chapter 20</span><h3>Multimodal Models</h3><p>ViT, CLIP's contrastive trick, Flamingo/BLIP-2/LLaVA, image tokenization, Whisper.</p></a>
+  <a class="card" href="chapters/21-interpretability.html"><span class="card-num">Chapter 21</span><h3>Interpretability</h3><p>Probing, the attention-is-not-explanation debate, saliency and attribution, faithfulness — the NLP-course view.</p></a>
+  <a class="card" href="chapters/22-risks-safety.html"><span class="card-num">Chapter 22</span><h3>Risks, Bias &amp; Safety</h3><p>Bias and fairness (with the impossibility results), toxicity, hallucination, privacy, adversarial examples, jailbreaks.</p></a>
+</div>
+
+<p><strong>Reference</strong></p>
+<div class="card-grid">
+  <a class="card" href="chapters/23-papers.html"><span class="card-num">Chapter 23</span><h3>Annotated Papers &amp; Resources</h3><p>Every paper and textbook cited on this site, organized by topic with reading tiers.</p></a>
+  <a class="card" href="chapters/24-study-plan.html"><span class="card-num">Chapter 24</span><h3>Study Plan &amp; Practice Index</h3><p>Day-by-day plans, and every homework/quiz/exam problem mapped to the chapter that teaches it.</p></a>
+</div>
+
+<h2>How to study from this site</h2>
+<ul>
+  <li><strong>Two on-ramps.</strong> Going in order (1→24) gives the cleanest build-up. If you're prioritizing NLP, the fast path is 1–4 → 7–8 → 11–16, returning to 5–6, 9–10 later.</li>
+  <li><strong>Do the arithmetic.</strong> Work the examples here by hand — every core concept comes with a tiny numeric example whose steps are spelled out, so reproducing them is the fastest way to internalize the mechanics.</li>
+  <li><strong>Use the practice index.</strong> Chapter 24 maps every homework and exam problem to its chapter; chapter checkpoints point back at the relevant problems.</li>
+  <li><strong>Mind the seam.</strong> Chapters 7–8 (neural nets) are where Part I and Part II meet: the ML and NLP traditions cover the same material with different emphases, and the chapters reconcile them.</li>
+  <li><strong>For transformer depth</strong>, this site deliberately stays brief — the companion site in <code>site/</code> covers attention, the architecture, post-training, and interpretability at full depth.</li>
+</ul>
+
+<div class="box intuition"><div class="box-title">Intuition</div>
+<p>The whole site in one paragraph: machine learning is function-fitting under a contract —
+pick a loss, pick a function class, optimize on training data, and pray (with theory) that it
+generalizes. Part I is that contract negotiated with increasingly expressive function classes:
+lines, kernels, trees, networks. Part II is the special case that ate the field: language,
+where the winning move was to make <em>prediction itself</em> the curriculum (predict the next
+word, the masked word, the translation) so that representation learning comes free. Part III
+is what happens after the models got good: measuring them honestly, bolting on knowledge and
+tools, and confronting the ways they fail. Every chapter is one clause of that story.</p>
+</div>
+
+</div>
+</main>
+<script>window.ROOT='';</script>
+<script src="assets/nav.js"></script>
+</body>
+</html>

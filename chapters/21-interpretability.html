@@ -1,0 +1,423 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>21 · Interpretability — Zero to Hero: ML &amp; NLP</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+  onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'\\(',right:'\\)',display:false}]});"></script>
+</head>
+<body>
+<main>
+<div class="content">
+
+<h1>Interpretability</h1>
+<p class="chapter-meta">Part III · ~45 min read · What this chapter assumes: linear and logistic classification from <a href="03-linear-classification.html">Chapter 3</a>, gradients and backprop from <a href="07-neural-networks.html">Chapter 7</a>, attention and the query/key/value vocabulary from <a href="15-seq2seq-attention.html">Chapter 15</a>, the transformer block and residual stream from <a href="16-transformers-pretraining.html">Chapter 16</a>, and the evaluation mindset from <a href="17-evaluation.html">Chapter 17</a> · What you'll be able to do after: separate <em>faithfulness</em> from <em>plausibility</em> and use it as a lens on every method; design a probe with a control task and read its selectivity; state precisely what each side of the "attention is (not (not)) explanation" debate actually proved; compute and critique LIME, Integrated Gradients, and SHAP attributions; explain influence functions and what breaks them at scale; and place logit lens / induction heads / SAEs on the map.</p>
+
+<p>Every chapter so far has built machines that <em>work</em> — classifiers, sequence models, transformers, retrieval systems. This chapter asks the uncomfortable follow-up question: <em>do we have any idea why they work?</em> Start with exactly this framing — "Can we tell what's going on inside the model when it's making predictions? Can we open up the black box?" — and note immediately that answering it requires a scientific mindset. That phrase is the whole chapter. We are going to treat a trained model the way a biologist treats an organism: poke it, measure it, knock parts out, and never confuse a story that <em>sounds</em> right with one that is actually <em>true</em>.</p>
+
+<p>A slogan worth memorizing frames this: <strong>LLMs are grown, not engineered.</strong> Three tempting-but-wrong intuitions get refuted in turn. "We created LLMs, therefore we understand them" — wrong, unlike a labeled combustion-engine diagram. "We wrote the architecture and the learning algorithm" — but understanding how evolution works doesn't mean you understand the platypus it produced. "We know the numerical operations" — but knowing physics doesn't immediately explain bee flight. We built the <em>training process</em>; the trained weights are a grown artifact we must reverse-engineer.</p>
+
+<p>This chapter takes the NLP view of interpretability, which is broader than the mechanistic-circuits view. We will cover probing, the attention debate, attribution, and influence functions in depth — and end with a short tour of the mechanistic frontier (logit lens, induction heads, sparse autoencoders). If you want the full head-by-head circuit deep dive, that is what <a href="../../site/index.html">the companion transformers site</a> is for; here we keep to the main spine.</p>
+
+<h2>1. Why interpret, and the one distinction that organizes everything</h2>
+
+<p>There are three honest reasons to interpret a model, and they want different things from an explanation:</p>
+
+<ul>
+<li><strong>Debugging.</strong> The model is wrong (or right for the wrong reason) and you need to find out which input feature, training example, or internal component is responsible — so you can fix it. A read/write framing is built for this: read access lets you <em>inspect</em>, write access lets you <em>intervene</em>.</li>
+<li><strong>Trust.</strong> A stakeholder — a doctor, a loan officer, a regulator — must decide whether to act on a prediction. The exam2-practice set poses exactly this scenario: "loan-repayment prediction needing interpretability → recommend a model," and the intended answer leans toward an inherently legible model (a linear model or a shallow tree) precisely because a post-hoc story about a black box may not be trustworthy.</li>
+<li><strong>Science.</strong> We want to know what these systems have learned about language and the world — the "sentiment neuron" and "geometry of truth" results are knowledge for its own sake, treating the LLM as an object of study.</li>
+</ul>
+
+<p>These three goals collide on one fault line, and naming it is the single most useful thing this chapter does.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Towards Faithfully Interpretable NLP Systems: How should we define and evaluate faithfulness?</strong> (Jacovi &amp; Goldberg, 2020) — <a href="https://arxiv.org/abs/2004.03685">arXiv</a>. Names the distinction this whole chapter turns on and argues you must never use a human's judgment of how "convincing" an explanation looks as evidence that it is faithful; faithfulness should be graded, not binary.</p>
+</div>
+
+<div class="box intuition"><div class="box-title">Intuition</div>
+<p><strong>Plausibility</strong> = does the explanation <em>look</em> convincing to a human? <strong>Faithfulness</strong> = does it <em>accurately reflect the model's actual computation</em>? These come apart constantly. A saliency map that highlights the words a human would highlight is plausible — but if the model never used those words, it is unfaithful, and trusting it will get you burned. Almost every criticism in this chapter reduces to the same sentence: <em>plausible but not faithful.</em> Keep that phrase loaded.</p>
+</div>
+
+<p>Why does the gap matter so much? Because plausibility is cheap to fake. A model can produce a fluent justification for an answer it reached for a completely different reason — humans do this too (psychologists call it confabulation). If you are debugging, you need faithfulness or you will "fix" the wrong thing. If you are building trust, a plausible-but-unfaithful explanation is actively dangerous: it manufactures confidence with no causal backing. Plausibility is fine for one job only — communicating with end users, where a human-legible rationale has value even if it is a simplification. The error is using plausibility as <em>evidence</em> of faithfulness, which Jacovi &amp; Goldberg call out by name.</p>
+
+<figure>
+<svg viewBox="0 0 640 230" xmlns="http://www.w3.org/2000/svg" font-family="sans-serif" font-size="13">
+<defs><marker id="arrA" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<rect x="250" y="14" width="140" height="40" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="320" y="39" text-anchor="middle">An "explanation"</text>
+<line x1="290" y1="54" x2="170" y2="92" stroke="#555" marker-end="url(#arrA)"/>
+<line x1="350" y1="54" x2="470" y2="92" stroke="#555" marker-end="url(#arrA)"/>
+<rect x="40" y="94" width="260" height="48" rx="6" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="170" y="114" text-anchor="middle" font-weight="bold">Plausibility</text>
+<text x="170" y="132" text-anchor="middle">Looks convincing to a human?</text>
+<rect x="340" y="94" width="260" height="48" rx="6" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="470" y="114" text-anchor="middle" font-weight="bold">Faithfulness</text>
+<text x="470" y="132" text-anchor="middle">Reflects the real computation?</text>
+<rect x="40" y="170" width="260" height="44" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="170" y="190" text-anchor="middle">Good for: talking to end users</text>
+<text x="170" y="206" text-anchor="middle">Bad for: trusting / debugging</text>
+<rect x="340" y="170" width="260" height="44" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="470" y="190" text-anchor="middle">Good for: debugging, trust, science</text>
+<text x="470" y="206" text-anchor="middle">Hard to measure directly</text>
+<line x1="170" y1="142" x2="170" y2="168" stroke="#555" marker-end="url(#arrA)"/>
+<line x1="470" y1="142" x2="470" y2="168" stroke="#555" marker-end="url(#arrA)"/>
+</svg>
+<figcaption>Figure 1 — The organizing distinction (Jacovi &amp; Goldberg). The two axes are independent: an explanation can be high on one and low on the other. The recurring failure is reading high plausibility as evidence of faithfulness.</figcaption>
+</figure>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>A sentiment model labels a review "negative." A saliency tool highlights the word "terrible," which a human agrees is the giveaway. Is that highlight faithful?</summary><p>Unknown from this alone — it is only demonstrably <em>plausible</em>. Faithfulness asks whether the model actually used "terrible" to reach its decision. To check, you would need a causal test: remove or perturb "terrible" and see if the prediction changes (sufficiency/comprehensiveness), not just confirm that a human approves of the highlight. Agreement with human intuition is exactly the trap Jacovi &amp; Goldberg warn against.</p></details>
+<details><summary>Why is plausibility still useful, despite the warning?</summary><p>For one job: communicating with end users. A legible rationale can help a person calibrate trust or spot an obvious error, even if it is a simplification of the true computation. The error is epistemic — using "it looks right" as proof that "it is right." Practice: the spirit of this appears in exam2-practice §1 Q6 (which statement about decision-tree interpretability is correct) and the loan-model recommendation in quiz2 Q6.2 — both reward choosing inherently legible models over post-hoc stories.</p></details>
+</div>
+
+<h2>2. Probing: is the probe learning, or the representation?</h2>
+
+<p>The first question to ask about a trained language model is striking: we train it on <em>nothing but next-token prediction</em> — is it "just fancy autocomplete," or has it learned real concepts? <strong>Probing</strong> is how we find out. The recipe is simple and you already have all the pieces from <a href="03-linear-classification.html">Chapter 3</a>.</p>
+
+<div class="box mathbox"><div class="box-title">The math</div>
+<p>Freeze the model. Take a hidden state \(\boldsymbol{h} \in \mathbb{R}^d\) from some layer (for example, a middle-layer state at the last position of "It blew me away and"). Collect a labeled dataset \(\{(\boldsymbol{h}_n, y_n)\}\) where \(y_n\) is a linguistic property of interest — part of speech, sentiment, whether a statement is true. Train a small classifier, the <strong>probe</strong> \(g\), to predict \(y\) from \(\boldsymbol{h}\):</p>
+$$ \hat{y} = g(\boldsymbol{h}) = \mathrm{softmax}(\boldsymbol{W}\boldsymbol{h} + \boldsymbol{b}). $$
+<p>Here \(\boldsymbol{W}, \boldsymbol{b}\) are the <em>only</em> trainable parameters — the model itself never updates. If a <strong>linear</strong> probe reaches high accuracy, the claim is: the concept is represented <em>linearly</em> in the representation space. The direction \(\boldsymbol{W}\) (perpendicular to the decision boundary) is the concept's direction — its "sentiment direction."</p>
+</div>
+
+<p>Contrast this with fine-tuning (from <a href="16-transformers-pretraining.html">Chapter 16</a>): <strong>fine-tuning backpropagates through all model parameters and changes the representations; probing freezes everything and trains only the little classifier.</strong> That difference is the whole point — a probe measures what is <em>already</em> there. High probe accuracy at a layer means the concept is present in that layer before you touched anything.</p>
+
+<div class="box example"><div class="box-title">Worked example — the sentiment neuron</div>
+<p>A headline result: an LSTM language model trained on 82 million Amazon reviews (hidden size 4096). Train a linear probe on the final hidden state to predict review sentiment → very high accuracy. The model cleanly separates positive from negative reviews. The probe then uncovers something sharper: a <em>single neuron</em> whose value alone tracks sentiment. Its histogram over reviews is bimodal — negative reviews peak near \(-1\), positive reviews peak near \(+0.5\), with only modest overlap near \(0\). Color a passage character-by-character by this neuron and it smoothly shifts green→red exactly where a Crichton review turns from praising the novel to trashing the film. The punchline: just from learning to predict the next token, the model learned the concept of sentiment. A second example: feed an LLM true and false statements ("The city of X is in Y") and the True/False point clouds are <em>linearly separable</em> in PCA space across several datasets — the model represents truth value.</p>
+</div>
+
+<p>Here is where a beginner gets fooled, and where the chapter's central methodological reflex kicks in. Suppose your probe succeeds. Two stories explain that success, and they are not the same:</p>
+
+<ul>
+<li><strong>Story A (what you want):</strong> the <em>representation</em> already encodes the concept, and the probe merely reads it off.</li>
+<li><strong>Story B (the impostor):</strong> the <em>probe</em> is powerful enough to learn the task itself from whatever raw signal happens to be in \(\boldsymbol{h}\) — even if the model never "thought about" the concept.</li>
+</ul>
+
+<p>If your probe is an expressive multilayer network, Story B is a real danger. A high-capacity probe can memorize a map from word identities to labels, so high accuracy tells you about the probe, not the model. How do you tell A from B? With a control.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Designing and Interpreting Probes with Control Tasks</strong> (Hewitt &amp; Liang, 2019) — <a href="https://arxiv.org/abs/1909.03368">arXiv</a>. Introduces the <em>control task</em>: the same inputs, but with random labels assigned per word type. A good probe should do well on the real task and <em>poorly</em> on the control. <strong>Selectivity</strong> = (real-task accuracy) − (control-task accuracy) is the headline diagnostic; popular high-capacity MLP probes turn out to have low selectivity.</p>
+</div>
+
+<div class="box mathbox"><div class="box-title">The math — selectivity</div>
+<p>Build a control task: assign each word <em>type</em> (e.g. every occurrence of "dog") a fixed random label drawn from the task's label set. There is no linguistic structure to exploit — the only way to fit it is rote memorization. Train the same probe family on it. Then</p>
+$$ \text{Selectivity} = \underbrace{\text{Acc}_{\text{real}}}_{\text{linguistic task}} - \underbrace{\text{Acc}_{\text{control}}}_{\text{random labels}}. $$
+<p>High selectivity (real high, control low) ⇒ the probe is reading structure that is genuinely in the representation (Story A). Low selectivity (control also high) ⇒ the probe is so powerful it fits anything, and its success on the real task is uninformative (Story B). The cure is a <em>less expressive</em> probe — Hewitt &amp; Liang find careful regularization, not just dropout, matters.</p>
+</div>
+
+<div class="box example"><div class="box-title">Worked example — reading selectivity</div>
+<p>Suppose on a part-of-speech probe you measure: linear probe — real 97.3%, control 16.5%, selectivity \(97.3 - 16.5 = 80.8\). MLP probe — real 97.5%, control 89.4%, selectivity \(97.5 - 89.4 = 8.1\). The MLP edged out the linear probe by 0.2 on the real task, so a naive reading says "use the MLP." But its control accuracy is 89.4% — it memorized random labels almost perfectly, so its tiny real-task edge is noise from raw capacity, not evidence about the representation. The linear probe, with selectivity 80.8, is the one whose success you can actually attribute to the model. <em>This is the reflex to internalize: every interpretability claim needs a control.</em></p>
+</div>
+
+<p>Probing also comes in a richer flavor. The <strong>structural probe</strong> (Hewitt &amp; Manning) asks not "is property X decodable?" but "is the geometry of an entire syntax tree embedded in the vectors?"</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>A Structural Probe for Finding Syntax in Word Representations</strong> (Hewitt &amp; Manning, 2019) — <a href="https://aclanthology.org/N19-1419/">ACL Anthology</a>. Learns a single linear map \(\boldsymbol{B}\) under which the <em>squared distance</em> between two word vectors predicts their distance in the dependency parse tree, and squared norm predicts depth. Whole parse trees turn out to be (approximately, linearly) embedded in BERT/ELMo geometry — but not in non-contextual word vectors. The poster child for "structure emerges from pretraining."</p>
+</div>
+
+<div class="box mathbox"><div class="box-title">The math — structural probe</div>
+<p>Learn \(\boldsymbol{B} \in \mathbb{R}^{k \times d}\) so that for every pair of words \(i, j\) in a sentence,</p>
+$$ \big\| \boldsymbol{B}(\boldsymbol{h}_i - \boldsymbol{h}_j) \big\|^2 \approx d_{\text{tree}}(i, j), $$
+<p>where \(d_{\text{tree}}\) is the number of edges between words \(i\) and \(j\) in the gold dependency parse. The probe is fit by minimizing the average absolute error of this approximation over all word pairs. There are no per-class weights — just one linear transformation defining a distance metric. Evaluation uses tree-reconstruction accuracy (UUAS) and the rank correlation between predicted and true distances. The lesson: \(\boldsymbol{B}\) is a low-capacity probe by design, so a good fit is strong evidence the syntax is really in the geometry.</p>
+</div>
+
+<p>This whole tradition — what do BERT's layers, heads, and embeddings actually encode? — has a name, <strong>BERTology</strong>, and a one-stop survey.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>A Primer in BERTology: What we know about how BERT works</strong> (Rogers, Kovaleva &amp; Rumshisky, 2020) — <a href="https://arxiv.org/abs/2002.12327">arXiv</a>. Synthesizes 150+ analysis papers: syntax lives mostly in middle layers, semantics is distributed, many attention heads are redundant or prunable, and BERT's "knowledge" has real limits. The densest survey-per-page on what's inside a transformer.</p>
+</div>
+
+<div class="box warning"><div class="box-title">Common confusion</div>
+<p><strong>Decodable ≠ used.</strong> A probe tells you a property is <em>present</em> and <em>recoverable</em> from a representation. It does <em>not</em> tell you the model actually <em>uses</em> that property when it computes its output. The information could be a side-effect that downstream layers ignore. This is the probing version of the plausibility/faithfulness gap, and it is why later work moves to <em>causal</em> probing (deliberately removing a direction and checking whether behavior changes — the write-access experiments). Probing is observational; it correlates, it does not prove causation.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Your MLP probe gets 95% on a tense-detection task. Your labmate says "BERT clearly encodes tense." What do you ask for?</summary><p>The control-task accuracy, so you can compute selectivity. If a control probe (random per-word-type labels) also scores ~90%, the 95% reflects the MLP's capacity to memorize, not BERT's representation. Ask them to rerun with a linear or strongly regularized probe and report selectivity, per Hewitt &amp; Liang.</p></details>
+<details><summary>Why does a high-accuracy probe still not prove the model <em>uses</em> the property?</summary><p>Probing is purely observational — it shows the property is decodable from the frozen representation, a correlation. The model might compute that information as an unused byproduct. Establishing use requires intervention (e.g. ablating the direction and watching behavior change), which is a causal experiment, not a probe. Decodable ≠ used.</p></details>
+</div>
+
+<h2>3. The attention debate, told properly</h2>
+
+<p>Attention weights are seductive. A classic early interpretability result is an English→French translation heatmap where each output word's attention lands on the right source word — even across word-order swaps, "économique" attends to "Economic," "européenne" to "European." A BERT head visibly points pronouns to their antecedents ("She" → "Alice"). It is hard not to read these as the model <em>showing its work</em>. So a natural and consequential question: are attention weights a <strong>faithful explanation</strong> of the model's decision? An entire two-paper debate hinges on it, and it is the cleanest case study in this whole chapter of how to argue about faithfulness.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Attention is not Explanation</strong> (Jain &amp; Wallace, 2019) — <a href="https://arxiv.org/abs/1902.10186">arXiv</a>. Across classification, QA, and NLI with BiLSTM+attention models, attention weights (i) correlate poorly with gradient-based importance, and (ii) can be swapped for adversarially-built <em>counterfactual</em> attention distributions that produce the <em>same</em> prediction. Conclusion: don't treat standard attention as a faithful explanation.</p>
+</div>
+
+<p>Unpack the two prongs, because each is a distinct kind of evidence:</p>
+
+<ul>
+<li><strong>Low correlation.</strong> If attention were "the importance of each input," it should agree with other importance signals — gradients (how much wiggling each input moves the output) and leave-one-out (delete a word, see the effect). Jain &amp; Wallace find the agreement is weak. A complementary paper, Serrano &amp; Smith's "Is Attention Interpretable?", erases the highest-attention components and finds decisions often don't flip the way an importance ranking predicts — attention is a <em>noisy</em> importance signal.</li>
+<li><strong>Counterfactual attention.</strong> The sharper attack: holding the rest of the model fixed, can you find a <em>different</em> attention distribution that yields the same output? If yes, the original attention can't have been the necessary reason for the decision — a different "explanation" gives the same answer, so neither is privileged. They construct such adversarial distributions.</li>
+</ul>
+
+<div class="box mathbox"><div class="box-title">The math — the counterfactual argument</div>
+<p>The model's output for input \(\boldsymbol{x}\) is \(\hat{y} = f(\boldsymbol{\alpha}, \boldsymbol{v})\), where \(\boldsymbol{\alpha}\) is the attention distribution (the softmaxed scores from <a href="15-seq2seq-attention.html">Chapter 15</a>) and \(\boldsymbol{v}\) the values. Jain &amp; Wallace search for an \(\boldsymbol{\alpha}'\) with</p>
+$$ f(\boldsymbol{\alpha}', \boldsymbol{v}) \approx f(\boldsymbol{\alpha}, \boldsymbol{v}) \qquad \text{but} \qquad \boldsymbol{\alpha}' \ \text{very different from} \ \boldsymbol{\alpha}. $$
+<p>If such an \(\boldsymbol{\alpha}'\) exists, then "the model attended to word 3" cannot be the explanation — you could swap in attention to word 7 and get the same answer. The decision is underdetermined by the attention map.</p>
+</div>
+
+<p>Case closed? No — and the rebuttal is what makes this debate worth teaching.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Attention is not not Explanation</strong> (Wiegreffe &amp; Pinter, 2019) — <a href="https://arxiv.org/abs/1908.04626">arXiv</a>. The rebuttal: whether attention "explains" depends on your <em>definition</em> of explanation, and Jain &amp; Wallace's counterfactual is too permissive — it freezes the rest of the model and hand-edits attention per instance, which corresponds to no model you could actually train. Their four diagnostics (uniform-attention baseline, variance over seeds, probing the attention, and end-to-end <em>adversarial training</em>) show that attention trained to be both adversarial and accurate performs <em>worse</em> — so the learned attention is not arbitrary.</p>
+</div>
+
+<div class="box intuition"><div class="box-title">Intuition</div>
+<p>The fight is not really about attention. It is about <strong>which counterfactuals are admissible.</strong> Jain &amp; Wallace allow you to reach in and edit one instance's attention by hand, holding all else fixed. Wiegreffe &amp; Pinter object: that manipulated state is off-manifold — no trained model produces it — so it can't tell you anything about <em>this</em> model's behavior. They insist the alternative attention must come from an actual <em>trained</em> model (adversarial training). Under that stricter, more realistic counterfactual, attention carries real signal. Same data, opposite headlines, because the admissible perturbation set differs. <strong>That is the deep lesson: a faithfulness claim is only as meaningful as the counterfactual it rests on.</strong></p>
+</div>
+
+<div class="box example"><div class="box-title">Worked example — what each side actually showed</div>
+<p>Toy sentiment model, output 0.9 ("positive"), attention \(\boldsymbol{\alpha} = (0.7, 0.1, 0.2)\) over three tokens with values along the sentiment direction \(\boldsymbol{v} = (+2, 0, +1)\), so the pooled signal is \(0.7\cdot2 + 0.1\cdot0 + 0.2\cdot1 = 1.6\). Jain &amp; Wallace ask: is there a very different \(\boldsymbol{\alpha}'\) giving roughly 1.6? Yes — \(\boldsymbol{\alpha}' = (0.6, 0.0, 0.4)\) gives \(0.6\cdot2 + 0.4\cdot1 = 1.6\), identical output, attention mass moved off token 1. So token 1's high weight wasn't <em>necessary</em>. <em>But</em> Wiegreffe &amp; Pinter's reply: could a model <em>trained</em> to put low weight on token 1 while staying accurate? When they force that via adversarial training, accuracy drops — meaning the model needs token 1's value to do well, so the original attention wasn't arbitrary. Both computations are correct; they answer different questions.</p>
+</div>
+
+<p>The net lesson for the rest of your career: when someone claims "X explains the model," your first question is "explains under what intervention?" If they hand-edited an internal state in a way training never could, the claim is weaker than it sounds. (One aside worth flagging: in deep <em>multi-layer</em> transformers, raw attention is even less interpretable, because values get mixed and re-mixed through the residual stream across layers — a single layer's attention map is not input importance.)</p>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Jain &amp; Wallace and Wiegreffe &amp; Pinter ran on overlapping settings and reached opposite-sounding conclusions. Are they contradicting each other?</summary><p>No. They use <em>different admissible counterfactuals</em>. Jain &amp; Wallace permit per-instance hand-edited attention (everything else frozen) and find prediction-preserving alternatives → "not a unique explanation." Wiegreffe &amp; Pinter require the alternative to come from an actually trained model and find that adversarially-trained attention hurts accuracy → "not arbitrary." Both results stand; the disagreement is about what counts as a fair manipulation.</p></details>
+<details><summary>Why is raw attention an even shakier explanation in a 24-layer transformer than in a one-layer BiLSTM?</summary><p>Because of the residual stream (<a href="16-transformers-pretraining.html">Chapter 16</a>): each layer's attention reads and writes a running sum, so by a late layer the "values" being attended to are themselves blends of many earlier tokens. A high attention weight on position \(j\) no longer means "input token \(j\) is important" — it means "the current residual content at slot \(j\) is important," and that content has been thoroughly mixed. Per-layer attention ≠ input attribution.</p></details>
+</div>
+
+<h2>4. Attribution: which inputs drove this prediction?</h2>
+
+<p>Attention is one (contested) attribution signal. The attribution literature builds importance scores from the ground up, model-agnostically or via gradients, often with axioms attached. Three methods anchor the NLP view: LIME, Integrated Gradients, and SHAP — plus the sanity check that humbles them all.</p>
+
+<h3>4.1 LIME — local surrogate models</h3>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>"Why Should I Trust You?": Explaining the Predictions of Any Classifier</strong> (LIME; Ribeiro et al., 2016) — <a href="https://arxiv.org/abs/1602.04938">arXiv</a>. Explain one prediction by perturbing the input (e.g. dropping words), querying the black box, and fitting a sparse <em>linear</em> surrogate weighted by proximity to the original. The surrogate's weights are the explanation. SP-LIME picks representative instances to audit a model globally.</p>
+</div>
+
+<div class="box intuition"><div class="box-title">Intuition</div>
+<p>Globally, a deep model is a hopeless tangle. But <em>near one input</em>, you can pretend it is linear, the same way a curve looks straight under a microscope. LIME zooms in: sample inputs close to the one you care about, see how the black box responds, and fit a tiny interpretable model in that neighborhood. "Interpretable" matters — LIME explains in terms of human-readable components (words present/absent), not raw embeddings.</p>
+</div>
+
+<div class="box mathbox"><div class="box-title">The math</div>
+<p>For input \(\boldsymbol{x}\), define interpretable components (words). Sample binary masks \(\boldsymbol{z}\in\{0,1\}^m\) (which words are kept), recover the perturbed text, and query the model for \(f(\boldsymbol{z})\). Fit a sparse linear surrogate \(g\) by minimizing</p>
+$$ \min_{g}\ \sum_{\boldsymbol{z}} \pi_{\boldsymbol{x}}(\boldsymbol{z})\,\big(f(\boldsymbol{z}) - g(\boldsymbol{z})\big)^2 \;+\; \Omega(g), $$
+<p>where \(\pi_{\boldsymbol{x}}(\boldsymbol{z})\) is a proximity kernel (perturbations closer to \(\boldsymbol{x}\) weigh more) and \(\Omega(g)\) penalizes complexity (keeps the explanation sparse). The fitted weights of \(g\) are the per-word importances.</p>
+</div>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>Input: "not a good film," model \(p(\text{positive}) = 0.15\). Generate four masked variants and query: "not a good film" → 0.15; "___ a good film" (drop "not") → 0.80; "not ___ good film" → 0.30; "not a good ___" → 0.20. Dropping "not" swings the output by \(0.80-0.15 = 0.65\); dropping "a," "film" barely moves it. The surrogate puts a large negative weight on "not" (its presence drives the prediction toward negative) and near-zero weights on the rest. LIME's explanation: "not" is the decisive word. <em>Caveat to teach:</em> rerun the sampling with a different random seed or kernel width and the weights wobble — LIME is unstable across perturbation samples, and "not a good film" with "not" removed is barely-grammatical, an off-manifold input the model was never trained on.</p>
+</div>
+
+<h3>4.2 Integrated Gradients — attribution from axioms</h3>
+
+<p>The cleanest attribution paper takes the opposite route: state the properties a good attribution method <em>must</em> have, then derive the unique method that satisfies them. This axioms-first habit transfers to evaluating every other saliency method, which is why it is worth ranking so highly.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Axiomatic Attribution for Deep Networks</strong> (Integrated Gradients; Sundararajan, Taly &amp; Yan, 2017) — <a href="https://arxiv.org/abs/1703.01365">arXiv</a>. Two axioms — <em>Sensitivity</em> (a feature that changes the output gets nonzero attribution) and <em>Implementation Invariance</em> (functionally identical networks get identical attributions) — which plain gradients violate. IG integrates gradients along the straight path from a baseline \(\boldsymbol{x}'\) to the input \(\boldsymbol{x}\) and satisfies <em>completeness</em>: attributions sum to \(f(\boldsymbol{x}) - f(\boldsymbol{x}')\).</p>
+</div>
+
+<div class="box intuition"><div class="box-title">Intuition</div>
+<p>Why not just use the gradient \(\partial f / \partial x_i\)? Because of <em>saturation</em>. Suppose a feature pushed the output to its ceiling — once it's saturated, the local gradient there is ~0, so plain gradients say "this feature doesn't matter," which is exactly wrong (it mattered so much the function flattened out). IG fixes this by walking from a neutral <strong>baseline</strong> \(\boldsymbol{x}'\) (an all-zero / all-PAD input meaning "absence") to the real input \(\boldsymbol{x}\), accumulating gradients <em>along the whole path</em>, so the early non-saturated part of the journey gets counted.</p>
+</div>
+
+<div class="box mathbox"><div class="box-title">The math</div>
+<p>The attribution to feature \(i\) is</p>
+$$ \mathrm{IG}_i(\boldsymbol{x}) = (x_i - x'_i)\int_{0}^{1} \frac{\partial f\!\left(\boldsymbol{x}' + \alpha(\boldsymbol{x}-\boldsymbol{x}')\right)}{\partial x_i}\, d\alpha, $$
+<p>approximated by a Riemann sum over \(\sim\)20–300 steps along the path. The leading \((x_i - x'_i)\) factor scales by how far the feature moved from baseline. <strong>Completeness</strong>: \(\sum_i \mathrm{IG}_i(\boldsymbol{x}) = f(\boldsymbol{x}) - f(\boldsymbol{x}')\) — the attributions exactly account for the output's change from baseline. For text, the path runs in embedding space and per-token attributions sum the dimensions.</p>
+</div>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>Toy one-feature model \(f(x) = 1 - e^{-3x}\), baseline \(x'=0\) (so \(f(x')=0\)), input \(x=1\) (so \(f(x)=1-e^{-3}\approx 0.950\)). The plain gradient at \(x=1\) is \(f'(1)=3e^{-3}\approx 0.149\) — tiny, because the function has saturated; plain-gradient attribution badly understates the feature. IG instead integrates: \(\mathrm{IG}=(1-0)\int_0^1 3e^{-3\alpha}\,d\alpha = \big[-e^{-3\alpha}\big]_0^1 = 1 - e^{-3} \approx 0.950\). That equals \(f(x)-f(x')\) exactly — completeness holds — and correctly reports the feature as fully responsible. The straight-line walk catches the steep early gradient that the endpoint gradient missed. <em>Caveat:</em> the answer depends on the baseline \(\boldsymbol{x}'\); a different "absence" choice gives different attributions, and there is no canonical baseline.</p>
+</div>
+
+<h3>4.3 SHAP — Shapley values and the unification</h3>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>A Unified Approach to Interpreting Model Predictions</strong> (SHAP; Lundberg &amp; Lee, 2017) — <a href="https://arxiv.org/abs/1705.07874">arXiv</a>. Defines <em>additive feature attribution methods</em> and proves Shapley values are the unique attribution satisfying local accuracy, missingness, and consistency. Unifies six prior methods (including LIME and Integrated Gradients) as special cases, and contributes KernelSHAP plus fast model-specific variants.</p>
+</div>
+
+<div class="box intuition"><div class="box-title">Intuition</div>
+<p>Shapley values come from cooperative game theory: features are "players" cooperating to produce the prediction, and we want to fairly split the credit. A feature's fair share is its <em>average marginal contribution</em> — how much it adds to the output, averaged over every possible order in which features could be added to a coalition. It is the one credit-assignment scheme that satisfies the fairness axioms simultaneously, which is what makes it canonical.</p>
+</div>
+
+<div class="box mathbox"><div class="box-title">The math</div>
+<p>For feature \(i\), with \(F\) the full feature set and \(f(S)\) the model's output using only features in subset \(S\),</p>
+$$ \phi_i = \sum_{S \subseteq F\setminus\{i\}} \frac{|S|!\,(|F|-|S|-1)!}{|F|!}\,\big[\,f(S\cup\{i\}) - f(S)\,\big]. $$
+<p>The bracket is feature \(i\)'s marginal contribution when added to coalition \(S\); the factorial weight averages over all orderings. The cost is exponential in \(|F|\); KernelSHAP recovers \(\phi_i\) approximately via a specially weighted linear regression on masked inputs (it is, beautifully, LIME with the "Shapley kernel").</p>
+</div>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>Two features, output measured by coalition: \(f(\varnothing)=0.1\), \(f(\{1\})=0.7\), \(f(\{2\})=0.2\), \(f(\{1,2\})=0.9\). Feature 1's Shapley value averages its marginal contribution over the two orderings. Add 1 first: \(f(\{1\})-f(\varnothing)=0.6\). Add 1 second (after 2): \(f(\{1,2\})-f(\{2\})=0.7\). Average: \(\phi_1=(0.6+0.7)/2 = 0.65\). For feature 2: \(0.1\) (first) and \(0.2\) (second) → \(\phi_2 = 0.15\). Check local accuracy: \(\phi_1+\phi_2 = 0.65+0.15 = 0.80 = f(\{1,2\})-f(\varnothing)\). The credits add up exactly to the prediction's lift over baseline. <em>Caveat:</em> evaluating \(f(S)\) when feature \(i\) is "missing" requires a way to mask it, and most practical approximations assume feature independence — false for correlated text features.</p>
+</div>
+
+<h3>4.4 The sanity check that humbles them all</h3>
+
+<p>Now the result every interpretability practitioner should carry as a scar. It is the attribution-world version of Hewitt &amp; Liang's control task: before you trust a saliency map, check that it actually depends on the model.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Sanity Checks for Saliency Maps</strong> (Adebayo et al., 2018) — <a href="https://arxiv.org/abs/1810.03292">arXiv</a>. Randomize the model's weights (or the training labels) and ask whether the saliency map changes. Several popular methods (notably Guided Backprop / Guided Grad-CAM) produce <em>nearly identical</em> maps for a trained network and a random one — they act like edge detectors, independent of what the model learned, and so are useless for debugging.</p>
+</div>
+
+<div class="box warning"><div class="box-title">Common confusion</div>
+<p>A pretty, sensible-looking saliency map feels like evidence. Adebayo et al. show it can be <em>completely independent of the model</em>: scramble the weights so the network outputs garbage, and the map barely budges. Such a map is responding to the input's structure (edges, salient words) regardless of what the model does — maximally plausible, zero faithfulness. The test is brutal and simple: <strong>a faithful explanation must change when the model changes.</strong> If randomizing the weights leaves your map intact, throw the method out. This is the same reflex as selectivity and as "explains under what intervention?" — always include a control that <em>should</em> break the explanation.</p>
+</div>
+
+<p>A companion result is worth knowing: Feng et al.'s "input reduction" iteratively deletes the words an importance method calls <em>least</em> important; models stay confident on the resulting gibberish, showing that off-manifold overconfidence corrupts importance-based interpretation. And how do we even score faithfulness? The ERASER benchmark (DeYoung et al.) operationalizes it with <em>comprehensiveness</em> (does removing the rationale change the prediction?) and <em>sufficiency</em> (does the rationale alone support it?) — causal tests, not human agreement.</p>
+
+<figure>
+<svg viewBox="0 0 640 250" xmlns="http://www.w3.org/2000/svg" font-family="sans-serif" font-size="13">
+<defs><marker id="arrB" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<rect x="20" y="20" width="180" height="40" rx="6" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="110" y="45" text-anchor="middle">Input + model</text>
+<rect x="240" y="20" width="180" height="40" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="330" y="45" text-anchor="middle">LIME (surrogate)</text>
+<rect x="240" y="80" width="180" height="40" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="330" y="105" text-anchor="middle">IG (path integral)</text>
+<rect x="240" y="140" width="180" height="40" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="330" y="165" text-anchor="middle">SHAP (Shapley)</text>
+<line x1="200" y1="40" x2="238" y2="40" stroke="#555" marker-end="url(#arrB)"/>
+<line x1="200" y1="44" x2="238" y2="100" stroke="#555" marker-end="url(#arrB)"/>
+<line x1="200" y1="48" x2="238" y2="160" stroke="#555" marker-end="url(#arrB)"/>
+<rect x="460" y="80" width="160" height="40" rx="6" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="540" y="105" text-anchor="middle">Attribution map</text>
+<line x1="420" y1="40" x2="458" y2="96" stroke="#555" marker-end="url(#arrB)"/>
+<line x1="420" y1="100" x2="458" y2="100" stroke="#555" marker-end="url(#arrB)"/>
+<line x1="420" y1="160" x2="458" y2="104" stroke="#555" marker-end="url(#arrB)"/>
+<rect x="380" y="200" width="240" height="40" rx="6" fill="#fff3cd" stroke="#b8860b"/>
+<text x="500" y="220" text-anchor="middle" font-weight="bold">Sanity check (Adebayo):</text>
+<text x="500" y="236" text-anchor="middle">randomize weights — does the map change?</text>
+<line x1="540" y1="120" x2="540" y2="198" stroke="#b8860b" marker-end="url(#arrB)"/>
+</svg>
+<figcaption>Figure 2 — Three attribution methods produce a map; the sanity check is the gate every map must pass. If scrambling the model's weights leaves the map unchanged, the map was never about the model.</figcaption>
+</figure>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Plain gradients say a feature has ~0 importance, but you suspect it dominates the prediction. What property of which method would you reach for?</summary><p>Integrated Gradients' <em>completeness</em> via path integration. Plain gradients suffer saturation: if the feature pushed the output to a flat region, the local gradient is near zero even though the feature was decisive. IG walks from a baseline and accumulates gradients along the path, so the non-saturated early portion gets counted, and the attributions sum exactly to \(f(\boldsymbol{x})-f(\boldsymbol{x}')\).</p></details>
+<details><summary>State the Adebayo sanity check and why it is the attribution analogue of a control task.</summary><p>Randomize the model's weights (or training labels) and recompute the saliency map. A faithful method's map should change drastically; if it stays nearly identical, the method ignores the model (it is an edge/word detector). Like Hewitt &amp; Liang's control task, it is a deliberately broken condition the explanation <em>should</em> fail on — high "accuracy" under the control unmasks a method that isn't really reading the model.</p></details>
+<details><summary>SHAP feature values are \(\phi_1=0.4, \phi_2=-0.1, \phi_3=0.3\) and baseline \(f(\varnothing)=0.2\). What does the model predict?</summary><p>By local accuracy, the prediction is baseline plus the sum of attributions: \(0.2 + 0.4 - 0.1 + 0.3 = 0.8\). The Shapley values are constructed to add up to exactly the gap between the prediction and the baseline.</p></details>
+</div>
+
+<h2>5. Influence functions: which training examples caused this?</h2>
+
+<p>Every method so far attributes a prediction to <em>inputs</em> or <em>internal components</em>. Influence functions ask a different and powerful question: which <strong>training examples</strong> are responsible? If a model says something false or biased, you want to point at the data that taught it — to clean the dataset, to find a mislabeled point, or to understand generalization.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Understanding Black-box Predictions via Influence Functions</strong> (Koh &amp; Liang, 2017) — <a href="https://arxiv.org/abs/1703.04730">arXiv</a>. Borrows influence functions from robust statistics to approximate how the loss on a test point would change if a training point were upweighted or removed — <em>without retraining</em> — via inverse-Hessian-vector products. Uses: explaining predictions by exemplars, finding mislabeled data, and crafting data-poisoning attacks; works usably even on non-convex nets.</p>
+</div>
+
+<div class="box intuition"><div class="box-title">Intuition</div>
+<p>The honest way to measure a training point's effect is leave-one-out: delete it, retrain, see how the test loss moves. For a big model that is hopelessly expensive — one retrain per training point. Influence functions are a <em>calculus shortcut</em> for that experiment: a first-order Taylor approximation of "what would happen if I nudged the weight on this example," using the curvature of the loss (the Hessian) at the trained parameters. No retraining — just one gradient and one Hessian-vector solve.</p>
+</div>
+
+<div class="box mathbox"><div class="box-title">The math</div>
+<p>The influence of a training point \(z_{\text{train}}\) on the loss at a test point \(z_{\text{test}}\) is</p>
+$$ \mathcal{I}(z_{\text{train}}, z_{\text{test}}) \approx -\,\nabla_{\theta} L(z_{\text{test}})^{\top}\, \boldsymbol{H}^{-1}\, \nabla_{\theta} L(z_{\text{train}}), $$
+<p>where \(\boldsymbol{H}\) is the (damped) empirical Hessian of the training loss at the trained parameters \(\theta\). Read it as a dot product of two gradients, bent by inverse curvature: a training point is <em>influential</em> on a test point when upweighting it would move the parameters \(( \boldsymbol{H}^{-1}\nabla L(z_{\text{train}}) )\) in a direction that reduces the test loss \(( -\nabla L(z_{\text{test}}) )\). Positive influence ⇒ the example <em>helped</em> this prediction; negative ⇒ it <em>hurt</em> it. \(\boldsymbol{H}^{-1}\) is never formed explicitly; implicit Hessian-vector products (LiSSA/CG) or, at LLM scale, EK-FAC approximate it.</p>
+</div>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>Strip to one parameter so the Hessian is a scalar. Say curvature \(H = 2\), the test-point gradient \(\nabla L(z_{\text{test}}) = -3\) (loss drops as \(\theta\) increases), and two candidate training points with gradients \(\nabla L(z_a) = +4\) and \(\nabla L(z_b) = -1\). Then \(\mathcal{I}_a = -(-3)\cdot\frac{1}{2}\cdot 4 = +6\) and \(\mathcal{I}_b = -(-3)\cdot\frac{1}{2}\cdot(-1) = -1.5\). So \(z_a\) is strongly <em>helpful</em> (its gradient aligns with what lowers the test loss) and \(z_b\) is mildly <em>harmful</em>. If \(z_{\text{test}}\) is a misclassified example, ranking training points by influence surfaces \(z_a\) as the example most responsible — and a large-magnitude negative influencer is a prime suspect for a mislabeled or poisoning point.</p>
+</div>
+
+<p>Now the modern chapter: can this scale to a real LLM, and does it stay trustworthy when it does?</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Studying Large Language Model Generalization with Influence Functions</strong> (Grosse et al., Anthropic, 2023) — <a href="https://arxiv.org/abs/2308.03296">arXiv</a>. Scales influence functions to 52B-parameter LLMs via EK-FAC approximations of the Hessian. Findings: influence is heavy-tailed and spread across many examples; larger models generalize more abstractly (e.g. cross-lingual influence — a fact learned in one language influences predictions in another); but influence <em>collapses when the key phrase's word order is reversed</em>, exposing a surface-order sensitivity in what LLMs actually absorb.</p>
+</div>
+
+<div class="box warning"><div class="box-title">Common confusion</div>
+<p>The reversed-phrase-order finding is the one to remember, and it is a genuine warning about how LLMs "learn." If a model has read "A is B," you might assume the training example influences predictions about "B is A" too — same fact, after all. Grosse et al. find it largely does <em>not</em>: reverse the order and the measured influence drops sharply. This dovetails with the broader "reversal curse" worry — models can know "A is B" without robustly inferring "B is A." For interpretability it is a humility lesson: influence is sensitive to surface form, so a clean negative ("no influential training example mentions this") does not prove the fact wasn't learned in a differently-phrased form. And influence functions inherit their own fragility — the Hessian approximation can be unreliable in deep non-convex nets, and the EK-FAC and TracIn approximations trade fidelity for tractability.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Why are influence functions an <em>approximation</em>, and what would the exact answer require?</summary><p>The exact answer to "what does this training point contribute?" is leave-one-out retraining — remove the point, retrain from scratch, compare. That costs one full retrain per training point, infeasible at scale. Influence functions are a first-order Taylor approximation of that counterfactual using the loss curvature (Hessian) at the trained parameters, so no retraining is needed — at the price of accuracy when the loss is highly non-convex.</p></details>
+<details><summary>A model emits a false claim. Influence functions find no high-influence training example containing that claim. Can you conclude it wasn't in the data?</summary><p>No. Grosse et al.'s reversed-order result shows influence is sensitive to surface form — the fact may be present phrased differently (different word order, language, or framing) and still escape your influence query. A null influence result is suggestive, not proof. This is the training-data analogue of "decodable ≠ used": absence of measured influence ≠ absence from the data.</p></details>
+</div>
+
+<h2>6. Mechanistic interpretability, in one section</h2>
+
+<p>Everything above treats the model mostly as a black box you query from the outside (probes peek at one layer; attribution and influence stay at the input/data level). <strong>Mechanistic interpretability</strong> goes all the way in: reverse-engineer the actual algorithm the weights implement — the circuits. The read/write framing previews this (inspect internals vs. intervene on them), and it is the through-line of <a href="../../site/index.html">the companion transformers site</a>, which does the head-by-head deep dive. Here is the map, grounded in the residual-stream view from <a href="16-transformers-pretraining.html">Chapter 16</a>.</p>
+
+<p><strong>The residual stream</strong> is the enabling idea. A transformer's hidden state is just a running sum: \(\boldsymbol{x}_0 = \boldsymbol{W}_E t\) (token embedding), then each attention head and MLP <em>adds</em> its output, \(\boldsymbol{x}_{i+1} = \boldsymbol{x}_i + \sum_{h} h(\boldsymbol{x}_i)\), and finally \(T(t) = \boldsymbol{W}_U \boldsymbol{x}_{-1}\) unembeds to logits. Because everything is additive into a shared stream, you can read intermediate states in the same coordinate system as the output.</p>
+
+<div class="box intuition"><div class="box-title">Intuition — logit lens</div>
+<p>If the final logits are \(\boldsymbol{W}_U \boldsymbol{x}_{-1}\), then applying that same unembedding to an <em>earlier</em> residual state \(\boldsymbol{x}_{i}\) asks "what would the model predict if it stopped here?" The <strong>logit lens</strong> does exactly this and inspects the top tokens. A vivid arithmetic example: a GPT-2 fine-tuned to add integers, asked "Put together 15 and 93," shows (via logit-lens heatmaps over layers) some layers promoting all even numbers, a later layer promoting all numbers ending in "8," and a middle layer promoting numbers near 108 — the model composes "even" + "ends in 8" + "near 108" across layers to land on the answer, 108.</p>
+</div>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>In-context Learning and Induction Heads</strong> (Olsson et al., Anthropic, 2022) — <a href="https://arxiv.org/abs/2209.11895">arXiv</a>. <strong>Induction heads</strong> implement the pattern [A][B] … [A] → predict [B] (copy what followed last time): they emerge in a sharp phase change during training that coincides with the jump in in-context-learning ability, supported by six lines of causal/correlational evidence. The first concrete "circuit" tied to a high-level capability. (The residual-stream + QK/OV decomposition that made this discoverable is Elhage et al.'s "A Mathematical Framework for Transformer Circuits," 2021.)</p>
+</div>
+
+<p>The frontier method is <strong>sparse autoencoders (SAEs)</strong>, and the motivation builds cleanly. The <em>linear representation hypothesis</em> says concepts live along linear directions (probing and logit lens are evidence). But a hidden state has only \(d \approx\) 1k–16k dimensions, while a model surely tracks far more than 16k concepts. The resolution is <strong>superposition</strong>: pack more concepts than dimensions by storing them as <em>non-orthogonal</em> overlapping directions, exploiting the fact that for any given input most concepts are inactive. SAEs un-mix them.</p>
+
+<div class="box mathbox"><div class="box-title">The math — SAE</div>
+<p>Learn an overcomplete dictionary of \(K \gt d\) feature vectors \(\boldsymbol{v}_1,\dots,\boldsymbol{v}_K\). The \(i\)-th feature's activation on hidden state \(\boldsymbol{x}\) is</p>
+$$ f_i = \mathrm{ReLU}(\boldsymbol{v}_i^{\top}\boldsymbol{x} + b_i), \qquad \text{trained so that} \quad \sum_{i=1}^{K} f_i\,\boldsymbol{v}_i \approx \boldsymbol{x}. $$
+<p>A linear projection plus a threshold (ReLU), with a reconstruction objective and a sparsity penalty so that only a few \(f_i\) fire per input. The decoder columns \(\boldsymbol{v}_i\) become candidate <em>monosemantic</em> features. You name them automatically: find where \(f_i \gt 0\), feed those examples to an LLM, and ask what they share. Anthropic's famous "Golden Gate Bridge" feature (Claude 3 Sonnet) fires on the bridge across English, Japanese, Korean, Russian, and even photographs — and <em>clamping</em> it high produces "Golden Gate Claude," which insists it <em>is</em> the bridge.</p>
+</div>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Towards Monosemanticity: Decomposing Language Models With Dictionary Learning</strong> (Bricken et al., Anthropic, 2023) — <a href="https://transformer-circuits.pub/2023/monosemantic-features">transformer-circuits.pub</a>. Trains a sparse autoencoder on a one-layer transformer's MLP activations and recovers thousands of far-more-interpretable features than there are neurons — the foundation of the current SAE research program. (Theory behind it: Elhage et al., "Toy Models of Superposition," 2022, <a href="https://arxiv.org/abs/2209.10652">arXiv</a>.)</p>
+</div>
+
+<p>The reason mechanistic methods matter for <em>this</em> chapter's theme: they are inherently more causal. A probe correlates; clamping an SAE feature and watching the output change is an intervention. The whole write-access program (steering, clamping, causal tracing/ROME, ablating retrieval heads) is the closest the field gets to faithful explanation, because it manipulates the actual computation. That is the bridge to the next level of detail in <a href="../../site/index.html">the companion transformers site</a>.</p>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Why is "more concepts than dimensions" not a contradiction?</summary><p>Superposition. Orthogonal directions are capped at \(d\), but if features are <em>sparse</em> (few active per input), a model can store far more than \(d\) features as non-orthogonal directions packed at non-90° angles, tolerating small interference because rarely are two overlapping features active at once. SAEs exploit exactly this: an overcomplete (\(K\gt d\)), sparse, ReLU-gated dictionary un-mixes the superposed directions into more monosemantic features.</p></details>
+<details><summary>Why is clamping an SAE feature a more faithful test than a high probe accuracy?</summary><p>Probing is observational — it shows a concept is decodable, a correlation, with the decodable-≠-used gap. Clamping is a causal intervention: you set the feature's coefficient and run the rest of the forward pass, so if the output changes in the predicted way (Golden Gate Claude talking only about the bridge), you have evidence the feature is actually <em>used</em>, not merely present. Intervention beats correlation for faithfulness.</p></details>
+</div>
+
+<h2>7. Honest synthesis: what interpretability can and cannot promise</h2>
+
+<p>It would be dishonest to end a chapter like this on a triumphant note. Pull the threads together.</p>
+
+<p><strong>What interpretability can do today.</strong> Probes reliably show which concepts are linearly <em>decodable</em> from a representation — and with control tasks, you can say so honestly. Attribution methods (especially axiom-backed ones like IG, evaluated with causal metrics like ERASER's sufficiency/comprehensiveness) give usable, if imperfect, input-importance signals. Influence functions point at plausible training-data culprits and now run at LLM scale. Mechanistic methods have produced real, verified circuits (induction heads) and causally-validated features (Golden Gate Claude), and the intervention toolkit (steering, clamping, ablation, patching) lets us test necessity and sufficiency of components directly.</p>
+
+<p><strong>What it cannot yet promise.</strong> Almost every observational method has a faithfulness gap: probes confuse decodable with used; attention maps depend on which counterfactuals you admit; many saliency maps fail the Adebayo sanity check; LIME is unstable; IG and SHAP depend on arbitrary baselines or independence assumptions; influence functions are fragile in deep nets and sensitive to surface form. We do not have a complete, faithful account of why any large model produces any specific output. The field is more like early microscopy than like circuit diagrams — we can stain and see real structures, but we have not read out the program.</p>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>This is the most direct chapter on the site for an alignment researcher, but the lessons are general. The single transferable habit is the one this chapter hammered four times: <strong>every interpretability claim needs a control.</strong> Selectivity (a control task) for probes; "explains under what counterfactual?" for attention; the weight-randomization sanity check for saliency; leave-one-out as the ground truth influence functions approximate. The consumer side here foreshadows the same theme: exam2 §1 Q6 and the loan-model recommendation in quiz2 Q6.2 reward choosing inherently interpretable models when a stakeholder must trust the output, and hw4 P4.4 has you literally read a learned "gender direction" off word embeddings by projecting words onto it (\(\hat{\boldsymbol w} = (\boldsymbol w_{\text{woman}} - \boldsymbol w_{\text{man}})/\lVert\cdot\rVert\)) — a linear probe in all but name, and a preview of <a href="22-risks-safety.html">Chapter 22</a>, where those same readable directions become the substrate for measuring (and the temptation to wallpaper over) bias. Faithfulness vs. plausibility is also the right lens on the LLM era's most seductive trap: a chain-of-thought rationale is <em>plausible</em> by construction, but whether it is a <em>faithful</em> account of the model's actual computation is an open, actively-debated question — and you now know exactly why that distinction is not pedantic.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding — chapter capstone</div>
+<details><summary>You see a new "explainability" tool that highlights the input tokens responsible for a prediction. Name three controls you would demand before trusting it.</summary><p>(1) A weight-randomization sanity check (Adebayo): scramble the model and confirm the highlights change. (2) A faithfulness metric, not human agreement (ERASER): does removing the highlighted tokens flip the prediction (comprehensiveness), and do the highlighted tokens alone support it (sufficiency)? (3) Stability: rerun across seeds / perturbation samples / baselines and confirm the highlights don't wildly change (the LIME-instability and IG-baseline caveats). Underneath all three is the one question — explains under what intervention?</p></details>
+<details><summary>Map each chapter method to "observational vs. causal" and "faithful vs. only-plausible."</summary><p>Probing: observational, correlational (decodable ≠ used). Attention maps: observational; faithfulness depends entirely on admissible counterfactuals (the Jain &amp; Wallace vs. Wiegreffe &amp; Pinter axis). LIME/IG/SHAP: observational input attribution; faithfulness varies — IG has axioms, all have caveats, and the Adebayo check is the gate. Influence functions: a causal counterfactual (leave-one-out) but approximated and surface-form-fragile. SAE clamping / steering / ablation / patching: genuinely causal interventions — the most faithful, because they manipulate the real computation and test necessity/sufficiency.</p></details>
+<details><summary>Why does interpretability "require a scientific mindset"?</summary><p>Because a trained model is a grown artifact, not an engineered one — we did not design the weights, so we must <em>discover</em> what they do, using hypotheses, controls, and interventions, exactly as a biologist studies an organism. Plausible-sounding stories are confabulation until a control or an intervention backs them; the scientific mindset is the discipline of never confusing a convincing explanation with a true one.</p></details>
+<p>Practice: interpretability is largely an NLP topic, but several adjacent items reward this chapter's instincts — exam2-practice §1 Q6 (decision-tree interpretability MC), quiz2 Q6.2(a) (recommend an interpretable model for loan repayment), quiz2 Q7(1) (responsible-ML best practices select-all), and hw4 P4.4 (project words onto a learned embedding direction — a probe by another name). For those problems, the worked examples in Sections 2–5 are your reference for selectivity, LIME, IG, SHAP, and influence arithmetic.</p>
+</div>
+
+<h2>Summary</h2>
+
+<ul>
+<li><strong>Faithfulness vs. plausibility</strong> (Jacovi &amp; Goldberg) organizes the whole field: plausible = looks convincing to a human; faithful = reflects the real computation. Never use the former as evidence of the latter. Almost every criticism reduces to "plausible but not faithful."</li>
+<li><strong>Probing</strong> trains a frozen-model classifier to decode a concept; a linear probe's success means the concept is linearly represented. The reflex: every probe needs a <em>control task</em>, and <strong>selectivity</strong> = real − control accuracy separates "the representation knows it" from "the probe is just powerful" (Hewitt &amp; Liang). Structural probes embed whole parse trees (Hewitt &amp; Manning); BERTology is the survey (Rogers et al.). Decodable ≠ used.</li>
+<li><strong>The attention debate</strong> reduces to which counterfactuals are admissible. Jain &amp; Wallace: hand-edited per-instance attention preserves predictions → "not explanation." Wiegreffe &amp; Pinter: that perturbation is off-manifold; adversarially <em>trained</em> attention hurts accuracy → "not <em>not</em> explanation." Same data, opposite headlines, because of the intervention set.</li>
+<li><strong>Attribution:</strong> LIME fits a local sparse linear surrogate (unstable, off-manifold); Integrated Gradients integrates gradients along a baseline→input path, satisfying Sensitivity, Implementation Invariance, and completeness (\(\sum_i \mathrm{IG}_i = f(\boldsymbol x)-f(\boldsymbol x')\)); SHAP gives the unique fair credit split (Shapley values), with KernelSHAP = LIME under the Shapley kernel.</li>
+<li><strong>The Adebayo sanity check</strong> is the attribution control: randomize the model's weights and the map must change — several popular saliency methods fail, acting like edge detectors that ignore the model entirely.</li>
+<li><strong>Influence functions</strong> approximate leave-one-out training-data attribution via an inverse-Hessian-vector product (Koh &amp; Liang), scaled to 52B LLMs with EK-FAC (Grosse et al.) — but influence is heavy-tailed and <em>collapses when phrase order is reversed</em>, exposing surface-form sensitivity. Null influence ≠ absence from data.</li>
+<li><strong>Mechanistic interpretability</strong> reads the residual stream directly: logit lens unembeds intermediate states (the GPT-2 arithmetic "ends-in-8 + even + near-108" story), induction heads are a verified circuit for in-context learning (Olsson et al.), and SAEs un-mix superposition into monosemantic features (Bricken et al.; Golden Gate Claude). These are more causal, hence more faithful.</li>
+<li><strong>Honest bottom line:</strong> we can decode concepts, attribute inputs and data, and verify some circuits — but we have no complete, faithful account of any large model's outputs. The universal discipline: every interpretability claim needs a control.</li>
+</ul>
+
+<div class="checkpoint"><div class="box-title">Check your understanding — final</div>
+<details><summary>In one sentence each, state the control that validates: a probe, an attention explanation, a saliency map, an influence estimate.</summary><p>Probe → a <em>control task</em> with random per-type labels (selectivity must be high). Attention → an <em>admissible counterfactual</em> from an actually-trained model, not a hand-edited state. Saliency → the <em>weight-randomization sanity check</em> (the map must change when the model is scrambled). Influence → <em>leave-one-out retraining</em>, which the function approximates and against which it should be calibrated.</p></details>
+<details><summary>Why is mechanistic interpretability (clamping, ablation, patching) the most faithful family covered here?</summary><p>Because it <em>intervenes</em> on the actual computation rather than correlating with it: setting an SAE feature's value, zeroing a head, or patching a clean activation into a corrupted run tests necessity and sufficiency of real components, so a behavioral change is causal evidence — sidestepping the decodable-≠-used and admissible-counterfactual problems that haunt the observational methods.</p></details>
+</div>
+
+<h2>Going deeper</h2>
+
+<ul>
+<li><strong><a href="https://arxiv.org/abs/2004.03685">Jacovi &amp; Goldberg, "Towards Faithfully Interpretable NLP Systems" (2020)</a></strong> — the conceptual anchor; read it first to lock in faithfulness vs. plausibility before touching any method.</li>
+<li><strong><a href="https://arxiv.org/abs/1902.10186">Jain &amp; Wallace, "Attention is not Explanation" (2019)</a></strong> paired with <strong><a href="https://arxiv.org/abs/1908.04626">Wiegreffe &amp; Pinter, "Attention is not not Explanation" (2019)</a></strong> — the best self-contained lesson in how to argue about faithfulness; read them as a pair.</li>
+<li><strong><a href="https://arxiv.org/abs/1909.03368">Hewitt &amp; Liang, "Designing and Interpreting Probes with Control Tasks" (2019)</a></strong> — teaches the core reflex (every interpretability claim needs a control) in eight pages; the selectivity idea generalizes far beyond probing.</li>
+<li><strong><a href="https://arxiv.org/abs/1703.01365">Sundararajan et al., "Axiomatic Attribution for Deep Networks" (2017)</a></strong> — the cleanest attribution paper; axioms-first thinking transfers to evaluating every other saliency method, including the Adebayo sanity check.</li>
+<li><strong><a href="https://arxiv.org/abs/2002.12327">Rogers, Kovaleva &amp; Rumshisky, "A Primer in BERTology" (2020)</a></strong> — the densest single survey of what analysis methods actually found inside a transformer; a model for how to organize an analysis literature.</li>
+</ul>
+
+<p>Interpretability tells you what is inside the box and how to test claims about it honestly. The next chapter turns to what happens when these boxes are deployed at scale — bias, toxicity, hallucination, memorization, jailbreaks, and the documentation that tries to keep them accountable. <a href="22-risks-safety.html">Chapter 22</a> is about risks, bias, and safety, and the readable directions you learned to find here are exactly where its bias measurements begin.</p>
+
+</div>
+</main>
+<script>window.ROOT='../';</script>
+<script src="../assets/nav.js"></script>
+</body>
+</html>

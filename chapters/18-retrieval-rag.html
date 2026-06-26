@@ -1,0 +1,498 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>18 · Retrieval &amp; RAG — Zero to Hero: ML &amp; NLP</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+  onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'\\(',right:'\\)',display:false}]});"></script>
+</head>
+<body>
+<main>
+<div class="content">
+
+<h1>Retrieval &amp; RAG</h1>
+<p class="chapter-meta">Part III · ~55 min read · What this chapter assumes: bag-of-words features and cosine similarity from <a href="11-nlp-text-classification.html">Chapter 11</a> and <a href="12-word-vectors.html">Chapter 12</a>, BERT and the <code>[CLS]</code> vector from <a href="16-transformers-pretraining.html">Chapter 16</a>, k-means from <a href="09-unsupervised.html">Chapter 9</a>, and softmax cross-entropy from <a href="03-linear-classification.html">Chapter 3</a> · What you'll be able to do after: compute tf-idf and BM25 scores by hand, explain how DPR is trained (in-batch and hard negatives), trace the IVF + product-quantization memory arithmetic, place BM25 / bi-encoders / ColBERT / cross-encoders on the accuracy–cost ladder, distinguish RAG-Sequence from RAG-Token, evaluate a RAG pipeline (RAGAS axes, MRR, lost-in-the-middle), and argue RAG vs long context vs fine-tuning for a given problem.</p>
+
+<p>Everything a language model "knows" was frozen into its weights months before you typed your question. <a href="14-language-models-rnns.html">Chapter 14</a> and <a href="16-transformers-pretraining.html">Chapter 16</a> built that closed book; this chapter opens it: instead of hoping a fact was memorized in pretraining, you <em>search a corpus at inference time</em> and hand the model the relevant passages. Two thirds of the chapter is classical and neural <strong>information retrieval</strong> (IR); the last third is <strong>retrieval-augmented generation</strong> (RAG), today the most common way LLMs are deployed against private or fresh data.</p>
+
+<h2>1. Why language models need a library</h2>
+
+<p>Consider a question a model answers effortlessly: <em>"When was the Declaration of Independence signed?"</em> July 4, 1776 — discussed endlessly in pretraining data, so the model can just predict it. Now consider four question types where parametric memory fails:</p>
+
+<ol>
+<li><strong>Recent events.</strong> Asked on March 9, 2026 about working for the "Department of War," ChatGPT explains that no such department currently exists — unaware of the September 5, 2025 White House fact sheet announcing its restoration. The takeaway: <em>the LM was trained many months ago; its internal knowledge is old</em> — every model has a <strong>knowledge cutoff date</strong>.</li>
+<li><strong>Long-tail knowledge.</strong> OpenEvidence, a medical LLM product, answers "how do I treat SIBO in a patient who cannot afford rifaximin?" with specific drug regimens <em>and citations</em> to practice guidelines — found by reading medical journal articles at query time, not recalled from weights.</li>
+<li><strong>Internal documents.</strong> Your company's wiki was never in anyone's pretraining set.</li>
+<li><strong>Very long documents.</strong> Even if you could paste them in, should you? (Section 6 returns to this.)</li>
+</ol>
+
+<p>Retrieval fixes all four with one move: it <strong>decouples knowledge from reasoning</strong>. Knowledge lives in an external index — updatable tonight, inspectable, citable, access-controlled — while the LM supplies the reading comprehension. And as OpenEvidence shows, an answer with citations is <em>accountable</em>; a confident parametric guess is not.</p>
+
+<h3>1.1 The IR problem, and one bad idea</h3>
+
+<p>Formally, IR takes (1) a <strong>collection of documents</strong>, fixed ahead of time, and (2) a <strong>text query</strong> from a user, and outputs a <strong>ranked list</strong> of documents that best match the query (a running example: <em>"Best Director Nominees"</em> → the Academy Museum's nominee page, then a Wikipedia table). Two challenges define the whole field:</p>
+
+<ul>
+<li><strong>Accuracy:</strong> almost all documents are irrelevant; you must find the needles in the haystack.</li>
+<li><strong>Latency:</strong> PubMed lists 39 million biomedical papers; the Internet has roughly 3 billion webpages. Search must locate the best ones <em>quickly</em>.</li>
+</ul>
+
+<p>Here is a deliberately bad first idea: train a relevance classifier — a BERT model that reads <em>"query [SEP] document"</em> and outputs the probability of relevance (the fine-tuned classifier of <a href="16-transformers-pretraining.html">Chapter 16</a>) — and run it on <em>every</em> (query, document) pair, sorting by probability. Accurate, and useless: that is \(O(\#\text{documents})\) of neural computation <em>per query</em>. The ground rule that explains every design choice that follows: <strong>you may spend \(O(\#\text{documents})\) work once, as preprocessing; you may not spend it per query.</strong></p>
+
+<p>The fix is the <strong>vector space model</strong>: represent each document as a vector, the query as a vector, and model relevance as vector similarity. This buys accuracy (we have flexible techniques for building good vectors) and latency (special data structures find the most similar vectors fast). Every method in this chapter — tf-idf, BM25, DPR, ColBERT — is a different answer to "what vector, and what similarity?"</p>
+
+<figure>
+<svg viewBox="0 0 740 300" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Vector space model of retrieval">
+<defs><marker id="arr1" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<!-- offline lane label -->
+<text x="20" y="28" font-size="13" fill="#0f766e" font-style="italic">offline — O(#docs) preprocessing allowed</text>
+<!-- document stack -->
+<rect x="30" y="52" width="86" height="58" rx="4" fill="#f4f1ea" stroke="#999"/>
+<rect x="38" y="60" width="86" height="58" rx="4" fill="#f4f1ea" stroke="#999"/>
+<rect x="46" y="68" width="86" height="58" rx="4" fill="#f4f1ea" stroke="#999"/>
+<text x="89" y="100" font-size="13" text-anchor="middle" fill="#333">documents</text>
+<line x1="140" y1="97" x2="206" y2="97" stroke="#555" marker-end="url(#arr1)"/>
+<rect x="210" y="72" width="140" height="50" rx="6" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="280" y="93" font-size="13" text-anchor="middle" fill="#0f766e">document</text>
+<text x="280" y="110" font-size="13" text-anchor="middle" fill="#0f766e">encoder</text>
+<line x1="354" y1="97" x2="420" y2="97" stroke="#555" marker-end="url(#arr1)"/>
+<rect x="424" y="42" width="180" height="110" rx="8" fill="#f4f1ea" stroke="#999"/>
+<text x="514" y="62" font-size="13" text-anchor="middle" fill="#333">vector index</text>
+<circle cx="462" cy="86" r="5" fill="#0f766e"/>
+<circle cx="500" cy="104" r="5" fill="#0f766e"/>
+<circle cx="540" cy="80" r="5" fill="#0f766e"/>
+<circle cx="568" cy="118" r="5" fill="#0f766e"/>
+<circle cx="478" cy="128" r="5" fill="#0f766e"/>
+<!-- online lane -->
+<text x="20" y="208" font-size="13" fill="#92400e" font-style="italic">online — per query, must be fast</text>
+<rect x="30" y="222" width="150" height="44" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="105" y="248" font-size="13" text-anchor="middle" fill="#333">"best director nominees"</text>
+<line x1="184" y1="244" x2="246" y2="244" stroke="#555" marker-end="url(#arr1)"/>
+<rect x="250" y="219" width="120" height="50" rx="6" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="310" y="240" font-size="13" text-anchor="middle" fill="#0f766e">query</text>
+<text x="310" y="257" font-size="13" text-anchor="middle" fill="#0f766e">encoder</text>
+<line x1="374" y1="244" x2="436" y2="244" stroke="#555" marker-end="url(#arr1)"/>
+<circle cx="450" cy="244" r="7" fill="#92400e"/>
+<text x="450" y="272" font-size="13" text-anchor="middle" fill="#92400e">query vector</text>
+<!-- similarity dashed lines -->
+<line x1="453" y1="237" x2="462" y2="92" stroke="#92400e" stroke-dasharray="4 3"/>
+<line x1="455" y1="237" x2="500" y2="110" stroke="#92400e" stroke-dasharray="4 3"/>
+<line x1="457" y1="238" x2="540" y2="86" stroke="#92400e" stroke-dasharray="4 3"/>
+<line x1="458" y1="240" x2="566" y2="123" stroke="#92400e" stroke-dasharray="4 3"/>
+<text x="625" y="190" font-size="13" fill="#92400e">similarity</text>
+<text x="625" y="207" font-size="13" fill="#92400e">search</text>
+</svg>
+<figcaption>Figure 1 — The vector space model. Documents are encoded into vectors once, offline; at query time only the query is encoded, and relevance becomes nearest-vector search. Every retrieval method in this chapter instantiates the two encoder boxes differently.</figcaption>
+</figure>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>The accuracy-versus-latency axis is the organizing idea of this entire chapter — every method gets graded on both, and the bottom line is blunt: <em>simple methods are still commonly used</em> for the efficiency boost, and neural methods slot in as retrievers or re-rankers. It is also exactly the architecture of every LLM product you use: ChatGPT's search mode, OpenEvidence, and OpenAI Deep Research (Section 5) are all Figure 1 with an LLM stapled to the output. When you build a baseline over a paper corpus for your own research, you will assemble this same pipeline from parts in an afternoon.</p>
+</div>
+
+<h2>2. Sparse retrieval: tf-idf, BM25, and the inverted index</h2>
+
+<p>The classical approach represents queries and documents as <strong>sparse vectors</strong> — vocabulary-sized vectors that are mostly zeros — and scores them with the cosine similarity you know from <a href="12-word-vectors.html">Chapter 12</a>:</p>
+
+$$
+\mathrm{sim}(u, v) \;=\; \frac{u^\top v}{\|u\|\,\|v\|} \;=\; \cos(\theta).
+$$
+
+<h3>2.1 Raw counts, and two ways they fail</h3>
+
+<p>The default sparse vector is the unigram count vector from <a href="11-nlp-text-classification.html">Chapter 11</a>: entry \(i\) counts how often vocabulary word \(i\) appears. A worked example: with an 8-word vocabulary (<em>acting, and, amazing, directing, great, movie, score, terrible</em>), the text \(x = \) <em>"great score and great movie"</em> maps to \(\Phi(x) = (0, 1, 0, 0, 2, 1, 1, 0)\) — a 2 for <em>great</em>, 1s for <em>and</em>, <em>movie</em>, <em>score</em>, zeros elsewhere.</p>
+
+<p>This baseline breaks twice, and each failure motivates one fix:</p>
+
+<p><strong>Failure 1: all words count equally.</strong> Query: <em>"how should you care for orchids"</em>. Document 1: <em>"orchids require bright, indirect light"</em>. Document 2: <em>"you should care about sleep"</em>. Document 2 wins the cosine contest — three matching words (<em>you, should, care</em>) against one (<em>orchids</em>), at equal length so equal normalization. But <em>orchids</em> is the entire point of the query. The fix is to weight words by how informative they are. In a collection of \(N\) documents, the <strong>inverse document frequency</strong> of term \(t\) is</p>
+
+$$
+\mathrm{idf}_t = \log_{10} \frac{N}{\mathrm{df}_t},
+$$
+
+<p>where \(\mathrm{df}_t\) is the number of documents containing \(t\). A word in very few documents gets a high idf (it is specific, so a match on it is strong evidence); a word in <em>every</em> document gets \(\log_{10}(1) = 0\) — matching on it tells you nothing. Concretely: with \(N = 10^6\) documents, a term appearing in 100 of them has \(\mathrm{idf} = \log_{10}(10^4) = 4\), while one appearing in half of them has \(\mathrm{idf} = \log_{10}(2) \approx 0.3\) — a thirteen-fold weighting difference, which is how <em>orchids</em> beats <em>you should care</em>. (Common, useless <strong>stopwords</strong> like <em>the</em> and <em>on</em> are often simply deleted.) This statistical reading of term specificity is due to Karen Spärck Jones's classic 1972 paper (<a href="https://www.emerald.com/insight/content/doi/10.1108/eb026526/full/html">Journal of Documentation</a>).</p>
+
+<p><strong>Failure 2: counts reward repetition linearly.</strong> Query: <em>"should I grow tomatoes or peppers"</em>. Document 1 (1000 words) mentions <em>tomatoes</em> 5 times and <em>peppers</em> 5 times; Document 2 (1000 words) mentions <em>tomatoes</em> 50 times and <em>peppers</em> never. Intuitively Document 1 — about both vegetables — is the better match, but the 10× tomato count dominates raw cosine. The fix is to dampen counts logarithmically with the <strong>term frequency</strong></p>
+
+$$
+\mathrm{tf}_{t,d} = \log_{10}\!\big(\#[\text{times } t \text{ appears in } d] + 1\big),
+$$
+
+<p>so a word appearing 10× as often is not 10× as relevant (and \(\mathrm{tf} = \log_{10} 1 = 0\) when the word is absent — sparsity is preserved).</p>
+
+<div class="box example"><div class="box-title">Worked example: the tf-idf vector</div>
+<p>Redo <em>"great score and great movie"</em> with tf-idf: entry \(i\) of the document vector becomes \(\mathrm{tf}_{t,d} \cdot \mathrm{idf}_t\). The count-2 entry for <em>great</em> becomes \(\log_{10}(2+1)\cdot\mathrm{idf}_{\text{great}} \approx 0.477\,\mathrm{idf}_{\text{great}}\); the count-1 entries for <em>and</em>, <em>movie</em>, <em>score</em> each become \(\log_{10}(2)\cdot\mathrm{idf} \approx 0.301\,\mathrm{idf}\); zeros stay zero. Notice both corrections acting at once: <em>great</em>'s double occurrence is worth only \(0.477/0.301 \approx 1.6\times\) a single occurrence, not \(2\times\), and the near-stopword <em>and</em> is crushed by its tiny idf.</p>
+</div>
+
+<div class="box mathbox"><div class="box-title">The math: tf-idf retrieval score</div>
+<p>The full scoring rule is the cosine similarity between the query's tf-idf vector and the document's:</p>
+$$
+\mathrm{score}(q,d) \;=\; \sum_{t \in q} \frac{\mathrm{tf}_{t,q}\,\mathrm{idf}_t}{\sqrt{\sum_{u\in q}\mathrm{tf}_{u,q}^2\,\mathrm{idf}_u^2}} \;\cdot\; \frac{\mathrm{tf}_{t,d}\,\mathrm{idf}_t}{\sqrt{\sum_{u\in d}\mathrm{tf}_{u,d}^2\,\mathrm{idf}_u^2}}.
+$$
+<p>Read it left to right: the first fraction is the query's tf-idf weight for term \(t\), the second is the document's; each denominator just normalizes its vector to unit length (that's the cosine). The crucial detail is the summation index: <strong>\(t \in q\), terms in the query only</strong> — for any other term \(\mathrm{tf}_{t,q} = 0\), so it contributes nothing. A query has a handful of words; this sum is tiny. The payoff: summing only over terms in the query is efficient.</p>
+</div>
+
+<h3>2.2 BM25: saturation and length normalization, done properly</h3>
+
+<p><strong>BM25</strong> is, in one line, a popular variant of tf-idf with a more sophisticated tf definition and a few parameters to tune. It deserves two more minutes: it is the strongest non-neural retriever there is, the baseline every dense model is measured against, and the product of the probabilistic relevance framework Robertson, Spärck Jones, Walker and colleagues built from the 1970s onward (BM25 debuted in the TREC-3 Okapi system, 1994; the definitive retrospective is Robertson &amp; Zaragoza 2009, <a href="https://www.nowpublishers.com/article/Details/INR-019">Foundations and Trends in IR</a>). The score:</p>
+
+$$
+\mathrm{BM25}(q,d) \;=\; \sum_{t \in q} \mathrm{idf}_t \cdot \frac{\mathrm{tf}_{t,d}\,(k_1 + 1)}{\mathrm{tf}_{t,d} + k_1\!\left(1 - b + b\,\dfrac{|d|}{\mathrm{avgdl}}\right)},
+$$
+
+<p>where \(\mathrm{tf}_{t,d}\) is now the raw count, \(|d|\) is the document's length, \(\mathrm{avgdl}\) the average document length in the collection, and \(k_1, b\) are the two tunable knobs. Each knob implements one of the failures from Section 2.1, more gracefully than the log:</p>
+
+<ul>
+<li><strong>\(k_1\) — term-frequency saturation.</strong> The fraction \(\mathrm{tf}\,(k_1+1)/(\mathrm{tf} + k_1 \cdot \ldots)\) rises steeply for the first occurrences and flattens out, approaching the ceiling \(k_1 + 1\): the 10th occurrence of <em>tomatoes</em> adds far less evidence than the 1st. Small \(k_1\) saturates fast (counts barely matter beyond presence); large \(k_1\) behaves more like raw counts.</li>
+<li><strong>\(b\) — document-length normalization.</strong> The factor \(1 - b + b\,|d|/\mathrm{avgdl}\) inflates the denominator for longer-than-average documents: long documents should not win just by containing more words. \(b = 1\) is full normalization; \(b = 0\) is none.</li>
+</ul>
+
+<div class="box example"><div class="box-title">Worked example: watching k₁ and b act</div>
+<p>Take \(k_1 = 1.5\), \(b = 0.75\) for concreteness, and a term with \(\mathrm{idf} = 2\) (e.g. \(N = 1000\) docs, \(\mathrm{df} = 10\): \(\log_{10}(100) = 2\)). For a document of exactly average length, the length factor is \(1\), so the denominator is \(\mathrm{tf} + 1.5\):</p>
+<ul>
+<li>\(\mathrm{tf} = 1\): \(\;2 \cdot \frac{1 \times 2.5}{1 + 1.5} = 2 \cdot 1.00 = 2.00\)</li>
+<li>\(\mathrm{tf} = 5\): \(\;2 \cdot \frac{5 \times 2.5}{5 + 1.5} = 2 \cdot 1.92 = 3.85\)</li>
+<li>\(\mathrm{tf} = 50\): \(\;2 \cdot \frac{50 \times 2.5}{50 + 1.5} = 2 \cdot 2.43 = 4.85\)</li>
+</ul>
+<p>Fifty occurrences are worth about \(2.4\times\) one occurrence — not \(50\times\); the score can never exceed \(\mathrm{idf}\cdot(k_1{+}1) = 5\). That is saturation, and it is exactly the fix the tomatoes example demanded. Now make the same \(\mathrm{tf}=5\) document twice the average length: the denominator becomes \(5 + 1.5(1 - 0.75 + 0.75 \times 2) = 5 + 2.625 = 7.625\), and the score drops to \(2 \cdot \frac{12.5}{7.625} = 3.28\) — the same five mentions count for less inside a longer document, because they are weaker evidence that the document is <em>about</em> tomatoes.</p>
+</div>
+
+<p>BM25 needs no training (just corpus statistics), runs on an inverted index, matches rare strings — IDs, names, code — exactly, and remains a brutally strong baseline: dense retrievers still fail to beat it on portions of out-of-domain benchmark suites like BEIR. Hold that thought for Section 3.3.</p>
+
+<h3>2.3 The inverted index: why sparse retrieval is fast</h3>
+
+<p>Now the latency half. An <strong>inverted index</strong> is a dictionary whose keys are vocabulary terms and whose values are <strong>posting lists</strong> — the IDs of documents containing that term, e.g. <code>{"tomatoes": [d3, d23, d80, …], "peppers": [d17, d64, d92, …]}</code>. Building it is \(O(\#\text{documents})\) — allowed: preprocessing. At query time you consult <em>only the posting lists for the query's terms</em>: any document on none of them shares zero words with the query, hence has cosine similarity exactly 0, hence is safely ignored. Full tf-idf scores are computed only for documents on those few lists.</p>
+
+<p>Add the standard top-\(K\) accelerations: (1) consult only the high-idf terms' lists — low-idf words have, by definition, the <em>longest</em> posting lists, so skipping them saves the most; (2) prioritize documents on <em>multiple</em> lists (lists are kept sorted by document ID, so intersections are cheap); (3) keep <strong>champion lists</strong> — for each term, the precomputed \(R\) documents with the highest weight for it — falling back to exhaustive search only if these yield fewer than \(K\) results.</p>
+
+<p>One last classical trick, because it foreshadows something modern: <strong>query expansion</strong>. Consider a document mentioning <em>tomato</em> and <em>pepper</em> 50 times each: it scores <em>zero</em> against "should I grow tomatoes or peppers" — exact string matching sees different words. The fix: automatically add similar words to the query, via a thesaurus, domain ontologies, or word vectors (<a href="12-word-vectors.html">Chapter 12</a>). Remember this when you meet HyDE in Section 5.</p>
+
+<p>The scorecard for sparse retrieval: surprisingly good relevance; no training beyond counting; extremely efficient; modest memory. One structural weakness: <strong>it is still a bag-of-words model</strong> — it can only match the words you typed, so it misses relevant documents that say the same thing in different words. Fixing that is what dense retrieval is for.</p>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>The tf-idf score sums over \(t \in q\) rather than the whole vocabulary. Why is this legitimate, and why does it matter?</summary><p>Legitimate because for any term not in the query, \(\mathrm{tf}_{t,q} = 0\), so its contribution to the dot product is zero — the restricted sum is exactly equal to the full one. It matters because the query has a handful of terms while the vocabulary has hundreds of thousands: combined with the inverted index (only documents on the query terms' posting lists can score above zero), it converts per-query work from \(O(\#\text{documents} \times |V|)\) to nearly nothing. This is the efficiency heart of sparse retrieval.</p></details>
+<details><summary>A document of average length mentions a query term once; another, also average length, mentions it 100 times. With \(k_1 = 1.5\), what is the maximum possible ratio of their BM25 contributions for that term?</summary><p>The contribution is proportional to \(\mathrm{tf}(k_1+1)/(\mathrm{tf}+k_1)\): at \(\mathrm{tf}=1\) that's \(2.5/2.5 = 1\); at \(\mathrm{tf}=100\) it's \(250/101.5 \approx 2.46\). So at most about \(2.5\times\) — the ceiling is \(k_1 + 1 = 2.5\) as \(\mathrm{tf} \to \infty\). Saturation means evidence of aboutness, not proportional reward for repetition.</p></details>
+<details><summary>Why can't the inverted-index trick find the <em>tomato</em>/<em>tomatoes</em> document, and what are two fixes from this chapter?</summary><p>Because posting lists are keyed by exact terms: the document appears on the <em>tomato</em> list, and the query only consults the <em>tomatoes</em> and <em>peppers</em> lists, so the document is never even scored. Fixes: query expansion (add morphological/synonym variants to the query, via thesauri or word vectors), or move to dense retrieval, where an encoder maps <em>tomato</em> and <em>tomatoes</em> to nearby vectors so the match happens in meaning space rather than string space.</p></details>
+</div>
+
+<h2>3. Dense retrieval: bi-encoders and approximate nearest neighbors</h2>
+
+<p>Sparse retrieval's blind spot is synonymy; <a href="16-transformers-pretraining.html">Chapter 16</a> gave us machines whose whole job is mapping text to meaning vectors. The obvious move: keep Figure 1, but make both encoders <em>neural</em>, so each document and query becomes one dense vector, compared by cosine or dot product. This raises the two questions that come up every time: <strong>accuracy</strong> (how do you train the encoder so similar-meaning texts land together?) and <strong>efficiency</strong> (without sparsity the inverted index is gone — how do you search millions of dense vectors fast?).</p>
+
+<h3>3.1 DPR: how dense retrievers are trained</h3>
+
+<p>The famous paper that made this work is <strong>Dense Passage Retrieval</strong> (DPR, Karpukhin et al. 2020). Architecture: a <strong>bi-encoder</strong> (also "dual encoder"). One fine-tuned BERT \(E_Q\) encodes queries, a second fine-tuned BERT \(E_P\) encodes passages; each text is represented by its final-layer <code>[CLS]</code> vector, and relevance is a plain dot product:</p>
+
+$$
+\mathrm{sim}(p, q) = E_Q(q)^\top E_P(p).
+$$
+
+<p>The point of this factorized form is that <em>all passage vectors are precomputable offline</em>; query-time cost is one encoder pass plus a nearest-neighbor lookup. Training is contrastive: each example is a query \(q\), one relevant (<strong>positive</strong>) passage \(p^+\), and \(C\) irrelevant (<strong>negative</strong>) passages \(p^-_1, \dots, p^-_C\); minimize</p>
+
+$$
+-\log \frac{e^{\mathrm{sim}(q,\,p^+)}}{e^{\mathrm{sim}(q,\,p^+)} + \sum_{j=1}^{C} e^{\mathrm{sim}(q,\,p_j^-)}}.
+$$
+
+<p>Read this equation exactly the way you should memorize it: the inner expression is a <strong>softmax</strong> — this is a \((C{+}1)\)-way classification problem in which \(p^+\) is the correct class — and the outer \(-\log\) is the same "always minimize \(-\log P(\text{correct answer})\)" cross-entropy you have used since <a href="03-linear-classification.html">Chapter 3</a>. Training pulls the query vector toward its positive passage and pushes it from the negatives.</p>
+
+<div class="box example"><div class="box-title">Worked example: one DPR loss term</div>
+<p>Say \(\mathrm{sim}(q, p^+) = 2.0\) and two negatives score \(0.5\) and \(-1.0\). Then \(e^{2.0} = 7.39\), \(e^{0.5} = 1.65\), \(e^{-1.0} = 0.37\), so the softmax probability of the positive is \(7.39 / (7.39 + 1.65 + 0.37) = 7.39/9.41 \approx 0.79\) and the loss is \(-\ln 0.79 \approx 0.24\). If a hard negative crept up to \(\mathrm{sim} = 1.8\), the positive's probability would fall to \(7.39/(7.39 + 6.05 + 0.37) \approx 0.54\) and the loss would more than double — the gradient concentrates on exactly the confusable passages.</p>
+</div>
+
+<p>Where do positives and negatives come from? DPR's recipe: start from a QA dataset like <strong>Natural Questions</strong> — (question, answer) pairs, no labeled passages. <strong>Positives:</strong> the top BM25-retrieved passage that <em>contains</em> the answer string (classical retrieval bootstraps neural retrieval). <strong>Negatives</strong>, two kinds, each earning its keep:</p>
+
+<ul>
+<li><strong>Hard negatives:</strong> BM25-retrieved passages that do <em>not</em> contain the answer — lexically similar to the query but wrong, which trains the encoder to make subtle distinctions rather than coast on topic overlap.</li>
+<li><strong>In-batch negatives:</strong> within a training mini-batch, every other example's passages serve as additional negatives for your query. They were going to be encoded anyway, so they are <em>free</em> training signal — one of those tricks that quietly makes the whole field go.</li>
+</ul>
+
+<p>It worked: with only about a thousand training examples, DPR beat BM25 by 9–19 points top-20 retrieval accuracy on open-domain QA benchmarks, and it kicked off the dense-retrieval era — the embedding models behind today's vector databases are trained with recognizably the same recipe.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Dense Passage Retrieval for Open-Domain Question Answering</strong> (Karpukhin et al., 2020) — <a href="https://arxiv.org/abs/2004.04906">arXiv</a>. Two BERT encoders, dot-product similarity, contrastive training with BM25 hard negatives plus free in-batch negatives; outperformed BM25 by 9–19 points top-20 accuracy and became the foundation under every embedding model you'll use.</p>
+</div>
+
+<p>One practical detail deserves its own moment: <strong>document chunking</strong>. Real documents are long — too long for the encoder's context, and even when they fit, recall Prof. Ray Mooney's famous objection: <em>"You can't cram the meaning of a whole %&amp;!$# sentence into a single $&amp;!#* vector!"</em> — let alone a whole document. So DPR splits Wikipedia into disjoint 100-word chunks, prepending the article title to each: about <strong>21 million chunks</strong>. Every modern RAG stack inherits this step (Section 6).</p>
+
+<h3>3.2 ANN search: IVF, product quantization, FAISS</h3>
+
+<p>Dense vectors kill the inverted index — there is no sparsity, so there are no posting lists. Exact nearest-neighbor search over 21M vectors per query is the forbidden \(O(\#\text{documents})\). The replacement is <strong>approximate nearest neighbor (ANN)</strong> search, built on two ideas that power FAISS-style indices:</p>
+
+<p><strong>IVF (inverted file / cell-probe).</strong> Partition the vector space into \(K\) cells by running k-means (<a href="09-unsupervised.html">Chapter 9</a>) on the document vectors; store, for each cell, the list of its member documents — posting lists reborn, keyed by centroid instead of by word — plus each vector's <strong>residual</strong> = original − centroid (for example: original \([0.3, 0.7, \dots]\), centroid \([0.2, 0.4, \dots]\), residual \([0.1, 0.3, \dots]\)). At query time: encode the query, find its nearest centroid(s), and compute full scores only for documents in those cells, using the residuals to reconstruct exact similarities. You search the neighborhood, not the world.</p>
+
+<p><strong>PQ (product quantization).</strong> IVF fixes time; PQ fixes memory. The motivating arithmetic: BERT vectors are 768-dimensional, at 4 bytes per float, times 21M chunks — <strong>64.5 GB</strong> of raw vectors. PQ chops each residual vector into short sub-vectors, clusters the sub-vectors, and stores only each sub-vector's nearest centroid ID.</p>
+
+<div class="box example"><div class="box-title">Worked example: PQ arithmetic</div>
+<p>Split each 768-dim vector into \(768/16 = 48\) sub-vectors of 16 dimensions. Cluster the 16-dim sub-vectors into \(65536 = 2^{16}\) clusters, so each sub-vector is replaced by a 2-byte cluster ID. Raw cost per 16 dimensions: \(16 \times 4 = 64\) bytes; PQ cost: 2 bytes — a <strong>32× saving</strong>. Per full vector: \(48 \times 2 = 96\) bytes instead of 3072; the 64.5 GB index shrinks to roughly 2 GB, and distances are computed directly in compressed space via centroid lookup tables.</p>
+</div>
+
+<p>Stacked together this is the <strong>IVFPQ</strong> index — coarse cells to limit <em>where</em> you search, quantized codes to shrink <em>what</em> you store (an inverted-list entry looks literally like <code>[Vector Id 1688 | PQ Code 5 6 9 2 60 38 7 8]</code>). This is the architecture of FAISS, the library behind most RAG vector stores: the FAISS paper (Johnson, Douze &amp; Jégou 2017, <a href="https://arxiv.org/abs/1702.08734">arXiv</a>) combined IVF, PQ, and a redesigned GPU k-selection kernel (8.5× faster than prior art) to index a billion vectors in under 12 hours.</p>
+
+<p>The other ANN family worth knowing — the default in most production vector databases — is <strong>HNSW</strong> (Hierarchical Navigable Small World graphs; Malkov &amp; Yashunin 2016, <a href="https://arxiv.org/abs/1603.09320">arXiv</a>). Build a multi-layer proximity graph: sparse long-range links on the top layers, dense local links at the bottom. A search greedily hops toward the query on the top layer, then drops a layer and refines, like descending a skip list — roughly logarithmic search with excellent recall/speed trade-offs. Versus IVFPQ: more memory and no training step (no k-means to fit), with very fast queries.</p>
+
+<h3>3.3 The scorecard: when dense wins, when sparse wins</h3>
+
+<p>An honest summary of single-vector dense retrieval: it leverages pretrained encoders for meaning-level matching (orchids and <em>tomato</em>/<em>tomatoes</em> stop being failure cases); IVFPQ makes it efficient, though not as fast or memory-light as sparse; setup is expensive (train the encoder, mine negatives, encode the whole corpus — and re-encode it when documents change); and one vector per passage is a real bottleneck — Mooney again.</p>
+
+<div class="box warning"><div class="box-title">Common confusion</div>
+<p>"Dense retrieval is newer, so it must dominate BM25." It does not. Dense retrievers degrade out of domain and on rare entities and exact strings — IDs, function names, product codes — precisely where exact term matching is perfect; zero-shot benchmark suites like BEIR have shown BM25 beating many dense models outright. Dense indexes are also expensive to keep fresh. Production systems therefore hedge with <strong>hybrid retrieval</strong>: BM25 and a dense retriever in parallel, merged, then re-ranked (Section 4). The right mental model is complementary strengths — strings versus meanings — not succession.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>The DPR loss is "just" softmax cross-entropy. Over what classes, and what is the correct class?</summary><p>Over the \(C{+}1\) candidate passages \(\{p^+, p^-_1, \dots, p^-_C\}\) for the query — the logits are the dot-product similarities, and the positive passage \(p^+\) is the correct class. In one phrase: softmax — a \(K{+}1\)-way classification where \(p^+\) is the correct answer.</p></details>
+<details><summary>Why are in-batch negatives described as "free," and what do hard negatives buy that random ones don't?</summary><p>In-batch negatives reuse passages that are already being encoded for the other examples in the mini-batch, so the extra training signal costs no additional forward passes. Hard negatives (BM25 retrieves them, but they lack the answer) are lexically plausible decoys — they force the encoder to learn distinctions finer than topical word overlap, which random negatives almost never test.</p></details>
+<details><summary>You have 21M chunks of 768-dim float32 vectors. How much memory raw, and after PQ with 16-dim sub-vectors and \(2^{16}\) clusters?</summary><p>Raw: \(768 \times 4 = 3072\) bytes per vector, \(\times\) 21M \(\approx\) 64.5 GB. PQ: \(768/16 = 48\) sub-vectors, each stored as a 2-byte cluster ID (since \(2^{16} = 65536\)) — 96 bytes per vector, about 2 GB total, a 32× compression.</p></details>
+</div>
+<h2>4. The accuracy–cost ladder: ColBERT and re-ranking</h2>
+
+<p>So far each text gets one vector. But BERT produces a vector for <em>every token</em> — can we use them all? The answer builds on something you met in <a href="17-evaluation.html">Chapter 17</a>: <strong>BERTScore</strong>. Its recipe: embed reference and candidate with BERT; for each reference token, find the most similar candidate token by cosine; average those maxima to get BERTScore recall. Take the BERTScore paper's matrix for reference <em>"the weather is cold today"</em> versus candidate <em>"it is freezing today"</em>: per-reference-word maxima 0.713 (<em>the</em>–<em>it</em>), 0.515 (<em>weather</em>–<em>freezing</em>), 0.858 (<em>is</em>–<em>is</em>), 0.796 (<em>cold</em>–<em>freezing</em>), 0.913 (<em>today</em>–<em>today</em>).</p>
+
+<h3>4.1 ColBERT: late interaction</h3>
+
+<p><strong>ColBERT</strong> (Khattab &amp; Zaharia 2020) turns that scoring rule into a retriever. Encode the query into per-token vectors \(q_1, \dots, q_n\) and the passage into \(p_1, \dots, p_m\) — separately, so passage vectors are still precomputable — then score with <strong>MaxSim</strong>:</p>
+
+$$
+\mathrm{sim}(q, p) \;=\; \sum_{i=1}^{n} \; \max_{j = 1, \dots, m} \; q_i^\top p_j.
+$$
+
+<p>Read it this way: <em>for each query word</em> (the sum), <em>find the best-matching passage word</em> (the max). It is BERTScore recall as a retrieval score — with our matrix above, the query tokens would collect their row maxima and add them: \(0.713 + 0.515 + 0.858 + 0.796 + 0.913 = 3.795\) (BERTScore averages instead; the ranking logic is identical). Training mirrors DPR — same contrastive loss, different similarity function.</p>
+
+<div class="box intuition"><div class="box-title">Intuition</div>
+<p>Three ways to compare a query and a passage. <strong>Bi-encoder:</strong> each side mails in a one-paragraph summary, and you compare summaries — fast, but lossy (Mooney's complaint). <strong>Cross-encoder:</strong> the two texts sit in one BERT input and attend to each other token-by-token through every layer — the richest possible comparison, but nothing is precomputable, so you pay a full forward pass per candidate. <strong>ColBERT's late interaction:</strong> each side prepares detailed per-token notes <em>independently</em>, and the comparison happens only at the very end, via cheap MaxSim — much like CLIP's "late fusion" of image and text towers (you'll see CLIP in <a href="20-multimodal.html">Chapter 20</a>). The early-fusion cross-encoder is the accuracy ceiling; late interaction is the trick that keeps most of that accuracy while staying indexable.</p>
+</div>
+
+<p>The cost of late interaction is storage and lookup machinery: you now keep a vector for <em>every token of every document</em> in a big IVFPQ index. Retrieval works by a neat lower-bound argument: each query token vector probes the index for its nearest centroids and nearby passage tokens, which lower-bounds that token's MaxSim term for each candidate passage; summing the bounds per passage ID gives a quick estimate of the full ColBERT score, the best candidates are scored exactly, and the rest are never touched.</p>
+
+<h3>4.2 Re-ranking: spend the expensive model where it counts</h3>
+
+<p>Remember Section 1's "bad idea" — the BERT cross-encoder over every document? It returns here, rehabilitated. <strong>Re-ranking</strong> means using a cheap retriever (typically sparse — the fastest) to fetch, say, the top 1000 candidates, then re-scoring only those with an expensive model: \(O(\#\text{documents})\) becomes \(O(K)\), and the cross-encoder is affordable. This is the monoBERT recipe (Nogueira &amp; Cho 2019, <a href="https://arxiv.org/abs/1901.04085">arXiv</a>): feed the concatenated query+passage through BERT, classify relevance — a 27% relative MRR@10 improvement on MS MARCO over the prior state of the art, and the now-universal retrieve-then-rerank pattern. A second option: re-rank with ColBERT instead — passage vectors are precomputed, so you only encode the query at inference; you give up early fusion but gain another big speedup.</p>
+
+<figure>
+<svg viewBox="0 0 760 230" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Retrieve-then-rerank funnel">
+<defs><marker id="arr2" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<rect x="20" y="60" width="130" height="78" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="85" y="92" font-size="13" text-anchor="middle" fill="#333">all documents</text>
+<text x="85" y="112" font-size="13" text-anchor="middle" fill="#333">(millions+)</text>
+<line x1="154" y1="99" x2="216" y2="99" stroke="#555" marker-end="url(#arr2)"/>
+<rect x="220" y="60" width="140" height="78" rx="6" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="290" y="86" font-size="13" text-anchor="middle" fill="#0f766e">BM25 +</text>
+<text x="290" y="104" font-size="13" text-anchor="middle" fill="#0f766e">inverted index</text>
+<text x="290" y="122" font-size="12" text-anchor="middle" fill="#555">(or bi-encoder + ANN)</text>
+<line x1="364" y1="99" x2="426" y2="99" stroke="#555" marker-end="url(#arr2)"/>
+<text x="395" y="88" font-size="12" text-anchor="middle" fill="#555">top ~1000</text>
+<rect x="430" y="60" width="140" height="78" rx="6" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="500" y="92" font-size="13" text-anchor="middle" fill="#0f766e">cross-encoder /</text>
+<text x="500" y="110" font-size="13" text-anchor="middle" fill="#0f766e">ColBERT re-ranker</text>
+<line x1="574" y1="99" x2="636" y2="99" stroke="#555" marker-end="url(#arr2)"/>
+<text x="605" y="88" font-size="12" text-anchor="middle" fill="#555">top 3–10</text>
+<rect x="640" y="60" width="100" height="78" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="690" y="92" font-size="13" text-anchor="middle" fill="#333">LLM</text>
+<text x="690" y="110" font-size="13" text-anchor="middle" fill="#333">context</text>
+<line x1="40" y1="180" x2="700" y2="180" stroke="#92400e" marker-end="url(#arr2)"/>
+<text x="370" y="205" font-size="13" text-anchor="middle" fill="#92400e">per-candidate cost and accuracy both increase left to right</text>
+</svg>
+<figcaption>Figure 2 — The re-ranking funnel: a cheap, indexable method whittles millions of documents to ~1000; an expensive, accurate scorer reorders only those; the handful of survivors enter the LLM's context. Each stage spends more per candidate on fewer candidates.</figcaption>
+</figure>
+
+<h3>4.3 Measuring a retriever</h3>
+
+<p>Retrieval evaluation reuses precision and recall from <a href="17-evaluation.html">Chapter 17</a>, cut off at rank \(K\): <strong>Precision@K</strong> — of the top \(K\) retrieved, how many are relevant? <strong>Recall@K</strong> — of all relevant documents, how many made the top \(K\)? The third standard metric is <strong>Mean Reciprocal Rank (MRR)</strong>: find the rank of the highest-ranked relevant document, take \(1/\mathrm{rank}\), average over queries — informally, you get 1 point if the first good answer is ranked #1, 1/2 point if ranked #2, and so on.</p>
+
+<div class="box example"><div class="box-title">Worked example: MRR</div>
+<p>Three test queries, five ranked results each. Query 1's first relevant document sits at rank 2 → \(1/2 = 0.5\). Query 2's at rank 1 → \(1\). Query 3's at rank 4 → \(1/4 = 0.25\). So \(\mathrm{MRR} = (0.5 + 1 + 0.25)/3 = 1.75/3 \approx 0.583\).</p>
+</div>
+
+<p>The IR half closes with the ColBERT paper's accuracy-versus-latency scatter (MRR@10 against query milliseconds, log scale) — the whole chapter in one plot: <strong>BM25</strong> at roughly MRR 0.17 and ~60 ms, fastest but weakest on this dataset; BM25 with neural query expansion (doc2query, docTTTTTquery) climbing to ~0.22–0.27; <strong>ColBERT re-ranking BM25</strong> at ~0.35 around \(10^2\) ms; <strong>full ColBERT retrieval</strong> at ~0.36, a bit slower; <strong>BERT-base/large re-ranking</strong> at ~0.35–0.37 but at \(10^4\)–\(3\times10^4\) ms. ColBERT delivers cross-encoder-class MRR roughly <em>100× faster</em> than full BERT re-ranking. There is no best point — only a frontier, and your latency budget picks your spot on it.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>ColBERT: Efficient and Effective Passage Search via Contextualized Late Interaction over BERT</strong> (Khattab &amp; Zaharia, 2020) — <a href="https://arxiv.org/abs/2004.12832">arXiv</a>. Per-token embeddings computed independently for query and document, scored by summed MaxSim: near cross-encoder accuracy at orders-of-magnitude lower query cost, at the price of storing many vectors per document. The late-interaction idea underlies several modern retrieval systems.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Why can a cross-encoder never serve as a first-stage retriever, no matter how accurate it is?</summary><p>Because its score depends jointly on query and document — nothing about the documents can be precomputed into an index. Scoring requires a full forward pass per (query, document) pair, i.e. \(O(\#\text{documents})\) neural inference per query, the forbidden cost from Section 1. It can only live downstream of a cheap retriever, scoring a fixed top-K. ColBERT exists precisely to recover most of its accuracy while keeping document representations precomputable.</p></details>
+<details><summary>A retriever returns the first relevant document at ranks 3, 1, 1, and 5 for four queries. Compute MRR.</summary><p>\((1/3 + 1 + 1 + 1/5)/4 = (0.333 + 1 + 1 + 0.2)/4 = 2.533/4 \approx 0.633\).</p></details>
+<details><summary>In what sense is ColBERT "BERTScore as a retriever"?</summary><p>ColBERT's MaxSim score — for each query token, take the maximum dot product over passage tokens, then sum — is exactly the greedy max-matching computation of BERTScore recall (which averages rather than sums). The identification is exact; the difference is that ColBERT's encoders are <em>trained</em> for retrieval with a DPR-style contrastive loss, and the passage-side vectors are indexed for search.</p></details>
+</div>
+
+<h2>5. Retrieval-augmented generation</h2>
+
+<p>Everything so far produces a ranked list. <strong>RAG</strong> closes the loop: use the list to make a language model answer correctly. The basic recipe is disarmingly simple. Step 1: retrieve the top-\(K\) passages for the question from the <em>appropriate</em> database — for "Who won the first Nobel Prize in physics?", Wikipedia; for "How can I take a 500-level class as an undergraduate?", your university's internal handbook. Step 2: paste question + passages into the LLM's context and generate. The model does reading comprehension over evidence you chose, instead of recall over evidence nobody can audit.</p>
+
+<h3>5.1 The original RAG: retrieval as a latent variable</h3>
+
+<p>The paper that named the technique (Lewis et al. 2020) is more ambitious than the paste-into-prompt recipe: it <em>trains</em> retrieval and generation together. A DPR retriever scores passages \(z\) for input \(x\); a BART seq2seq generator (the encoder–decoder family from <a href="15-seq2seq-attention.html">Chapter 15</a>) produces output \(y\) given \(x\) and a retrieved passage. Since nobody labels which passage <em>should</em> be retrieved, the passage is treated as a <strong>latent variable</strong> and marginalized over the top-\(k\) retrievals — in two flavors:</p>
+
+$$
+\textbf{RAG-Sequence:}\quad p(y \mid x) \;\approx\; \sum_{z \in \text{top-}k} p_\eta(z \mid x)\; \prod_{i} p_\theta(y_i \mid x, z, y_{1:i-1}),
+$$
+
+$$
+\textbf{RAG-Token:}\quad p(y \mid x) \;\approx\; \prod_{i} \;\sum_{z \in \text{top-}k} p_\eta(z \mid x)\; p_\theta(y_i \mid x, z, y_{1:i-1}).
+$$
+
+<p>Here \(p_\eta(z \mid x)\) is the retriever's (softmaxed) score for passage \(z\), and \(p_\theta(y_i \mid \cdot)\) is the generator's probability for the \(i\)-th output token. The difference is where the sum sits relative to the product: <strong>RAG-Sequence</strong> commits to one document for the whole output, then averages over documents; <strong>RAG-Token</strong> lets <em>every output token</em> mix over documents, so an answer can stitch evidence from several passages. Training maximizes \(\log p(y \mid x)\), and the gradient flows back through \(p_\eta\) into the <em>query</em> encoder — retrieving helpful documents raises the answer's likelihood, so the retriever learns from the generator's success. (The passage index stays fixed; re-embedding millions of passages each step would be absurd — though see REALM below.)</p>
+
+<div class="box example"><div class="box-title">Worked example: the two marginalizations</div>
+<p>Two retrieved passages: \(p_\eta(z_1 \mid x) = 0.7\), \(p_\eta(z_2 \mid x) = 0.3\), and a two-token answer. Suppose the generator's per-token probabilities are: given \(z_1\), \(0.9\) for token 1 and \(0.3\) for token 2; given \(z_2\), \(0.2\) and \(0.95\) (each passage supports a different half of the answer). <strong>RAG-Sequence</strong>: \(0.7(0.9 \times 0.3) + 0.3(0.2 \times 0.95) = 0.189 + 0.057 = 0.246\). <strong>RAG-Token</strong>: token 1 mixes to \(0.7 \times 0.9 + 0.3 \times 0.2 = 0.69\); token 2 to \(0.7 \times 0.3 + 0.3 \times 0.95 = 0.495\); product \(\approx 0.342\). RAG-Token scores this answer higher precisely because no single document supports all of it — each token leans on whichever passage helps.</p>
+</div>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks</strong> (Lewis et al., 2020) — <a href="https://arxiv.org/abs/2005.11401">arXiv</a>. DPR retriever + BART generator trained end-to-end by marginalizing over retrieved passages as a latent variable; state of the art on open-domain QA with more factual, specific generations than closed-book baselines. The name conquered the field even though the joint training mostly didn't.</p>
+</div>
+
+<div class="box warning"><div class="box-title">Common confusion</div>
+<p>"RAG" the paper versus "RAG" the practice. What industry calls RAG today is almost always the <em>frozen</em> pipeline — off-the-shelf retriever, paste into prompt, off-the-shelf LLM — with no joint training and no marginalization. RAG is most often taught as exactly this prompting recipe. The name stuck; the training recipe largely didn't. Know both: the frozen pipeline is what you'll build, and the latent-variable formulation is what an exam (or an interviewer) means by "explain RAG-Sequence vs RAG-Token."</p>
+</div>
+
+<h3>5.2 The trained-retrieval lineage: REALM and RETRO</h3>
+
+<p>Two relatives bracket the Lewis paper. <strong>REALM</strong> (Guu et al. 2020, <a href="https://arxiv.org/abs/2002.08909">arXiv</a>) is the radical one — a latent retriever inside <em>pretraining itself</em>: before filling in a masked span, the model retrieves Wikipedia documents, and because a helpful retrieval raises the masked-language-modeling likelihood, the retriever is learned end-to-end by backprop through the marginalization. The engineering crux: the document index goes stale as the encoder trains, so REALM asynchronously re-embeds and rebuilds it every few hundred steps. It gained 4–16 points absolute on open-domain QA over prior methods, with retrieval interpretability for free.</p>
+
+<p><strong>RETRO</strong> (Borgeaud et al. 2021, DeepMind, <a href="https://arxiv.org/abs/2112.04426">arXiv</a>) scales the datastore instead: a <strong>2-trillion-token</strong> retrieval database. The input is split into chunks; for each chunk, nearest-neighbor chunks (plus their continuations) are fetched by a deliberately <em>frozen</em> BERT retriever — no end-to-end retriever training, a simplification against REALM — and the decoder reads them through <strong>chunked cross-attention</strong> layers interleaved into the transformer (the cross-attention of <a href="15-seq2seq-attention.html">Chapter 15</a>, pointed at retrieved neighbors instead of a source sentence). A 7.5B-parameter RETRO matched or approached GPT-3-class models 25× its size on language modeling — you can trade parameters for an external datastore — and "RETROfitting" adds retrieval to a pretrained LM by training only the new cross-attention. Influential; yet frontier models mostly skipped the architecture and kept plain in-context RAG.</p>
+
+<h3>5.3 HyDE: query expansion grows up</h3>
+
+<p>One more trick, because it rhymes with Section 2. Zero-shot dense retrieval is hard: queries and documents live in different distributions ("how do I…?" versus encyclopedic prose), and without relevance labels you can't train the gap away. <strong>HyDE</strong> — Hypothetical Document Embeddings (Gao et al. 2022, <a href="https://arxiv.org/abs/2212.10496">arXiv</a>) — sidesteps it: ask an instruction-following LLM to <em>write a fake answer document</em> for the query, hallucinated details and all; embed it with an unsupervised contrastive encoder (Contriever); search for <em>real</em> documents near it. The fake document translates question-space into document-space, and the encoder's bottleneck filters out the hallucinated specifics — what survives is the shape of a relevant answer. Strong zero-shot results across tasks and languages. Squint and you'll recognize Section 2's <strong>query expansion</strong>, the thesaurus replaced by an LLM expanding your query into an entire hypothetical document; LLM query rewriting before retrieval is now standard RAG practice.</p>
+
+<h3>5.4 Multi-stage RAG: when one retrieval isn't enough</h3>
+
+<p>A worked failure case: <em>"In what city was Facebook founded?"</em> The retriever returns <em>"Facebook was founded by Mark Zuckerberg while at Harvard University."</em> Useful — but you now need a <em>second</em> retrieval: where is Harvard? One round of retrieve-then-generate can't answer multi-hop questions whose second query depends on the first answer. Hence <strong>multi-stage RAG</strong>: interleave retrieval with LLM reasoning; answer and stop when the information suffices, otherwise formulate a new query and retrieve again.</p>
+
+<p>A clean exemplar is <strong>IRCoT</strong> (Interleaved Retrieval guided by Chain-of-Thought), walking <em>"Who wrote the 1970 international hit song that Murray Head is most recognized for?"</em>: retrieve on the question → reason: <em>"the song is 'Super Star'"</em> → retrieve on <em>that</em> sentence → reason: <em>"'Super Star' was written by Andrew Lloyd Webber and Tim Rice"</em> → retrieve once more → conclude and stop, pooling all retrieved documents. Two modules alternate: standard retrieval, and an LLM reasoning step whose prompt holds an in-context demonstration, the retrieved passages, and the chain-of-thought so far. Where this leads is OpenAI Deep Research, where the LM <em>interleaves writing in natural language with calling a "search action"</em>: retrieval as a tool the model invokes mid-thought. That is agentic RAG, the doorstep of <a href="19-agents.html">Chapter 19</a>.</p>
+
+<h2>6. The modern pipeline, its evaluation, and its failure modes</h2>
+
+<p>Assemble the chapter into the system you would actually build today:</p>
+
+<figure>
+<svg viewBox="0 0 760 330" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Modern RAG pipeline">
+<defs><marker id="arr3" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<text x="20" y="28" font-size="13" fill="#0f766e" font-style="italic">offline: ingest</text>
+<rect x="20" y="44" width="110" height="50" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="75" y="74" font-size="13" text-anchor="middle" fill="#333">documents</text>
+<line x1="134" y1="69" x2="176" y2="69" stroke="#555" marker-end="url(#arr3)"/>
+<rect x="180" y="44" width="110" height="50" rx="6" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="235" y="68" font-size="13" text-anchor="middle" fill="#0f766e">chunk</text>
+<text x="235" y="85" font-size="12" text-anchor="middle" fill="#555">(~100 words)</text>
+<line x1="294" y1="69" x2="336" y2="69" stroke="#555" marker-end="url(#arr3)"/>
+<rect x="340" y="44" width="110" height="50" rx="6" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="395" y="74" font-size="13" text-anchor="middle" fill="#0f766e">embed</text>
+<line x1="454" y1="69" x2="496" y2="69" stroke="#555" marker-end="url(#arr3)"/>
+<rect x="500" y="44" width="130" height="50" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="565" y="68" font-size="13" text-anchor="middle" fill="#333">ANN index</text>
+<text x="565" y="85" font-size="12" text-anchor="middle" fill="#555">(IVFPQ / HNSW)</text>
+<text x="20" y="150" font-size="13" fill="#92400e" font-style="italic">online: answer</text>
+<rect x="20" y="166" width="110" height="50" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="75" y="196" font-size="13" text-anchor="middle" fill="#333">question</text>
+<line x1="134" y1="191" x2="176" y2="191" stroke="#555" marker-end="url(#arr3)"/>
+<rect x="180" y="166" width="110" height="50" rx="6" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="235" y="190" font-size="13" text-anchor="middle" fill="#0f766e">retrieve</text>
+<text x="235" y="207" font-size="12" text-anchor="middle" fill="#555">hybrid, top-K</text>
+<line x1="235" y1="164" x2="540" y2="98" stroke="#92400e" stroke-dasharray="4 3"/>
+<line x1="294" y1="191" x2="336" y2="191" stroke="#555" marker-end="url(#arr3)"/>
+<rect x="340" y="166" width="110" height="50" rx="6" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="395" y="190" font-size="13" text-anchor="middle" fill="#0f766e">re-rank</text>
+<text x="395" y="207" font-size="12" text-anchor="middle" fill="#555">cross-encoder</text>
+<line x1="454" y1="191" x2="496" y2="191" stroke="#555" marker-end="url(#arr3)"/>
+<rect x="500" y="166" width="130" height="50" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="565" y="190" font-size="13" text-anchor="middle" fill="#333">prompt =</text>
+<text x="565" y="207" font-size="12" text-anchor="middle" fill="#555">question + chunks</text>
+<line x1="565" y1="220" x2="565" y2="256" stroke="#555" marker-end="url(#arr3)"/>
+<rect x="500" y="260" width="130" height="50" rx="6" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="565" y="284" font-size="13" text-anchor="middle" fill="#0f766e">LLM</text>
+<text x="565" y="301" font-size="12" text-anchor="middle" fill="#555">grounded answer</text>
+<text x="240" y="290" font-size="13" fill="#333">answer cites its chunks →</text>
+</svg>
+<figcaption>Figure 3 — The modern RAG pipeline: chunk → embed → index offline; retrieve (often hybrid sparse + dense) → re-rank → generate online. Every box is a design decision with a failure mode, and the chunking box is the most underrated of them.</figcaption>
+</figure>
+
+<p>Honest notes from the field: <strong>retrieval quality is the ceiling</strong> — garbage retrieved means confident garbage generated, and models often fail to say "the context doesn't contain the answer." <strong>Faithfulness is not guaranteed</strong> — the generator mixes parametric memory with context and can contradict the very evidence in its prompt. <strong>Chunking heuristics are crude and load-bearing</strong> — a 100-word window that splits a table from its caption silently caps your accuracy. And retrieved web content is a <strong>prompt-injection vector</strong> — a webpage can contain instructions to the model; <a href="22-risks-safety.html">Chapter 22</a> takes that up properly.</p>
+
+<h3>6.1 Evaluating RAG: separate the retriever from the generator</h3>
+
+<p>A RAG system can fail in two places, and a single end-to-end accuracy number cannot tell you which. <strong>RAGAS</strong> (Es et al. 2023) decomposes the evaluation, reference-free, with an LLM judge (<a href="17-evaluation.html">Chapter 17</a>'s LLM-as-judge, given structure):</p>
+
+<ul>
+<li><strong>Faithfulness:</strong> decompose the answer into atomic claims; check each claim is supported by the retrieved context. Catches the generator inventing beyond its evidence.</li>
+<li><strong>Answer relevance:</strong> does the answer actually address the question? (Measured, e.g., by generating questions from the answer and comparing them to the original.)</li>
+<li><strong>Context relevance:</strong> how much of the retrieved context was actually needed? Catches a sloppy retriever drowning the generator in filler.</li>
+</ul>
+
+<p>Low faithfulness with good context is a <em>generator</em> failure; low context relevance is a <em>retriever</em> failure — different teams, different fixes. Underneath, the retriever should still be unit-tested in isolation with Section 4's metrics: Recall@K, MRR, and friends.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>RAGAS: Automated Evaluation of Retrieval Augmented Generation</strong> (Es et al., 2023) — <a href="https://arxiv.org/abs/2309.15217">arXiv</a>. Reference-free, LLM-judged RAG evaluation along faithfulness / answer-relevance / context-relevance axes, separating retriever failures from generator failures; also a widely used open-source library.</p>
+</div>
+
+<h3>6.2 Lost in the middle</h3>
+
+<p>The sneakiest failure mode is positional. Liu et al. (2023) showed that in multi-document QA, accuracy traces a <strong>U-shaped curve</strong> in the position of the relevant document: strong when the answer sits at the beginning or end of the context, substantially worse when it's buried in the middle. Three consequences for your pipeline: retrieval <em>ordering</em> matters, not just retrieval <em>set</em>; "just stuff more chunks into the long context" is not a free lunch — extra middle-context chunks can hide the good one; and re-ranking the best passage to the top or bottom of the prompt measurably helps. Your re-ranker is doing prompt engineering whether you meant it to or not.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Lost in the Middle: How Language Models Use Long Contexts</strong> (Liu et al., 2023) — <a href="https://arxiv.org/abs/2307.03172">arXiv</a>. Multi-document QA accuracy is U-shaped in the position of the relevant document — strong at the edges of the context, degraded in the middle — so context ordering is a first-class design variable for RAG.</p>
+</div>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>When you evaluate models against a benchmark corpus in your own research — or debug why a RAG demo confidently misquotes its sources — the RAGAS decomposition is the diagnostic you want: it tells you whether to fix the retriever (chunking, hybrid search, re-ranker) or the generator (prompt, model, grounding instructions). And lost-in-the-middle is the canonical example of why <a href="17-evaluation.html">Chapter 17</a>'s lesson — measure the thing, don't assume it — applies inside your own pipeline, not just on leaderboards: the same retrieved set, reordered, changes the answer.</p>
+</div>
+
+<h3>6.3 RAG vs long context vs fine-tuning</h3>
+
+<p>Frontier models with huge context windows reopened the question: is RAG still necessary, or can you paste the whole corpus in? Fine-tuning tempts as a third route: bake your documents into the weights. The honest decision table:</p>
+
+<table>
+<tr><th></th><th>RAG</th><th>Long context</th><th>Fine-tuning</th></tr>
+<tr><td><strong>Corpus size</strong></td><td>Effectively unbounded (the index scales; PubMed-scale is routine)</td><td>Hard-capped by the window; most corpora are bigger than any window</td><td>Bounded by training budget; knowledge storage in weights is diffuse</td></tr>
+<tr><td><strong>Freshness</strong></td><td>Update the index tonight (sparse: trivial; dense: re-embed the changed chunks)</td><td>Fresh per request — if you can keep re-supplying the documents</td><td>Stale the day training ends — you've rebuilt the knowledge-cutoff problem you started with</td></tr>
+<tr><td><strong>Attribution &amp; access control</strong></td><td>Natural: answers cite retrieved chunks (the OpenEvidence pattern); per-user document permissions enforceable at the retriever</td><td>Citations possible but you supplied everything; no selection means no per-query access filtering</td><td>None: knowledge is anonymous weights; no citations, no per-user control, and removal is genuinely hard</td></tr>
+<tr><td><strong>Cost / latency per query</strong></td><td>Low: retrieve a few chunks, short prompt</td><td>High: you pay attention over everything you pasted, every query</td><td>Lowest at inference — the cost was paid up front, once</td></tr>
+<tr><td><strong>Characteristic failure</strong></td><td>Retrieval misses → confident garbage; chunking artifacts; injection via retrieved text</td><td>Lost in the middle: the relevant passage is present but ignored</td><td>Hallucinated blends of old and new knowledge; no signal that knowledge is missing</td></tr>
+<tr><td><strong>Best when</strong></td><td>Large/changing/permissioned corpora; answers must cite sources</td><td>One document or a small bundle that fits, with dense cross-references the chunker would sever</td><td>Teaching <em>behavior</em> — style, format, domain reasoning — rather than facts</td></tr>
+</table>
+
+<p>The current consensus: RAG survives the long-context era — for corpora bigger than any window, for cost and latency, for freshness, and for citation and access control — but the boundary keeps moving, and the two compose (retrieve a generous set, let the long context absorb it, mind the middle). Fine-tuning is the odd one out for <em>knowledge</em>: it recreates the staleness and unaccountability that motivated this whole chapter. Use it for skills; use an index for facts.</p>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>In trained RAG, how does the retriever learn without any "correct passage" labels?</summary><p>The retrieved passage is a latent variable: the model marginalizes \(p(y \mid x) = \sum_z p_\eta(z \mid x)\, p_\theta(y \mid x, z)\) over the top-k passages, and training maximizes the likelihood of the observed <em>answer</em>. Passages that help the generator produce the right answer get their retrieval probability pushed up by the gradient flowing through \(p_\eta\) into the query encoder. REALM does the same inside masked-LM pretraining; the passage index itself stays fixed in RAG (and is asynchronously rebuilt in REALM).</p></details>
+<details><summary>Your RAG system answers fluently but contradicts the retrieved passages. Which RAGAS axis flags this, and is the fix in the retriever or the generator?</summary><p>Faithfulness — the answer's claims aren't supported by the context. With good retrieved context, this is a <em>generator</em> failure (the model is leaning on parametric memory over evidence): fix prompting/grounding instructions or the model, not the index. If context relevance were also low, you'd look upstream at the retriever first — that separation is the entire point of decomposed RAG evaluation.</p></details>
+<details><summary>Why does the "In what city was Facebook founded?" example defeat single-shot RAG, and what is the general fix?</summary><p>It's multi-hop: the corpus says Facebook was founded at Harvard, and <em>where Harvard is</em> lives in a different document you only know to fetch after reading the first. No single query retrieves both. The fix is multi-stage RAG — interleave retrieval and reasoning (IRCoT: retrieve, reason a step, retrieve on the new fact, repeat until done), which generalizes to the agentic search loops of <a href="19-agents.html">Chapter 19</a>.</p></details>
+</div>
+
+<h2>Summary</h2>
+
+<ul>
+<li>Parametric knowledge is stale (knowledge cutoffs), thin on long-tail and private material, and unaccountable; retrieval decouples knowledge (an updatable, citable index) from reasoning (the LM). One ground rule shapes every method: \(O(\#\text{docs})\) preprocessing is fine; \(O(\#\text{docs})\) per query is forbidden.</li>
+<li>Sparse retrieval scores tf-idf vectors by cosine, summing only over query terms: idf fixes "all words count equally," log-damped tf fixes "repetition wins." BM25 does both better — term-frequency saturation (\(k_1\)) and length normalization (\(b\)) — and the inverted index makes it fast.</li>
+<li>DPR replaces sparse vectors with two BERT encoders and a dot product, trained as softmax cross-entropy over one positive and many negatives — BM25-mined hard negatives for subtlety, in-batch negatives for free — over ~21M 100-word chunks.</li>
+<li>Dense search at scale is approximate: IVF (k-means cells + residuals) bounds where you look; product quantization (2 bytes per 16 dims, 32×) bounds what you store. FAISS implements IVFPQ; HNSW's layered graphs are the main alternative.</li>
+<li>The accuracy–cost ladder runs BM25 → bi-encoder → ColBERT (late interaction, summed MaxSim — BERTScore as a retriever) → cross-encoder; the re-ranking funnel combines rungs: cheap retrieval over millions, expensive scoring over hundreds. Evaluate with P@K, R@K, MRR.</li>
+<li>RAG conditions generation on retrieved passages. The original paper trains the loop with the passage as a latent variable (RAG-Sequence: one document per output; RAG-Token: per-token mixing); REALM puts the retriever inside pretraining; RETRO trades parameters for a 2T-token datastore via chunked cross-attention. Modern practice mostly runs the frozen pipeline.</li>
+<li>HyDE is query expansion reborn: an LLM writes a hypothetical answer document and you search near <em>its</em> embedding. Multi-hop questions need multi-stage RAG (IRCoT), which shades into agentic search.</li>
+<li>Evaluate RAG decomposed (RAGAS: faithfulness, answer relevance, context relevance) to tell retriever from generator failures; respect lost-in-the-middle when ordering context; choose RAG vs long context vs fine-tuning on corpus size, freshness, attribution, and cost — fine-tuning is for skills, not facts.</li>
+</ul>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Trace one query through the full modern pipeline, naming the algorithm at each stage and its cost class.</summary><p>Offline: documents are chunked (~100 words, titles prepended), embedded by a trained bi-encoder (DPR-style), and stored in an ANN index (IVFPQ or HNSW) — \(O(\#\text{docs})\), paid once. Online: the query is embedded (one encoder pass); hybrid retrieval (BM25 posting lists + ANN probe of a few IVF cells) returns ~1000 candidates at near-constant cost; a cross-encoder or ColBERT re-ranks the candidates — \(O(K)\) forward passes; the top handful, best passage at the edge of the prompt (lost-in-the-middle), join the question in the LLM context; the model generates an answer citing its chunks.</p></details>
+<details><summary>Give one concrete query each where (a) BM25 should beat a dense retriever, (b) a dense retriever should beat BM25, and (c) neither alone suffices.</summary><p>(a) An exact rare string — an error code, a product ID, a function name: term matching is perfect, while dense encoders blur rare tokens (and degrade out of domain). (b) A paraphrase with no lexical overlap — "how should you care for orchids" against a document phrased entirely differently, or <em>tomato</em> vs <em>tomatoes</em>: meaning-space matching wins. (c) A multi-hop question like "in what city was Facebook founded?" — no single retrieval, sparse or dense, fetches both hops; you need interleaved retrieval and reasoning.</p></details>
+<details><summary>Why is "fine-tune the facts in" usually the wrong answer to a knowledge problem, in this chapter's terms?</summary><p>It rebuilds all three motivating failures: staleness (the knowledge cutoff returns the moment training ends), unaccountability (weights give no citations, unlike the OpenEvidence pattern of answers grounded in retrieved sources), and no access control or cheap updating (changing one document means more training; an index update is one write). Fine-tuning earns its cost for behavior — style, format, task skill — while retrieval handles facts.</p></details>
+</div>
+
+<h2>Going deeper</h2>
+
+<ul>
+<li><strong>Robertson &amp; Zaragoza (2009), "The Probabilistic Relevance Framework: BM25 and Beyond"</strong> — <a href="https://www.nowpublishers.com/article/Details/INR-019">Foundations and Trends in IR</a>. The definitive account of where BM25 comes from; the best-written theory in IR, and you can't honestly beat a baseline you don't understand.</li>
+<li><strong>Johnson, Douze &amp; Jégou (2017), "Billion-scale similarity search with GPUs"</strong> — <a href="https://arxiv.org/abs/1702.08734">arXiv</a>. The FAISS paper: IVF + product quantization + GPU k-selection, indexing a billion vectors in under 12 hours — the engineering underneath most RAG vector stores.</li>
+<li><strong>Borgeaud et al. (2021), "Improving language models by retrieving from trillions of tokens"</strong> — <a href="https://arxiv.org/abs/2112.04426">arXiv</a>. RETRO: the cleanest evidence that parameters and datastores are exchangeable, plus the chunked cross-attention architecture.</li>
+<li><strong>Gao et al. (2022), "Precise Zero-Shot Dense Retrieval without Relevance Labels"</strong> — <a href="https://arxiv.org/abs/2212.10496">arXiv</a>. HyDE: the hypothetical-document trick in full, and the template for LLM-assisted query rewriting.</li>
+<li><strong>Guu et al. (2020), "REALM: Retrieval-Augmented Language Model Pre-Training"</strong> — <a href="https://arxiv.org/abs/2002.08909">arXiv</a>. Retrieval as a latent variable inside pretraining, including the stale-index problem every trained-retrieval system inherits.</li>
+</ul>
+
+</div>
+</main>
+<script>window.ROOT='../';</script>
+<script src="../assets/nav.js"></script>
+</body>
+</html>

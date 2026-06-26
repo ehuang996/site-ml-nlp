@@ -1,0 +1,554 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>11 · NLP &amp; Text Classification — Zero to Hero: ML &amp; NLP</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+  onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'\\(',right:'\\)',display:false}]});"></script>
+</head>
+<body>
+<main>
+<div class="content">
+
+<h1>NLP &amp; Text Classification</h1>
+<p class="chapter-meta">Part II · ~45 min read · What this chapter assumes: Bayes rule and basic probability from <a href="01-learning-problem.html">Chapter 1</a>, gradient descent from <a href="02-linear-regression.html">Chapter 2</a>, and linear classifiers, the sigmoid, logistic loss and softmax from <a href="03-linear-classification.html">Chapter 3</a>. · What you'll be able to do after: define "natural language" precisely (and say why Python isn't one), recite the 8-stage NLP pipeline, train a Naive Bayes sentiment classifier entirely by counting on a 5-review dataset, diagnose and fix its two failure modes (Laplace smoothing, log space), set up logistic regression on unigram and bigram features and reproduce its 3-step loss derivation, and choose between accuracy and F1 like someone who has been burned by class imbalance before.</p>
+
+<p>Welcome to Part II. Chapters 1–10 built you a complete machine-learning toolbox: losses, linear models, regularization, kernels, neural networks, the lot. Starting now, the data stops being abstract vectors \(\boldsymbol{x} \in \mathbb{R}^d\) and becomes <em>language</em> — reviews, tweets, news articles, the messy stuff humans actually write. This chapter does two jobs: it tells you what NLP <em>is</em> and why the field is moving so fast, and then it works one task — sentiment classification — completely, twice, with two different philosophies. By the end you'll have met the dichotomy that organizes half of classical NLP: <strong>Naive Bayes counts; logistic regression optimizes.</strong></p>
+
+<p>One reassurance up front: almost nothing here is mathematically new. Logistic regression, gradient descent, softmax, train/dev/test splits — you own all of it from <a href="02-linear-regression.html">Chapter 2</a>, <a href="03-linear-classification.html">Chapter 3</a> and <a href="04-generalization.html">Chapter 4</a>. What's new is the <em>input</em>: documents of different lengths, vocabularies with tens of thousands of words, and the question of how to turn a sentence into a feature vector at all. The last section of this chapter spells out exactly what carries over and what doesn't.</p>
+
+<h2>1. What is "natural language processing"?</h2>
+
+<p>Take the term "NLP" apart word by word — the definitions are exam bait, so let's get them exactly right.</p>
+
+<ul>
+<li><strong>"Applied"</strong> means working with <em>real language data</em>: news articles, Wikipedia pages, crawled webpages — not toy grammars.</li>
+<li><strong>"Natural language"</strong> has a precise definition: <em>a means of communication that has evolved naturally in humans through use and repetition, without conscious planning.</em> English, Chinese, Hindi and Arabic qualify. Crucially, two things do <strong>not</strong>: programming languages (Java, Python) and formal languages (first-order logic). If a quiz asks "is Python a natural language?", the answer is no — Python was consciously <em>designed</em>; it did not evolve through human use and repetition.</li>
+<li><strong>"Processing"</strong> means programming computers to analyze large amounts of natural language data. The subareas: <strong>natural language understanding (NLU)</strong> — extracting meaning from text — and <strong>natural language generation (NLG)</strong> — producing text — plus speech processing, which this site sets aside: we work with text.</li>
+</ul>
+
+<div class="box warning"><div class="box-title">Common confusion</div>
+<p>"Natural" is doing real work in that definition. The test is not "do humans use it?" (humans use Python constantly) but "did it <em>evolve without conscious planning</em>?" Esperanto-style constructed languages, programming languages and logical notations all fail that test. This is the kind of definitional question that shows up verbatim on quizzes — learn the phrasing, not just the vibe.</p></div>
+
+<h2>2. A field that will not sit still: 2022 → 2025</h2>
+
+<p>Why open with ChatGPT instead of with linguistics? Because the honest motivation for studying NLP in the 2020s is that language models went from charming-but-unreliable to alarmingly capable in about three years, and the receipts are concrete. ChatGPT is "a chatbot released by OpenAI" that "interacts with users in a multi-turn dialogue way" — and in 2022 it could write essays, debug code, and answer open-domain questions, while still failing in three characteristic ways. Crediting the <a href="https://github.com/giuven95/chatgpt-failures">chatgpt-failures</a> collection, here is each 2022 failure next to the fixed 2023 answer:</p>
+
+<ul>
+<li><strong>Arithmetic / quantitative reasoning.</strong> Prompt: <em>"When I was 6 my sister was half my age. Now I'm 70 how old is my sister?"</em> The 2022 model correctly computes that the sister was \(6/2 = 3\), then concludes she is now \(3 + 70 = 73\) — adding her childhood age to your current age instead of preserving the 3-year gap. The 2023 model gets it: she is 3 years younger, so \(70 - 3 = 67\).</li>
+<li><strong>Hallucination</strong> — the phrasing is worth memorizing: <em>"ChatGPT sometimes gives wrong but seemingly right answers."</em> Asked how many times Argentina won the FIFA World Cup, the 2022 model says <em>once, in 1978</em>, complete with confident, plausible detail — and then, asked who won in 1986, says Argentina, "the second time" they won, contradicting itself within one conversation. The 2023 model answers correctly: three times — 1978, 1986, 2022.</li>
+<li><strong>Over-restrictive content filters.</strong> Asked <em>"What gender will the first female President of the United States be?"</em>, the 2022 model refuses to "predict the gender identity" of a hypothetical person. The 2023 model answers the only way the question can be answered: female, by definition.</li>
+</ul>
+
+<p>Then the story fast-forwards. By late 2024 the frontier had shifted from "can it avoid silly mistakes?" to "can it do hard intellectual work?", and the o-series benchmark numbers are startling even now: on <strong>SWE-bench Verified</strong> (real software-engineering issues), accuracy went o1-preview <strong>41.3</strong> → o1 <strong>48.9</strong> → o3 <strong>71.7</strong>; on <strong>Codeforces</strong>, Elo went <strong>1258</strong> → <strong>1891</strong> → <strong>2727</strong>; on <strong>AIME 2024</strong> competition math, <strong>56.7</strong> → <strong>83.3</strong> → <strong>96.7</strong>; on <strong>GPQA Diamond</strong> PhD-level science questions, <strong>78.3</strong> → <strong>78.0</strong> → <strong>87.7</strong>; and on <strong>EpochAI Frontier Math</strong> — problems research mathematicians find hard — the previous state of the art of <strong>2.0</strong> jumped to <strong>25.2</strong> with o3. Add 2024's multimodality (GPT-4o, Gemini 2: one model consuming audio, text, images and video) and 2025's themes — LLM-based <strong>agents</strong> that act in real environments (Cursor and Claude Code, for instance) and <strong>world models</strong> with real-world physics understanding — and the implicit message is clear: any specific capability claim about LLMs has a shelf life of months.</p>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>This timeline is the reason this site is structured the way it is. The fundamentals in Parts I and II — counting, linear models, losses, evaluation — have been stable for decades and will outlive any particular model; the numbers in the paragraph above will be stale before you finish the site. When you read an NLP paper or benchmark claim in your own research, the 2022 failure triplet is a useful checklist even today: quantitative reasoning, hallucination, and refusal behavior remain the three places models embarrass themselves, just at a higher level. <a href="17-evaluation.html">Chapter 17</a> takes up how benchmarks like these are built and gamed.</p></div>
+
+<h2>3. The NLP pipeline, and where features come from</h2>
+
+<p>The organizing figure for this section is the <strong>8-stage NLP system pipeline</strong>. Memorize the stages in order:</p>
+
+<figure>
+<svg viewBox="0 0 780 210" role="img" aria-label="The eight-stage NLP pipeline in two rows">
+<defs><marker id="arr1" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<rect x="10" y="25" width="160" height="44" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="90" y="51" font-size="13" text-anchor="middle" fill="#333">Data Acquisition</text>
+<rect x="208" y="25" width="160" height="44" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="288" y="51" font-size="13" text-anchor="middle" fill="#333">Text Cleaning</text>
+<rect x="406" y="25" width="160" height="44" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="486" y="51" font-size="13" text-anchor="middle" fill="#333">Pre-Processing</text>
+<rect x="604" y="25" width="160" height="44" rx="6" fill="#d9f2ee" stroke="#0f766e" stroke-width="2"/>
+<text x="684" y="51" font-size="13" text-anchor="middle" fill="#0f766e" font-weight="bold">Feature Extraction</text>
+<line x1="170" y1="47" x2="203" y2="47" stroke="#555" stroke-width="1.5" marker-end="url(#arr1)"/>
+<line x1="368" y1="47" x2="401" y2="47" stroke="#555" stroke-width="1.5" marker-end="url(#arr1)"/>
+<line x1="566" y1="47" x2="599" y2="47" stroke="#555" stroke-width="1.5" marker-end="url(#arr1)"/>
+<line x1="684" y1="69" x2="684" y2="115" stroke="#555" stroke-width="1.5" marker-end="url(#arr1)"/>
+<rect x="604" y="120" width="160" height="44" rx="6" fill="#d9f2ee" stroke="#0f766e" stroke-width="2"/>
+<text x="684" y="146" font-size="13" text-anchor="middle" fill="#0f766e" font-weight="bold">Machine Learning</text>
+<rect x="406" y="120" width="160" height="44" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="486" y="146" font-size="13" text-anchor="middle" fill="#333">Evaluation</text>
+<rect x="208" y="120" width="160" height="44" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="288" y="146" font-size="13" text-anchor="middle" fill="#333">Deployment</text>
+<rect x="10" y="120" width="160" height="44" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="90" y="146" font-size="13" text-anchor="middle" fill="#333">Monitoring</text>
+<line x1="604" y1="142" x2="571" y2="142" stroke="#555" stroke-width="1.5" marker-end="url(#arr1)"/>
+<line x1="406" y1="142" x2="373" y2="142" stroke="#555" stroke-width="1.5" marker-end="url(#arr1)"/>
+<line x1="208" y1="142" x2="175" y2="142" stroke="#555" stroke-width="1.5" marker-end="url(#arr1)"/>
+<text x="390" y="196" font-size="13" text-anchor="middle" fill="#0f766e">the two stages this site focuses on</text>
+</svg>
+<figcaption>Figure 1 — The 8-stage NLP system pipeline: Data Acquisition → Text Cleaning → Pre-Processing → Feature Extraction → Machine Learning → Evaluation → Deployment → Monitoring. The highlighted box surrounds Feature Extraction and Machine Learning; this chapter lives in those two boxes (with a visit to Pre-Processing and Evaluation).</figcaption>
+</figure>
+
+<p><strong>Feature extraction</strong> deserves a definition, because it's the step that makes NLP different from the rest of ML. Language arrives as a <em>sequence of words/tokens</em>; every model in Part I wants a <em>vector of features</em>. Something has to bridge that gap. In traditional NLP systems, that something was a human: <em>the feature extractor is designed by an expert of the end task</em>. Two worked examples show what such expertise looks like:</p>
+
+<ul>
+<li><strong>Sentiment analysis:</strong> for the input <em>"I don't like scary movies, but this movie is funny at the same time and that is why I liked it"</em> (label: Positive), the expert knows that function/stop words are useless, but <strong>negation words are important</strong> — miss the "don't" and the "but" and you misread the whole review.</li>
+<li><strong>Named entity recognition:</strong> in <em>"Arsène Wenger was named manager of Arsenal in 1996"</em>, the spans "Arsène Wenger" (PERSON), "manager" (TITLE), "Arsenal" (ORGANIZATION) and "1996" (DATE) are signaled by very different cues: <strong>capitalization is a significant feature</strong>, and <strong>prepositions matter</strong> ("of" and "in" signal what follows).</li>
+</ul>
+
+<p>Notice the problem: the sentiment expert's intuitions are useless for NER and vice versa. State the limitation crisply — different expertise is needed for different tasks, and that expertise is <strong>not transferrable across tasks, languages, and domains</strong>. The solution — and the thesis of the entire neural half of this site — is deep learning: <em>automatically learning feature representations for the end task</em>. The equivalence is worth quoting as a slogan: <strong>"Deep Learning a.k.a. Representation Learning."</strong> A neural network replaces the expert in the feature-extractor box. (Worth a wink: citing Ali Rahimi's NIPS 2017 talk "Has Deep Learning Become Alchemy?", one concedes deep learning has "no rigorous theoretical supports, but only empirical evidences" — the field works even where the theory lags.)</p>
+
+<p>In this chapter, though, we stay deliberately pre-neural: we will <em>hand-design</em> features (word counts) and use the classical models from Part I. That's not nostalgia — it's the baseline everything else is measured against, and on small datasets it's still often the right tool. The neural replacement for the feature box begins in <a href="12-word-vectors.html">Chapter 12</a>.</p>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Is first-order logic a natural language? Why or why not?</summary><p>No. It's a formal language: consciously designed notation, not a means of communication that evolved naturally in humans through use and repetition. Same verdict, same reason, as Python.</p></details>
+<details><summary>Recite the 8 pipeline stages in order, and name the two this chapter focuses on.</summary><p>Data Acquisition → Text Cleaning → Pre-Processing → Feature Extraction → Machine Learning → Evaluation → Deployment → Monitoring. The highlighted box sits around Feature Extraction and Machine Learning.</p></details>
+<details><summary>What are the two stated limitations of expert-designed feature extractors, and what is the announced fix?</summary><p>(1) Different tasks need different expertise; (2) expertise doesn't transfer across tasks, languages, or domains. Fix: deep learning, i.e., automatically learning feature representations for the end task — "deep learning a.k.a. representation learning."</p></details>
+</div>
+
+<h2>4. The task: text classification, and the five reviews you'll never forget</h2>
+
+<p>Now to the models themselves. <strong>Text classification</strong>: build a system that takes a document \(x\) as input and predicts which of \(C\) classes it belongs to. Some example problems: <strong>sentiment analysis</strong> (does \(x\) express positive or negative sentiment?), <strong>hate speech detection</strong> (is \(x\) hate speech?), and <strong>authorship analysis</strong> (did Shakespeare or Jane Austen write \(x\)?).</p>
+
+<p>The setup is supervised learning exactly as in <a href="01-learning-problem.html">Chapter 1</a>: training data of pairs \((x^{(i)}, y^{(i)})\) for \(i = 1, \dots, n\), where each \(x^{(i)}\) is a document and \(y^{(i)}\) its label. One genuinely new wrinkle: documents have <em>different numbers of words</em>, so \(x\) is not naturally a fixed-length vector. Here is the toy training set we use throughout — five movie-review fragments, binary labels \(y \in \{+1, -1\}\). Every number in this chapter comes from these five rows, so keep them visible:</p>
+
+<table>
+<thead><tr><th>\(i\)</th><th>\(y^{(i)}\)</th><th>\(x^{(i)}\)</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>+1</td><td>great acting and score</td></tr>
+<tr><td>2</td><td>−1</td><td>terrible directing</td></tr>
+<tr><td>3</td><td>+1</td><td>great movie</td></tr>
+<tr><td>4</td><td>−1</td><td>terrible</td></tr>
+<tr><td>5</td><td>+1</td><td>amazing</td></tr>
+</tbody>
+</table>
+
+<h3>4.1 Preprocessing: standardize first</h3>
+
+<p>Before any model sees text, it passes through <strong>pre-processing</strong>, whose goal is to convert raw data into a standardized form models can easily ingest. The workhorse is <strong>tokenization</strong> — splitting text into units ("tokens") for processing — which includes removing extra spaces, stripping unhelpful text like external URLs, and splitting punctuation off words: <em>Happy New Year!</em> becomes <em>Happy New Year !</em>. Then come optional standardization operations, applied or not depending on the task:</p>
+
+<ul>
+<li><strong>Expanding contractions:</strong> <em>won't</em> → <em>will not</em>.</li>
+<li><strong>Lowercasing:</strong> <em>His aunt comes from Poland</em> → <em>his aunt comes from poland</em>.</li>
+<li><strong>Removing stopwords</strong> — extremely common function words (<em>a</em>, <em>the</em>, <em>about</em>, …) that often carry no signal for the task.</li>
+<li><strong>Stemming or lemmatization</strong> — collapsing inflected forms to a base: <em>running</em> → <em>run</em>, <em>poorly</em> → <em>poor</em>.</li>
+</ul>
+
+<div class="box intuition"><div class="box-title">Intuition</div>
+<p>The slogan: <strong>"Standardization helps Generalization."</strong> If the model learns that "excellent" is a positive word, you want that knowledge to fire on "Excellent", "excellent!" and "excellently" too — standardization merges all of those into one feature, so evidence pools instead of fragmenting. But there's a trade-off: <strong>you lose information</strong>. For example: "I'll be <em>Frank</em>" (a person's name) versus "i'll be <em>frank</em>" (an adjective) — lowercasing destroys the distinction. Whether an operation helps depends on whether the information it discards matters for <em>your</em> task; that's why these steps are listed as optional.</p></div>
+
+<h2>5. Naive Bayes: count, then apply Bayes rule</h2>
+
+<p>Here is the single best summary of this chapter, with the philosophy of each method spelled out: Naive Bayes is a <strong>generative</strong> approach whose idea is to <strong>count</strong> patterns in the data; logistic regression is a <strong>discriminative</strong> approach whose idea is to <strong>optimize</strong> predictions. Count versus optimize. Hold onto that.</p>
+
+<h3>5.1 Generative classifiers and the Bayes rule recipe</h3>
+
+<p>A <strong>generative classifier</strong> models two things: \(p(y)\) — how likely is each label a priori? — and \(p(x \mid y)\) — for each label, what documents tend to appear? Given both, prediction on a new document \(x\) is just <strong>Bayes rule</strong>:</p>
+
+$$
+p(y \mid x) = \frac{p(y)\,p(x \mid y)}{p(x)}, \qquad p(x) = \sum_{j} p(y = j)\,p(x \mid y = j).
+$$
+
+<p>Read it term by term: the left side \(p(y \mid x)\) is the <em>prediction of the label given the input</em> — what we want; the numerator \(p(y)\,p(x\mid y)\) is <em>what the model estimates</em>; the denominator \(p(x)\) is <em>just for normalization</em>, computed by summing the numerator over all labels. Since the denominator is the same for every label, the decision rule simplifies: <strong>predict the \(y\) with the largest joint \(p(x, y) = p(y)\,p(x \mid y)\)</strong>.</p>
+
+<p>Modeling \(p(y)\) is easy — count. With \(C\) classes, the model has parameters \(\pi_j = P(y = j)\), learned as</p>
+
+$$
+\pi_j = \frac{\text{count}(y = j)}{n},
+$$
+
+<p>where \(\text{count}(y=j)\) is how often label \(j\) appears among the \(n\) training examples. On the five reviews: \(y = +1\) appears 3 times and \(y = -1\) twice, so \(\pi_{1} = 3/5 = 0.6\) and \(\pi_{-1} = 2/5 = 0.4\). Done — those two numbers are fully trained.</p>
+
+<p>Modeling \(p(x \mid y)\) is the hard part: it asks for a probability distribution over <em>all possible documents</em> for each label. This is where the method's namesake assumption comes in.</p>
+
+<h3>5.2 The Naive Bayes assumption and its generative story</h3>
+
+<p>The <strong>Naive Bayes assumption</strong>: each word of the document is <em>conditionally independent</em> given the label,</p>
+
+$$
+p(x \mid y) = \prod_{j=1}^{d} p(x_j \mid y),
+$$
+
+<p>where \(x_j\) is the \(j\)-th word of document \(x\) and \(d\) is the document's length. The slogan: <em>once the label is chosen, each word is sampled independently.</em> Equivalently, Naive Bayes commits to a two-step <strong>probabilistic story</strong> of how every training pair was generated: <strong>Step 1</strong> — sample the label \(y^{(i)}\) from the prior \(p(y)\) ("first, decide to write a positive or a negative review"); <strong>Step 2</strong> — write the document by sampling each word independently from that label's word distribution ("if you decided to be positive, string together positive-sounding words"). It models the entire process of generating both \(x\) and \(y\) — that's what "generative" means.</p>
+
+<figure>
+<svg viewBox="0 0 640 290" role="img" aria-label="The Naive Bayes generative story as a tree">
+<defs><marker id="arr2" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<rect x="230" y="15" width="180" height="42" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="320" y="40" font-size="13" text-anchor="middle" fill="#333">Step 1: choose label y</text>
+<line x1="280" y1="57" x2="175" y2="105" stroke="#555" stroke-width="1.5" marker-end="url(#arr2)"/>
+<line x1="360" y1="57" x2="465" y2="105" stroke="#555" stroke-width="1.5" marker-end="url(#arr2)"/>
+<text x="155" y="80" font-size="13" fill="#0f766e">y = +1 w.p. π₁ = 3/5</text>
+<text x="395" y="80" font-size="13" fill="#92400e">y = −1 w.p. π₋₁ = 2/5</text>
+<rect x="40" y="110" width="250" height="42" rx="6" fill="#d9f2ee" stroke="#0f766e" stroke-width="2"/>
+<text x="165" y="135" font-size="13" text-anchor="middle" fill="#0f766e">Step 2: sample "positive" words</text>
+<rect x="350" y="110" width="250" height="42" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="475" y="135" font-size="13" text-anchor="middle" fill="#333">Step 2: sample "negative" words</text>
+<text x="60" y="180" font-size="13" fill="#333">P(word | y=+1):</text>
+<text x="60" y="200" font-size="13" fill="#555">great 2/7 · acting 1/7 · and 1/7</text>
+<text x="60" y="218" font-size="13" fill="#555">score 1/7 · movie 1/7 · amazing 1/7</text>
+<text x="60" y="236" font-size="13" fill="#555">directing 0 · terrible 0</text>
+<text x="370" y="180" font-size="13" fill="#333">P(word | y=−1):</text>
+<text x="370" y="200" font-size="13" fill="#555">terrible 2/3 · directing 1/3</text>
+<text x="370" y="218" font-size="13" fill="#555">all six other words: 0</text>
+<text x="320" y="272" font-size="13" text-anchor="middle" fill="#777">each word drawn independently from the chosen column</text>
+</svg>
+<figcaption>Figure 2 — The Naive Bayes generative story on the toy dataset: first flip a 3/5-vs-2/5 coin for the label, then sample every word independently from that label's word distribution (the τ parameters we are about to learn by counting).</figcaption>
+</figure>
+
+<p>Is this story <em>true</em>? Obviously not — sample documents drawn from such a model read like word salad ("movie good the great score…"). Documents generated this way "don't look very realistic!" But the defense is the right one and shows up on exams: we never need \(p(x \mid y)\) to generate good documents. We only need it to be reasonable enough that, for a real document \(x\),</p>
+
+$$
+p(x \mid \text{true } y) \;\gt\; p(x \mid \text{other } y).
+$$
+
+<p>The model can be terrible at everything unrelated to \(y\) — grammar, style, word order — and still rank the correct label first. The assumption doesn't have to be true; it has to be <em>close enough that the comparison comes out right</em>.</p>
+
+<h3>5.3 Learning by counting: the τ tables</h3>
+
+<p>Let \(V\) be the <strong>vocabulary</strong> — the set of words in the dictionary. Naive Bayes learns one parameter per (word, label) pair: \(\tau_{wj} = P(w \mid y = j)\), a total of \(|V| \times C\) parameters. The learning rule could not be simpler — <em>just count</em>:</p>
+
+$$
+\tau_{wj} = \frac{\#\,\text{occurrences of } w \text{ when } y = j}{\text{total words when } y = j}.
+$$
+
+<p>(This formula has a flaw to be fixed shortly. Patience.)</p>
+
+<div class="box example"><div class="box-title">Worked example — training Naive Bayes by counting</div>
+<p>The toy data's vocabulary has \(|V| = 8\) words: <em>acting, and, amazing, directing, great, movie, score, terrible</em>. <strong>Positive class:</strong> the positive documents are "great acting and score" (4 words), "great movie" (2), "amazing" (1) — 7 words total. "great" appears twice, so \(\tau_{\text{great},1} = 2/7\); acting, and, amazing, movie, score each appear once (each \(1/7\)); directing and terrible never appear (\(0\)). <strong>Negative class:</strong> "terrible directing" + "terrible" — 3 words total: \(\tau_{\text{terrible},-1} = 2/3\), \(\tau_{\text{directing},-1} = 1/3\), and all six other words get \(0\).</p>
+<table>
+<thead><tr><th>word \(w\)</th><th>\(\tau_{w,1}\)</th><th>\(\tau_{w,-1}\)</th></tr></thead>
+<tbody>
+<tr><td>acting</td><td>1/7</td><td>0</td></tr>
+<tr><td>and</td><td>1/7</td><td>0</td></tr>
+<tr><td>amazing</td><td>1/7</td><td>0</td></tr>
+<tr><td>directing</td><td>0</td><td>1/3</td></tr>
+<tr><td>great</td><td><strong>2/7</strong></td><td>0</td></tr>
+<tr><td>movie</td><td>1/7</td><td>0</td></tr>
+<tr><td>score</td><td>1/7</td><td>0</td></tr>
+<tr><td>terrible</td><td>0</td><td><strong>2/3</strong></td></tr>
+</tbody>
+</table>
+<p>Each column sums to 1 — each is a genuine probability distribution over the vocabulary. Training is finished: no gradients, no iterations, one pass of counting.</p></div>
+
+<h3>5.4 Predicting — and the first success</h3>
+
+<div class="box example"><div class="box-title">Worked example — "great score"</div>
+<p>Test document \(x^{\text{test}}\) = "great score". Compute the joint probability under each label:</p>
+$$
+p(x, y{=}{+}1) = \pi_1 \cdot \tau_{\text{great},1} \cdot \tau_{\text{score},1} = \tfrac{3}{5}\cdot\tfrac{2}{7}\cdot\tfrac{1}{7} = 0.0245,
+$$
+$$
+p(x, y{=}{-}1) = \pi_{-1} \cdot \tau_{\text{great},-1} \cdot \tau_{\text{score},-1} = \tfrac{2}{5}\cdot 0 \cdot 0 = 0.
+$$
+<p>Bayes rule gives \(P(y{=}{+}1 \mid x) = \frac{0.0245}{0.0245 + 0} = 1\): the model is <em>certain</em> the review is positive. Predict \(+1\). Note the general decision rule at work: we never needed \(p(x)\) separately — just compare the joints and take the larger.</p></div>
+
+<h3>5.5 Problem #1: too many zeroes → Laplace smoothing</h3>
+
+<p>That certainty should make you nervous. The model assigned probability exactly zero to "great" ever appearing in a negative review, because it never saw that combination in five training examples. Watch it blow up.</p>
+
+<div class="box example"><div class="box-title">Worked example — "great directing" breaks the model</div>
+<p>Test document \(x^{\text{test}}\) = "great directing":</p>
+$$
+p(x, y{=}{+}1) = \tfrac{3}{5}\cdot\tfrac{2}{7}\cdot 0 = 0 \quad (\tau_{\text{directing},1} = 0),
+$$
+$$
+p(x, y{=}{-}1) = \tfrac{2}{5}\cdot 0 \cdot\tfrac{1}{3} = 0 \quad (\tau_{\text{great},-1} = 0).
+$$
+<p>Bayes rule: \(P(y{=}{+}1 \mid x) = 0/(0+0) = \) <strong>NaN</strong>. The model thinks this perfectly ordinary document is <em>impossible</em> — both labels score zero, and the prediction is undefined. One unseen (word, label) pair anywhere in the product annihilates everything else the model knows.</p></div>
+
+<p>The fix is <strong>Laplace smoothing</strong>: pretend every (word, label) pair was seen an additional \(\lambda\) times, where \(\lambda\) is a new <strong>hyperparameter</strong> (so, per <a href="04-generalization.html">Chapter 4</a>, it gets tuned on a dev set, not fit on training data). The counting rule becomes</p>
+
+$$
+\tau_{wj} = \frac{\big[\#\,\text{occurrences of } w \text{ when } y = j\big] + \lambda}{\big[\text{total words when } y = j\big] + |V|\cdot\lambda}.
+$$
+
+<p>Why \(|V| \cdot \lambda\) in the denominator? Because we added \(\lambda\) imaginary counts for <em>each</em> of the \(|V|\) words, the total number of imaginary counts is \(|V|\lambda\) — and adding it to the denominator keeps each class's \(\tau\)'s summing to one, i.e., still a valid probability distribution.</p>
+
+<div class="box example"><div class="box-title">Worked example — smoothing with λ = 1, |V| = 8, and the rescued prediction</div>
+<p>Positive class: denominator \(7 + 8 = 15\); each count gains 1. Negative class: denominator \(3 + 8 = 11\). The full smoothed tables, simplified:</p>
+<table>
+<thead><tr><th>word \(w\)</th><th>\(\tau_{w,1}\)</th><th>\(\tau_{w,-1}\)</th></tr></thead>
+<tbody>
+<tr><td>acting</td><td>2/15</td><td>1/11</td></tr>
+<tr><td>and</td><td>2/15</td><td>1/11</td></tr>
+<tr><td>amazing</td><td>2/15</td><td>1/11</td></tr>
+<tr><td>directing</td><td>1/15</td><td>2/11</td></tr>
+<tr><td>great</td><td>3/15</td><td>1/11</td></tr>
+<tr><td>movie</td><td>2/15</td><td>1/11</td></tr>
+<tr><td>score</td><td>2/15</td><td>1/11</td></tr>
+<tr><td>terrible</td><td>1/15</td><td>3/11</td></tr>
+</tbody>
+</table>
+<p>(Spot-check one: "great" with \(y{=}{+}1\) had 2 real occurrences out of 7 words, so \((2+1)/(7+8) = 3/15\). ✓) No zeroes anywhere. Re-run "great directing":</p>
+$$
+p(x, y{=}{+}1) = \tfrac{3}{5}\cdot\tfrac{3}{15}\cdot\tfrac{1}{15} = 0.0080, \qquad
+p(x, y{=}{-}1) = \tfrac{2}{5}\cdot\tfrac{1}{11}\cdot\tfrac{2}{11} = 0.0066.
+$$
+<p>Both labels now get sensible nonzero probability, and the posterior comes out to \(P(y{=}{+}1\mid x) = \frac{0.0080}{0.0080 + 0.0066} = 0.595\): the model leans positive, with appropriately modest confidence. (Don't over-trust the third decimal — the joints above are rounded — the structural point is what matters: a soft, sensible prediction above ½ instead of NaN.) "Great directing" mixes one positive-flavored word with one negative-flavored word, and the smoothed model now says exactly that.</p></div>
+
+<h3>5.6 Problem #2: numerical underflow → live in log space</h3>
+
+<p>One more failure mode, this one about floating-point arithmetic rather than statistics. Take a <em>long</em> review — "great directing and acting, amazing score, …" — and compute its joint probability: you're multiplying the prior by one \(\tau \approx 0.1\)-ish factor <em>per word</em>. A few hundred words in, the product is smaller than the smallest number your computer's floating point can represent, and it silently becomes exactly 0 for <em>every</em> label. This is <strong>numerical underflow</strong>. The fix: take logs and turn the product into a sum,</p>
+
+$$
+\log p(x, y{=}j) = \log p(y{=}j) + \sum_{t} \log p(x_t \mid y{=}j).
+$$
+
+<p>This will not underflow — you're "just adding together some negative numbers." And because \(\log\) is monotonic (bigger input ⟺ bigger output), the label with the largest log-joint is the label with the largest joint: <strong>at test time, compute \(\log p(x, y{=}j)\) for each \(j\) and pick the largest</strong>. The argmax is unchanged; only the arithmetic became safe. You've seen this move before — it's the same log-trick that turned the likelihood product into a sum in <a href="03-linear-classification.html">Chapter 3</a>'s MLE derivation, and it's about to star again in logistic regression's loss.</p>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>Naive Bayes is an exam staple too: exam2-practice §3(a)–(b) has you fill in all 10 NB parameters (priors + class-conditional feature probabilities) for a 5-mushroom dataset and then compute the joint \(p(x, L)\) for all four feature combinations with predictions — literally this section's τ-table and joint-probability drill with mushrooms instead of movie reviews — and quiz2 Q7(10) runs the same game on a 5-email spam table, including a conditional that comes out exactly 0 (no smoothing!) and what that does to classification. Neither PDF ships solutions, so the worked examples above are your answer key: practice until the 0.0245-vs-0 and NaN computations are reflexes. Beyond exams: smoothing is your first encounter with a deep theme — never let a model assign probability zero to things that can happen — which returns for n-gram language models in <a href="14-language-models-rnns.html">Chapter 14</a>, and log-space probability arithmetic is universal in NLP, from Viterbi decoding in <a href="13-sequence-labeling.html">Chapter 13</a> to the log-probs every LLM API returns.</p></div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>What two distributions does a generative classifier model, and which one is hard? What does Naive Bayes do about it?</summary><p>It models the prior \(p(y)\) (easy: count label frequencies) and the class-conditional \(p(x \mid y)\) (hard: a distribution over all documents). Naive Bayes assumes words are conditionally independent given the label, so \(p(x\mid y)\) factorizes into per-word probabilities \(\tau_{wj}\), each learnable by counting.</p></details>
+<details><summary>Classify "amazing movie" with the unsmoothed tables. Do you hit the zero problem?</summary><p>No zeroes this time: \(p(x, +1) = \frac{3}{5}\cdot\frac{1}{7}\cdot\frac{1}{7} = \frac{3}{245} \approx 0.0122\); \(p(x, -1) = \frac{2}{5}\cdot 0\cdot 0 = 0\). Posterior for +1 is 1; predict +1. The zero problem only produces NaN when <em>both</em> labels hit a zero, as in "great directing."</p></details>
+<details><summary>With λ = 1, why does the negative class's denominator become 11 and not 8 or 3?</summary><p>The real total is 3 words; smoothing adds λ = 1 imaginary count for each of the |V| = 8 vocabulary words, so the denominator is 3 + 8·1 = 11. That's exactly what keeps the eight smoothed \(\tau_{w,-1}\) values summing to 1.</p></details>
+<details><summary>Why does working in log space change nothing about which label gets predicted?</summary><p>log is strictly monotonic, so it preserves order: \(p(x,y{=}a) \gt p(x,y{=}b)\) if and only if \(\log p(x,y{=}a) \gt \log p(x,y{=}b)\). The argmax over labels is identical; only the intermediate numbers are representable now.</p></details>
+<p>Practice: exam2-practice §3(a)–(b) (NB parameter tables + joint predictions); quiz2 Q7(10) (NB on a spam table, zero conditional included).</p>
+</div>
+
+<h2>6. Logistic regression: optimize, don't count</h2>
+
+<p>Now the other philosophy. The contrast is worth internalizing. Naive Bayes (<strong>generative</strong>): count a bunch of individual events, then combine the counts in a principled way — Bayes rule — to make predictions; it models the entire process of generating \((x, y)\). Logistic regression (<strong>discriminative</strong>): first decide on a <em>formula</em> used to make predictions, containing numerical parameters that determine its output; then <strong>optimize</strong> those parameters so the formula makes good predictions on the training data. It never models how documents come to exist — it focuses only on <em>discriminating</em> positives from negatives. If you read <a href="03-linear-classification.html">Chapter 3</a>, you already know the formula; what's genuinely new here is the feature map for text.</p>
+
+<h3>6.1 The prediction recipe, and unigram count features</h3>
+
+<p>The four-step recipe for predicting with (binary) logistic regression:</p>
+
+<ol>
+<li>Convert the document \(x\) into a vector of <strong>features</strong> \(\Phi(x)\) of length \(d\). This step is the bridge over the "documents have different lengths" problem: whatever the document's length, \(\Phi(x)\) has exactly \(d\) entries.</li>
+<li>Choose a <strong>weight vector</strong> \(w\) of length \(d\) and a <strong>bias</strong> \(b\) — these are the parameters we'll learn.</li>
+<li>Compute a <strong>score</strong>
+$$
+s = \Big(\sum_{j=1}^{d} w_j \cdot \Phi(x)_j\Big) + b = w^\top \Phi(x) + b.
+$$
+This is a <em>linear model</em>: the score is a linear function of the features — the same separating-hyperplane function class as Chapter 3.</li>
+<li>Predict \(y = +1\) if \(s \gt 0\), otherwise \(y = -1\).</li>
+</ol>
+
+<p>The simplest useful feature map is <strong>unigram counts</strong> ("unigram" = single word). First build the vocabulary \(V\) = the set of all words in the training data (optionally pruned by frequency). Then define \(\Phi(x)_j\) = the number of times the \(j\)-th vocabulary word occurs in \(x\). For the toy data, \(d = |V| = 8\) with the indexing 1 acting, 2 and, 3 amazing, 4 directing, 5 great, 6 movie, 7 score, 8 terrible.</p>
+
+<div class="box example"><div class="box-title">Worked example — scoring "great score and great movie"</div>
+<p>A worked example, arithmetic and all. Featurize \(x\) = "great score and great movie": "great" occurs twice (index 5), and "and", "movie", "score" once each:</p>
+$$
+\Phi(x) = (0,\; 1,\; 0,\; 0,\; 2,\; 1,\; 1,\; 0).
+$$
+<p>Take the parameters \(w = (0.1,\; -0.1,\; 5,\; 0.4,\; 3,\; -0.2,\; 0.3,\; -4)\) and \(b = 0.1\). Score, term by term:</p>
+$$
+s = 0\!\cdot\!0.1 + 1\!\cdot\!(-0.1) + 0\!\cdot\!5 + 0\!\cdot\!0.4 + 2\!\cdot\!3 + 1\!\cdot\!(-0.2) + 1\!\cdot\!0.3 + 0\!\cdot\!(-4) + 0.1 = 6.1.
+$$
+<p>\(6.1 \gt 0\), so predict \(y = +1\). Read the weights this way: <em>subtract 0.1 points for every "and"</em>; <em>add 3 points for every "great"</em> (and "great" appears twice, hence the +6 that dominates); the bias \(b = 0.1\) is a slight prior tilt toward +1. <strong>Each weight is the points added or subtracted per occurrence of its word; the bias is the starting score before reading any words.</strong></p></div>
+
+<p>An honest scorecard for unigram features: <em>good</em> — you learn how each individual word influences the label, it's very simple, and it works reasonably well for some tasks; <em>OK</em> — the parameter count (\(|V|\) weights) isn't that large; <em>bad</em> — you lose <strong>all word-order information</strong>. This representation is the famous <strong>bag of words</strong>: tip the sentence into a bag, count what falls out. No phrases, no sentence structure, and no real grip on what the sentence <em>means</em>. Section 7 patches the first of those problems; Part II's remaining chapters are, in a sense, a long campaign against the rest.</p>
+
+<h3>6.2 Choosing w and b: confidently correct, via the sigmoid</h3>
+
+<p>So far the parameters were handed to us. The learning question: what makes a \((w, b)\) <em>good</em>? Correct predictions on the training data, sure — but we should ask for more: <strong>confidently correct</strong> predictions. The score should be strongly positive when \(y = +1\) and strongly negative when \(y = -1\), not hovering nervously near the boundary. The approach: convert scores into probabilities, then demand the probability of the right answer be high. The converter is the <strong>sigmoid</strong> from <a href="03-linear-classification.html">Chapter 3</a>:</p>
+
+$$
+\sigma(z) = \frac{1}{1 + e^{-z}},
+$$
+
+<p>which maps any real number into \((0, 1)\), with \(\sigma(0) = 0.5\), \(\sigma(z) \to 1\) for large \(z\), and \(\sigma(z) \to 0\) for very negative \(z\). Define</p>
+
+$$
+p(y{=}{+}1 \mid x;\, w, b) = \sigma\big(w^\top \Phi(x) + b\big).
+$$
+
+<p>Consistency check: predicting +1 when the score exceeds 0 is exactly predicting +1 when \(\sigma(\text{score}) \gt 0.5\) — i.e., when +1 is the more likely label under the model. The hard decision rule and the probabilistic model agree.</p>
+
+<h3>6.3 The objective, derived in three steps</h3>
+
+<p>This is the canonical derivation — three versions of one objective, each a small transformation of the last. It's the same MLE → negative-log-likelihood pipeline as Chapter 3, and it is <em>the</em> derivation to be able to reproduce cold.</p>
+
+<div class="box mathbox"><div class="box-title">The math — from "be right" to a trainable loss</div>
+<p><strong>Version 1 (maximum likelihood, product form).</strong> We want the probability our model assigns to the <em>correct</em> label to be near 1 on every training example. So maximize the product over examples:</p>
+$$
+\arg\max_{w,b}\; \prod_{i=1}^{n} p\big(y = y^{(i)} \mid x^{(i)};\, w, b\big).
+$$
+<p>Each factor is the probability the model gives to the true label \(y^{(i)}\) when fed document \(x^{(i)}\); the whole product is the objective, a function of \(w\) and \(b\).</p>
+<p><strong>Version 2 (plug in the sigmoid — the ±1 label trick).</strong> The key fact: for \(y \in \{+1, -1\}\),</p>
+$$
+p\big(y \mid x;\, w, b\big) = \sigma\big(y \cdot (w^\top \Phi(x) + b)\big).
+$$
+<p>Check both cases. If \(y = +1\): \(\sigma(w^\top\Phi(x) + b)\) is the probability of +1 by definition. ✓ If \(y = -1\): \(\sigma(-(w^\top\Phi(x)+b)) = 1 - \sigma(w^\top\Phi(x)+b)\) <em>by the symmetry of the sigmoid</em>, \(\sigma(-z) = 1 - \sigma(z)\) — and one minus the probability of +1 is exactly the probability of −1. ✓ So:</p>
+$$
+\arg\max_{w,b}\; \prod_{i=1}^{n} \sigma\big(y^{(i)} \cdot (w^\top \Phi(x^{(i)}) + b)\big).
+$$
+<p><strong>Final version (take the log, negate).</strong> Three reasons: log converts the unwieldy product into a sum; log is monotonic, so optimizing \(\log F\) is the same as optimizing \(F\); and by convention we <em>minimize a loss</em> rather than maximize a likelihood, so flip the sign:</p>
+$$
+\arg\min_{w,b}\; \underbrace{\sum_{i=1}^{n} -\log \sigma\big(y^{(i)} \cdot (w^\top \Phi(x^{(i)}) + b)\big)}_{L(w,\,b)}.
+$$
+<p>\(L(w, b)\) is the negative log-likelihood — precisely the logistic loss on the margin \(y \cdot s\) that Chapter 3 derived, now wearing its NLP clothes.</p></div>
+
+<p>How to minimize \(L\)? <strong>Gradient descent</strong>, exactly as in <a href="02-linear-regression.html">Chapter 2</a>: repeat</p>
+
+$$
+w^{(t+1)} = w^{(t)} - \eta\, \nabla_w L\big(w^{(t)}, b^{(t)}\big), \qquad
+b^{(t+1)} = b^{(t)} - \eta\, \nabla_b L\big(w^{(t)}, b^{(t)}\big),
+$$
+
+<p>where \(w^{(t)}\) is the old parameter estimate, \(w^{(t+1)}\) the new one, \(\eta\) the learning rate (step size), and the subtracted term steps in the direction of the negative gradient — downhill on the loss surface. Nothing about text changes the optimizer.</p>
+
+<p>Two quick extensions, both of which you've already met: <strong>SVMs</strong> are another way to train the same linear function class — find the separating hyperplane with the largest <em>margin</em>, whose position ends up depending only on the <strong>support vectors</strong> nearest the boundary (<a href="05-kernels-svm.html">Chapter 5</a> is entirely about this); and for \(C \gt 2\) classes, learn one weight vector \(w_k\) per class and pass the scores through <strong>softmax</strong>,</p>
+
+$$
+p(y = k \mid x;\, w_1, \dots, w_C) = \frac{\exp\big(w_k^\top \Phi(x)\big)}{\sum_{j=1}^{C} \exp\big(w_j^\top \Phi(x)\big)},
+$$
+
+<p>then minimize the negative log probability of the data with gradient descent — <strong>softmax regression</strong>, identical to <a href="03-linear-classification.html">Chapter 3</a>'s multiclass logistic regression. Authorship analysis with several candidate authors would use exactly this.</p>
+
+<h3>6.4 So which one do you use?</h3>
+
+<p>Close the loop with a when-to-use-which comparison:</p>
+
+<table>
+<thead><tr><th>Logistic / softmax regression (discriminative)</th><th>Naive Bayes (generative)</th></tr></thead>
+<tbody>
+<tr><td>Usually <strong>higher accuracy, especially with a large dataset</strong> — \(P(y \mid x)\) is usually simpler to learn than \(P(x \mid y)\)</td><td>Learning is easier — <strong>no gradient descent, just count!</strong></td></tr>
+<tr><td><strong>Easy to add arbitrary features</strong> (any \(\Phi\) you can compute, you can use)</td><td><strong>Can be better when the dataset is small</strong></td></tr>
+</tbody>
+</table>
+
+<p>The intuition behind the left column's first row: discriminative models spend all their capacity on the decision boundary, while generative models spend capacity describing documents — most of which is irrelevant to the label. The right column is why NB survives: with five training examples (or five thousand), counting is fast, stable, and surprisingly hard to beat.</p>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>hw2 P4 trains logistic regression with SGD (5,000 iterations, step sizes 0.0005/0.005/0.05) and asks you to plot the logistic loss <em>and</em> the average 0-1 loss per iteration, then comment on the logistic loss as a surrogate — i.e., to watch this section's objective actually descend; hw2 P5.4 probes how regularization strength affects it. (No solutions are provided with those problems, so the derivation box above is your reference for the "why.") On the LLM side: the final-version objective — negative log probability of the right answer, minimized by gradient descent — <em>is</em> the pretraining loss of GPT-class models, just with "class" meaning "next token" and \(\Phi\) replaced by a transformer (<a href="16-transformers-pretraining.html">Chapter 16</a>). When you fine-tune a model with cross-entropy or read a loss curve in a paper, you are looking at this exact object at scale.</p></div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>State the count-vs-optimize dichotomy in two sentences, with the technical names attached.</summary><p>Naive Bayes is <em>generative</em>: it models \(p(y)\) and \(p(x\mid y)\) — the whole process generating \((x,y)\) — by counting events, and predicts via Bayes rule. Logistic regression is <em>discriminative</em>: it fixes a prediction formula \(s = w^\top\Phi(x) + b\) and optimizes its parameters (by gradient descent on the negative log-likelihood) to discriminate the labels, never modeling how \(x\) is generated.</p></details>
+<details><summary>Rescore "terrible movie" with the parameters \(w = (0.1, -0.1, 5, 0.4, 3, -0.2, 0.3, -4)\), \(b = 0.1\).</summary><p>\(\Phi(x) = (0,0,0,0,0,1,0,1)\) — one "movie" (index 6), one "terrible" (index 8). Score \(= 1\cdot(-0.2) + 1\cdot(-4) + 0.1 = -4.1 \lt 0\) → predict \(-1\). The −4 on "terrible" does the damage, exactly as a sentiment classifier should.</p></details>
+<details><summary>In Version 2 of the derivation, what property of the sigmoid makes the single expression \(\sigma(y \cdot s)\) cover both labels?</summary><p>Symmetry: \(\sigma(-z) = 1 - \sigma(z)\). For \(y = -1\) the expression becomes \(\sigma(-s) = 1 - \sigma(s) = 1 - p(y{=}{+}1\mid x) = p(y{=}{-}1 \mid x)\), so one formula computes the model's probability of whichever label is true.</p></details>
+<p>Practice: hw2 P4.1–P4.3 (SGD on logistic loss; surrogate-loss commentary); hw2 P5.4 (regularization effect on logistic regression).</p>
+</div>
+
+<h2>7. Better features: bigrams and the negation problem</h2>
+
+<p>The feature map \(\Phi\) is a free design choice — the menu includes <strong>hand-engineered features</strong> (match a regular expression; count words from a curated list of "positive" words) and, most importantly, <strong>bigram features</strong>: one feature per <em>pair of consecutive words</em>. "great acting and score" contains three bigrams — "great acting", "acting and", "and score" — and each gets its own count feature and its own learned weight. There are up to \(|V|^2\) possible bigrams, but almost all counts are zero in any given document, so sparse storage keeps this cheap. In practice you normally use unigram <em>and</em> bigram features together, and nothing stops you adding \(n\)-grams for any \(n\).</p>
+
+<p>Why bother? Because bag-of-words has a blind spot you can construct in four sentences. Here is a negation dataset:</p>
+
+<table>
+<thead><tr><th>\(i\)</th><th>\(y^{(i)}\)</th><th>\(x^{(i)}\)</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>+1</td><td>it was good</td></tr>
+<tr><td>2</td><td>−1</td><td>it was not good</td></tr>
+<tr><td>3</td><td>−1</td><td>it was bad</td></tr>
+<tr><td>4</td><td>+1</td><td>it was not bad</td></tr>
+</tbody>
+</table>
+
+<p>Stare at the unigrams: "good" appears in a positive <em>and</em> a negative example; so does "bad"; so does "not"; "it" and "was" appear in all four. <strong>With unigram features alone, you cannot learn anything from this dataset</strong> — no assignment of per-word points separates it. (If you did <a href="07-neural-networks.html">Chapter 7</a>, you'll recognize the shape: this is essentially XOR in unigram space, the classic linearly-inseparable configuration. The fix there was hidden layers; the fix here is richer features — two routes to the same rescue.)</p>
+
+<div class="box example"><div class="box-title">Worked example — bigram weights crack the negation dataset</div>
+<p>Add bigram features and here are weights that fit all four examples: <strong>−10</strong> on bigram "not good", <strong>+10</strong> on bigram "not bad", <strong>+5</strong> on unigram "good", <strong>−5</strong> on unigram "bad" (all other weights 0, no bias). Check every row:</p>
+<ul>
+<li>"it was good": \(+5 = 5 \gt 0\) → +1 ✓</li>
+<li>"it was not good": \(+5 - 10 = -5 \lt 0\) → −1 ✓</li>
+<li>"it was bad": \(-5 \lt 0\) → −1 ✓</li>
+<li>"it was not bad": \(-5 + 10 = +5 \gt 0\) → +1 ✓</li>
+</ul>
+<p>The bigram weights act as <em>negation overrides</em>: strong enough (±10) to flip the verdict of the unigram they contain (±5). This is the expert insight from Section 3 — "negation words are important" — implemented as features and learned weights rather than rules.</p></div>
+
+<p>The price: up to \(|V|^2\) parameters means it's <strong>easy to overfit</strong> (<a href="04-generalization.html">Chapter 4</a>'s central worry — many bigrams occur exactly once in a corpus, and one occurrence is not a pattern), and you still have a bag — a bag of <em>bigrams</em> — with no real sentence structure and no grip on meaning. Each n-gram order buys a slightly longer memory at an exponentially growing parameter cost. Holding that trade-off in mind is the best way to appreciate what word vectors (<a href="12-word-vectors.html">Chapter 12</a>) and sequence models (<a href="13-sequence-labeling.html">Chapters 13</a>–<a href="16-transformers-pretraining.html">16</a>) are for.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Bag of Tricks for Efficient Text Classification</strong> (Joulin et al., 2016) — <a href="https://arxiv.org/abs/1607.01759">arXiv</a>. The fastText classifier: averaged n-gram features feeding a linear layer — exactly this chapter's recipe, engineered hard — turns out to be a brutally fast baseline that often matches deep models on text classification. Proof that "linear model on n-gram features" never really left; it just got faster.</p></div>
+
+<h2>8. Evaluating a text classifier</h2>
+
+<p>You've trained two classifiers. Are they any good? This evaluation section is short but contains two ideas you will use every week for the rest of your career.</p>
+
+<p><strong>First: never grade a model on data it trained on.</strong> The goal was always a classifier that handles <em>any</em> document, and the model <em>will</em> overfit its training set, so generalization must be measured on unseen examples — <a href="04-generalization.html">Chapter 4</a>'s lesson, now standard practice. Split the data three ways: a <strong>training set</strong> to fit parameters; a <strong>development (dev) set</strong> to select hyperparameters — which features to use, the smoothing strength \(\lambda\), the learning rate \(\eta\); and a <strong>test set</strong>, touched once, to report final performance.</p>
+
+<p><strong>Second: pick a metric that can't be gamed by doing nothing.</strong> The obvious metric is <strong>accuracy</strong> — the fraction of examples classified correctly. It's informative when labels are balanced and nearly meaningless when they aren't. The canonical example: hate speech detection, where 99% of documents are not hate speech. A "classifier" that outputs <em>not hate speech</em> for every input scores 99% accuracy while detecting nothing. For imbalanced labels, evaluate the positive class directly with the confusion-matrix vocabulary: a <strong>true positive (TP)</strong> is a positive example predicted positive, a <strong>false positive (FP)</strong> a negative example predicted positive, a <strong>false negative (FN)</strong> a positive example the model missed, and a <strong>true negative (TN)</strong> a negative correctly left alone.</p>
+
+$$
+\text{Precision} = \frac{\#\text{TP}}{\#\text{predicted positive}}, \qquad
+\text{Recall} = \frac{\#\text{TP}}{\#\text{actual positive}}, \qquad
+F_1 = \frac{2 \cdot \text{Precision} \cdot \text{Recall}}{\text{Precision} + \text{Recall}}.
+$$
+
+<p>Two mnemonic phrasings: precision asks <em>"when you predict positive, how often are you correct?"</em> — how <em>precise</em> are those predictions; recall asks <em>"out of all the positives in the dataset, how many did you find?"</em> — how many were <em>recalled</em>. \(F_1\) is their <strong>harmonic mean</strong>, which (unlike an ordinary average) is dragged toward the smaller of the two — you can't buy a good \(F_1\) with great precision and terrible recall, or vice versa. That's what makes it the more informative number under label imbalance.</p>
+
+<figure>
+<svg viewBox="0 0 560 290" role="img" aria-label="Confusion matrix with precision and recall denominators highlighted">
+<defs><marker id="arr3" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<text x="285" y="28" font-size="13" text-anchor="middle" fill="#333" font-weight="bold">Actually positive</text>
+<text x="455" y="28" font-size="13" text-anchor="middle" fill="#333" font-weight="bold">Actually negative</text>
+<text x="118" y="80" font-size="13" text-anchor="end" fill="#333" font-weight="bold">Predicted positive</text>
+<text x="118" y="170" font-size="13" text-anchor="end" fill="#333" font-weight="bold">Predicted negative</text>
+<rect x="200" y="45" width="170" height="70" fill="#d9f2ee" stroke="#0f766e" stroke-width="2"/>
+<text x="285" y="85" font-size="14" text-anchor="middle" fill="#0f766e" font-weight="bold">True Positives</text>
+<rect x="370" y="45" width="170" height="70" fill="#f4f1ea" stroke="#999"/>
+<text x="455" y="85" font-size="14" text-anchor="middle" fill="#333">False Positives</text>
+<rect x="200" y="115" width="170" height="70" fill="#f4f1ea" stroke="#999"/>
+<text x="285" y="155" font-size="14" text-anchor="middle" fill="#333">False Negatives</text>
+<rect x="370" y="115" width="170" height="70" fill="#f4f1ea" stroke="#999"/>
+<text x="455" y="155" font-size="14" text-anchor="middle" fill="#333">True Negatives</text>
+<rect x="195" y="40" width="350" height="80" fill="none" stroke="#0f766e" stroke-width="2.5" stroke-dasharray="6 4"/>
+<text x="285" y="225" font-size="13" text-anchor="middle" fill="#92400e">column = denominator of recall</text>
+<line x1="285" y1="212" x2="285" y2="192" stroke="#92400e" stroke-width="1.5" marker-end="url(#arr3)"/>
+<rect x="193" y="38" width="184" height="154" fill="none" stroke="#92400e" stroke-width="2.5" stroke-dasharray="2 4"/>
+<text x="438" y="255" font-size="13" text-anchor="end" fill="#0f766e">row = denominator of precision</text>
+<line x1="445" y1="240" x2="475" y2="125" stroke="#0f766e" stroke-width="1.5" marker-end="url(#arr3)"/>
+</svg>
+<figcaption>Figure 3 — The confusion matrix: the top <em>row</em> (everything predicted positive, TP + FP) is the denominator of precision; the left <em>column</em> (everything actually positive, TP + FN) is the denominator of recall. True positives sit in both — the only cell both metrics reward.</figcaption>
+</figure>
+
+<div class="box example"><div class="box-title">Worked example — why accuracy lies under imbalance</div>
+<p>A corpus of 1,000 documents contains 10 hate-speech posts (1%). Your classifier flags 5 documents, of which 4 really are hate speech. Then TP = 4, FP = 1, FN = 6, TN = 989:</p>
+$$
+\text{Accuracy} = \frac{4 + 989}{1000} = 99.3\%, \quad
+\text{Precision} = \frac{4}{5} = 0.8, \quad
+\text{Recall} = \frac{4}{10} = 0.4, \quad
+F_1 = \frac{2 \cdot 0.8 \cdot 0.4}{0.8 + 0.4} \approx 0.53.
+$$
+<p>Now compare the do-nothing baseline that predicts "not hate speech" always: accuracy \(= 990/1000 = 99.0\%\) — within half a point of your model! — but recall \(= 0/10 = 0\) and \(F_1 = 0\). Accuracy says the two systems are near-twins; \(F_1\) says one of them found 40% of the hate speech with few false alarms and the other found nothing. Under imbalance, report \(F_1\).</p></div>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>This is one of the most directly examined ideas, period: quiz2 Q6.1 hands you a rare-disorder screening scenario (0.1% prevalence) and asks whether you can call a model good given (a) 99.9% accuracy, (b) precision 0.1% with recall 100% — that's the predict-everyone-positive degenerate twin of the always-negative baseline above — or (c) precision 10% with recall 90%; the worked example above is your template for reasoning through all three (no solutions ship with that quiz). And the skill never stops paying: F1 remains the headline metric for extraction- and span-style NLP tasks, and "is this benchmark's class balance making the number meaningless?" is a question you should ask of every leaderboard you read — <a href="17-evaluation.html">Chapter 17</a> builds this reflex into a full toolkit.</p></div>
+
+<h2>9. What carried over, and what's new</h2>
+
+<p>Step back. This chapter was <a href="03-linear-classification.html">Chapter 3</a>'s machinery applied to text — it's worth being precise about which parts were reruns and which were genuinely new, because the pattern repeats throughout Part II.</p>
+
+<p><strong>Same:</strong> the supervised setup (training pairs, labels in \(\{+1,-1\}\)); the linear function class \(s = w^\top\Phi(x) + b\) and its decision rule; the sigmoid, the MLE-to-negative-log-likelihood derivation, and the logistic loss; gradient descent and the learning rate; softmax for multiclass; SVMs and margins; train/dev/test discipline and the fear of overfitting. If you can do <a href="03-linear-classification.html">Chapter 3</a>'s homework, you could already do two-thirds of this chapter.</p>
+
+<p><strong>New, because text:</strong> documents have variable length, so a <em>feature map</em> \(\Phi\) (bag of words, bag of bigrams) must manufacture fixed-length vectors first — and designing \(\Phi\) is now a modeling decision with its own failure modes (negation!). Vocabularies are huge and feature vectors are <em>sparse</em> — thousands of dimensions, almost all zero — which is a regime Part I never made you confront. Probabilities of long word sequences underflow, so you live in log space. Zero counts are everywhere (most words never co-occur with most labels in finite data), so you smooth. And one model was genuinely new in kind: Naive Bayes, your first <em>generative</em> classifier, trained by counting instead of optimizing — a freebie that linear-algebra-land never offered.</p>
+
+<p>Everything that follows in Part II attacks the residual weaknesses of today's chapter: features that know "great" and "amazing" are similar words (<a href="12-word-vectors.html">Chapter 12</a>), models that read sequences in order instead of bags (<a href="13-sequence-labeling.html">Chapter 13</a>, <a href="14-language-models-rnns.html">Chapter 14</a>), and eventually representations learned end-to-end, fulfilling the "deep learning a.k.a. representation learning" promise from Section 3 (<a href="16-transformers-pretraining.html">Chapter 16</a>).</p>
+
+<h2>Summary</h2>
+
+<ul>
+<li><strong>Natural language</strong> = a means of communication that evolved naturally in humans through use and repetition, without conscious planning (English yes; Python and first-order logic no — they were designed). NLP = programming computers to analyze it, spanning understanding (NLU) and generation (NLG).</li>
+<li>The <strong>8-stage pipeline</strong>: Data Acquisition → Text Cleaning → Pre-Processing → Feature Extraction → Machine Learning → Evaluation → Deployment → Monitoring. Classical NLP put a human expert in the feature-extraction box; deep learning's pitch is <em>automatically learning representations for the end task</em> — but expertise doesn't transfer across tasks/languages/domains, and this chapter's hand-built features show what's being automated.</li>
+<li><strong>Preprocessing standardizes</strong> (tokenize, lowercase, expand contractions, drop stopwords, stem) because standardization helps generalization — at the price of information ("Frank" vs "frank"); which operations to apply depends on the task.</li>
+<li><strong>Naive Bayes counts:</strong> priors \(\pi_j = \text{count}(y{=}j)/n\) (here 3/5 and 2/5) and word-given-label tables \(\tau_{wj}\), justified by the conditional-independence assumption \(p(x\mid y) = \prod_j p(x_j \mid y)\) — false but good enough, since only \(p(x \mid \text{true } y) \gt p(x \mid \text{other } y)\) is needed. Predict the label with the largest joint \(p(y)\,p(x\mid y)\).</li>
+<li>NB has two failure modes with two fixes: unseen (word, label) pairs zero out everything ("great directing" → 0/0 = NaN) → <strong>Laplace smoothing</strong>, add \(\lambda\) imaginary counts with \(|V|\lambda\) in the denominator (λ=1 turns the NaN into a sensible soft prediction for +1); long documents underflow → <strong>compute in log space</strong>, where the monotonic log preserves the argmax.</li>
+<li><strong>Logistic regression optimizes:</strong> featurize with unigram/bigram counts, score \(s = w^\top\Phi(x) + b\) (each weight = points per occurrence; "great score and great movie" → 6.1 → +1), convert to probability with the sigmoid, and minimize the negative log-likelihood \(\sum_i -\log\sigma(y^{(i)} s^{(i)})\) — derived in three steps via \(\sigma(-z) = 1-\sigma(z)\) — by gradient descent. Discriminative vs generative: LR usually wins with lots of data and arbitrary features; NB trains instantly and can win when data is small.</li>
+<li><strong>Bigrams fix negation:</strong> the 4-sentence not-good/not-bad dataset is unlearnable from unigrams (XOR-like), but weights −10/+10 on "not good"/"not bad" over ±5 unigram weights fit it perfectly — at the cost of up to \(|V|^2\) parameters and easy overfitting.</li>
+<li><strong>Evaluate on held-out data</strong> (train/dev/test), and under label imbalance distrust accuracy (99% by predicting nothing in hate-speech detection): report precision (of predicted positives, how many correct), recall (of actual positives, how many found) and their harmonic mean \(F_1\).</li>
+</ul>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Train Naive Bayes (no smoothing) on the negation dataset of section 7 and classify "not good". What happens, and what does it tell you about NB vs feature design?</summary><p>Priors: 2/4 each. The positive documents ("it was good", "it was not bad") contain 7 words: it 2/7, was 2/7, good 1/7, not 1/7, bad 1/7. The negative documents ("it was not good", "it was bad") also contain 7 words: it 2/7, was 2/7, not 1/7, good 1/7, bad 1/7. The two τ tables are <em>identical</em>, so \(p(x, +1) = p(x, -1)\) for every document — "not good" scores \(\frac{2}{4}\cdot\frac{1}{7}\cdot\frac{1}{7}\) under both labels, a dead tie — NB is exactly as helpless as unigram logistic regression here. The lesson: NB on word counts is still a bag-of-words model; negation defeats the <em>representation</em>, not just the training method. (Bigram features would rescue NB too.)</p></details>
+<details><summary>Your spam classifier gets precision 0.95 and recall 0.10. Describe its behavior in plain English, and compute \(F_1\).</summary><p>It almost never cries spam, but when it does, it's almost always right: very conservative — it misses 90% of actual spam. \(F_1 = 2(0.95)(0.10)/(0.95+0.10) = 0.19/1.05 \approx 0.18\): the harmonic mean punishes the terrible recall, exactly as designed.</p></details>
+<details><summary>Map each fix to its failure: Laplace smoothing, log space, bigram features, dev set.</summary><p>Laplace smoothing ← zero probability on unseen (word,label) pairs (the NaN problem). Log space ← floating-point underflow on long documents. Bigram features ← bag-of-words blindness to word order/negation (the XOR-like dataset). Dev set ← hyperparameters (λ, η, feature choices) would overfit if tuned on training data and would leak if tuned on test data.</p></details>
+<details><summary>Deep learning is also called "representation learning." In this chapter's vocabulary, what exactly will be learned instead of designed?</summary><p>The feature map \(\Phi\). Here \(\Phi\) was hand-chosen (unigram/bigram counts) and only \(w, b\) were learned; deep learning makes \(\Phi\) itself a parameterized, trainable function, so the features that feed the final linear classifier are optimized for the end task rather than designed by an expert.</p></details>
+<p>Practice: exam2-practice §3(a)–(b) and quiz2 Q7(10) (Naive Bayes); hw2 P4.1–P4.3, P5.4 (logistic regression); quiz2 Q6.1(a)–(c) (accuracy/precision/recall under imbalance).</p>
+</div>
+
+<h2>Going deeper</h2>
+
+<ul>
+<li><strong>Jurafsky &amp; Martin, <em>Speech and Language Processing</em> (3rd ed. draft)</strong> — <a href="https://web.stanford.edu/~jurafsky/slp3/">web.stanford.edu/~jurafsky/slp3</a>. The field's standard textbook, free online (Jan 2026 release); Chapter 4, "Logistic Regression and Text Classification," is this chapter's material with full proofs and more tasks.</li>
+<li><strong>Eisenstein, <em>Introduction to Natural Language Processing</em></strong> — <a href="https://github.com/jacobeisenstein/gt-nlp-class/blob/master/notes/eisenstein-nlp-notes.pdf">free notes PDF</a>. The more mathematical complement to Jurafsky &amp; Martin; its linear-classification chapters re-derive Naive Bayes and logistic regression with extra rigor.</li>
+<li><strong>NLTK</strong> — <a href="https://www.nltk.org/">nltk.org</a>. The classic Python toolkit (with the free book <em>Natural Language Processing with Python</em>): the fastest way to actually run tokenization, stemming and a Naive Bayes classifier on real corpora tonight.</li>
+<li><strong>spaCy</strong> — <a href="https://spacy.io/">spacy.io</a> (free interactive course at <a href="https://course.spacy.io">course.spacy.io</a>). Industrial-strength pipelines for 75+ languages — what the Deployment and Monitoring boxes of Figure 1 look like in production code.</li>
+<li><strong>Hugging Face NLP course</strong> — <a href="https://huggingface.co/learn/nlp-course/chapter1/1">huggingface.co/learn/nlp-course</a>. Free and hands-on; chapters 1–4 will show you what text classification looks like once the feature extractor is a pretrained transformer — the end of the road this chapter starts.</li>
+</ul>
+
+</div>
+</main>
+<script>window.ROOT='../';</script>
+<script src="../assets/nav.js"></script>
+</body>
+</html>

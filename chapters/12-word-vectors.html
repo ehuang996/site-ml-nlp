@@ -1,0 +1,419 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>12 · Word Vectors — Zero to Hero: ML & NLP</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+  onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'\\(',right:'\\)',display:false}]});"></script>
+</head>
+<body>
+<main>
+<div class="content">
+
+<h1>Word Vectors</h1>
+<p class="chapter-meta">Part II · ~50 min read · What this chapter assumes: logistic regression and the sigmoid from <a href="03-linear-classification.html">Chapter 3</a>, gradient descent from <a href="02-linear-regression.html">Chapter 2</a>, the bag-of-words view of text from <a href="11-nlp-text-classification.html">Chapter 11</a>; PCA from <a href="09-unsupervised.html">Chapter 9</a> helps for the homework connection · What you'll be able to do after: build count-based word vectors and compare them with cosine similarity, derive the word2vec objective and its gradients from scratch, explain why the problem is non-convex, solve and critique vector analogies, measure gender bias in embeddings, and use mean-pooled embeddings in a classifier.</p>
+
+<p>Everything in <a href="11-nlp-text-classification.html">Chapter 11</a> treated a word as an atomic symbol: "cat" is feature #3,072, "feline" is feature #9,518, and the model has no idea they have anything to do with each other. In a bag-of-words world, "cat" and "feline" are exactly as unrelated as "cat" and "carburetor." This chapter fixes that by replacing each symbol with a small vector of real numbers, learned from raw text, so that <em>similar words get similar vectors</em>. These vectors are the first building block we need for large language models. Every transformer you will meet in <a href="16-transformers-pretraining.html">Chapter 16</a> starts with exactly the object we build here — an embedding matrix.</p>
+
+<h2>1. What's wrong with words as symbols?</h2>
+
+<h3>1.1 The goal, and the vocabulary of meaning</h3>
+
+<p>The goal: for each word \(w\) in the vocabulary, learn a vector \(v_w\) that represents the word's <strong>meaning</strong> — similar words should have similar vectors, and individual components of the vector may represent individual properties. A toy table makes this concrete with 3-dimensional vectors: <em>aardvark</em> = [2.2, −1.8, 0.6], <em>elephant</em> = [2.1, −1.3, 0.3], <em>zoo</em> = [2.1, −1.4, 3.2], <em>airport</em> = [0.7, 0.3, 3.1]. Look at the pattern: the animal words share a large first component ("related to animals?"), while <em>airport</em> and <em>zoo</em> share a large third component ("is a place"). Nobody designed those axes — but if learning works, structure like this emerges.</p>
+
+<p>A second framing will matter enormously later: a word-vector table <em>is a parametric function</em>. Input: a word \(w\). Output: a vector of length \(d\). Implementation: <code>return word_vecs[w]</code> — a dictionary lookup whose values are learned parameters. That's \(|V| \times d\) parameters total, where \(|V|\) is the vocabulary size and \(d\) the embedding dimension. Viewed this way, the word-vector table is the <em>first layer</em> of a neural network — which is exactly how <a href="14-language-models-rnns.html">Chapter 14</a> and <a href="16-transformers-pretraining.html">Chapter 16</a> will use it.</p>
+
+<p>What aspects of meaning should the vectors capture? The linguistics term is <strong>lexical semantics</strong> — <em>lexical</em> = word-level, <em>semantics</em> = meaning. The inventory:</p>
+
+<ul>
+<li><strong>Synonymy</strong> (car/automobile) and <strong>antonymy</strong> (cold/hot) — same meaning, opposite meaning.</li>
+<li><strong>Hypernymy and hyponymy</strong> — for a computer scientist: hypernym = superclass, hyponym = subclass. <em>Animal</em> is a hypernym of <em>dog</em>; <em>dog</em> is a hyponym of <em>animal</em>. Words sharing a hypernym (red and blue under <em>color</em>) are <strong>co-hyponyms</strong>.</li>
+<li><strong>Similarity</strong> more broadly — cat/dog (similar things), but also coffee/cup and waiter/menu (related by scenario, not by category).</li>
+<li><strong>Features</strong> of all sorts: sentiment, formality, "is a city?", "is an action a person can do?".</li>
+</ul>
+
+<h3>1.2 The distributional hypothesis: ongchoi</h3>
+
+<p>How could a machine possibly learn any of that from raw text, with no dictionary and no labels? The answer is one of the great ideas of NLP, best seen through a worked example. Suppose you have never heard the word <strong>ongchoi</strong>, but you encounter these sentences:</p>
+
+<ul>
+<li>"Ongchoi is delicious <em>sauteed with garlic</em>."</li>
+<li>"Ongchoi is superb <em>over rice</em>."</li>
+<li>"...ongchoi <em>leaves</em> with <em>salty sauces</em>..."</li>
+</ul>
+
+<p>Now compare with sentences you've seen for words you do know:</p>
+
+<ul>
+<li>"...spinach <em>sauteed with garlic over rice</em>..."</li>
+<li>"...chard stems and <em>leaves</em> are <em>delicious</em>..."</li>
+<li>"...collard greens and other <em>salty leafy greens</em>..."</li>
+</ul>
+
+<p>Without ever seeing ongchoi defined, you conclude it's probably a leafy green like spinach, chard, or collard greens. (It is — water spinach.) You inferred meaning purely from <em>contexts of use</em>. That is the <strong>distributional hypothesis</strong>: <em>words appearing in similar contexts have similar meanings</em>. The slogan comes from <strong>Firth (1957)</strong>: "You shall know a word by the company it keeps" — a quote worth memorizing, since the whole chapter is an exercise in operationalizing it.</p>
+
+<div class="box intuition"><div class="box-title">Intuition</div>
+<p>Meaning-from-context turns an impossible problem (teach a machine what words <em>mean</em>) into a statistics problem (record which words appear <em>near</em> which words). Text is free and effectively unlimited, so any method that learns from raw co-occurrence inherits an unbounded supply of training data. This single observation is the seed of all modern pretraining.</p>
+</div>
+
+<h2>2. Counting co-occurrences</h2>
+
+<h3>2.1 The sliding window and the term-term matrix</h3>
+
+<p>What exactly is a word's "company"? The simplest answer: the words that <strong>co-occur</strong> with it. The recipe — get a big corpus, define co-occurrence with a <strong>sliding window</strong>, store counts in a big table. Our running example, which recurs throughout this chapter, is the fragment <em>"… lemon, a tablespoon of apricot jam, a pinch …"</em> with a window of <strong>radius 2</strong> around the word <em>apricot</em>: the window covers the two words on each side, namely <em>tablespoon, of</em> (left) and <em>jam, a</em> (right).</p>
+
+<figure>
+<svg viewBox="0 0 720 235" role="img" aria-label="A sliding window of radius 2 around the word apricot in a sentence, with the co-occurrence count updates it generates">
+<defs><marker id="arr1" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<text x="388" y="20" text-anchor="middle" font-size="13" fill="#0f766e">window of radius 2 around "apricot"</text>
+<rect x="212" y="30" width="358" height="50" fill="none" stroke="#0f766e" stroke-dasharray="6 4" rx="8"/>
+<rect x="8" y="38" width="66" height="34" fill="#f4f1ea" stroke="#999" rx="4"/><text x="41" y="60" text-anchor="middle" font-size="13" fill="#333">…</text>
+<rect x="78" y="38" width="66" height="34" fill="#f4f1ea" stroke="#999" rx="4"/><text x="111" y="60" text-anchor="middle" font-size="13" fill="#333">lemon,</text>
+<rect x="148" y="38" width="66" height="34" fill="#f4f1ea" stroke="#999" rx="4"/><text x="181" y="60" text-anchor="middle" font-size="13" fill="#333">a</text>
+<rect x="218" y="38" width="66" height="34" fill="#f4f1ea" stroke="#999" rx="4"/><text x="251" y="60" text-anchor="middle" font-size="12" fill="#333">tablespoon</text>
+<rect x="288" y="38" width="66" height="34" fill="#f4f1ea" stroke="#999" rx="4"/><text x="321" y="60" text-anchor="middle" font-size="13" fill="#333">of</text>
+<rect x="358" y="38" width="66" height="34" fill="#d9f2ee" stroke="#0f766e" rx="4"/><text x="391" y="60" text-anchor="middle" font-size="13" fill="#0f766e">apricot</text>
+<rect x="428" y="38" width="66" height="34" fill="#f4f1ea" stroke="#999" rx="4"/><text x="461" y="60" text-anchor="middle" font-size="13" fill="#333">jam,</text>
+<rect x="498" y="38" width="66" height="34" fill="#f4f1ea" stroke="#999" rx="4"/><text x="531" y="60" text-anchor="middle" font-size="13" fill="#333">a</text>
+<rect x="568" y="38" width="66" height="34" fill="#f4f1ea" stroke="#999" rx="4"/><text x="601" y="60" text-anchor="middle" font-size="13" fill="#333">pinch</text>
+<rect x="638" y="38" width="66" height="34" fill="#f4f1ea" stroke="#999" rx="4"/><text x="671" y="60" text-anchor="middle" font-size="13" fill="#333">…</text>
+<line x1="391" y1="86" x2="391" y2="116" stroke="#555" stroke-width="1.5" marker-end="url(#arr1)"/>
+<text x="240" y="146" font-size="13" font-family="monospace" fill="#333">counts["apricot"]["tablespoon"] += 1</text>
+<text x="240" y="168" font-size="13" font-family="monospace" fill="#333">counts["apricot"]["of"]&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160; += 1</text>
+<text x="240" y="190" font-size="13" font-family="monospace" fill="#333">counts["apricot"]["jam"]&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160; += 1</text>
+<text x="240" y="212" font-size="13" font-family="monospace" fill="#333">counts["apricot"]["a"]&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160;&#160; += 1</text>
+</svg>
+<figcaption>Figure 1 — Our running example: a sliding window of radius 2 around "apricot" generates four co-occurrence count updates. Slide the window over a whole corpus and you fill an enormous count table.</figcaption>
+</figure>
+
+<p>Slide the window across the entire corpus, incrementing counts, and you get a <strong>term-term matrix</strong>: one row per word, one column per possible neighbor. Each <em>row</em> is that word's vector. Here is a worked table (rows = words, columns = neighbor words):</p>
+
+<table>
+<thead><tr><th>count(row, neighbor)</th><th>wing</th><th>wheel</th><th>road</th><th>delicious</th><th>garlic</th></tr></thead>
+<tbody>
+<tr><td><strong>airplane</strong></td><td>1000</td><td>200</td><td>40</td><td>10</td><td>0</td></tr>
+<tr><td><strong>spinach</strong></td><td>100</td><td>3</td><td>5</td><td><strong>500</strong></td><td><strong>600</strong></td></tr>
+<tr><td><strong>truck</strong></td><td>10</td><td>900</td><td>500</td><td>20</td><td>0</td></tr>
+<tr><td><strong>apple</strong></td><td>20</td><td>30</td><td>50</td><td><strong>2000</strong></td><td><strong>20</strong></td></tr>
+<tr><td><strong>ongchoi</strong></td><td>10</td><td>0</td><td>0</td><td><strong>60</strong></td><td><strong>70</strong></td></tr>
+</tbody>
+</table>
+
+<p>Notice the pattern: ongchoi co-occurs with <em>delicious</em> and <em>garlic</em> but not with <em>wing</em>, <em>wheel</em>, or <em>road</em> — and so does spinach. So which word is ongchoi most similar to? We need a number.</p>
+
+<h3>2.2 Cosine similarity</h3>
+
+<div class="box mathbox"><div class="box-title">The math</div>
+<p>Given two vectors \(u\) and \(v\), their <strong>cosine similarity</strong> is</p>
+$$
+\operatorname{cossim}(u, v) \;=\; \frac{u^\top v}{\|u\|\,\|v\|} \;=\; \cos(\theta),
+$$
+<p>where \(u^\top v = \sum_i u_i v_i\) is the dot product, \(\|u\| = \sqrt{\sum_i u_i^2}\) is the Euclidean length of \(u\), and \(\theta\) is the angle between the two vectors. Values near 1 mean the vectors point in the same direction; near 0, they are orthogonal (unrelated); near −1, opposite directions. Dividing by the lengths is the whole point: cosine measures <em>direction only</em>, ignoring magnitude.</p>
+</div>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>Take the table's rows for spinach \(= (100, 3, 5, 500, 600)\) and ongchoi \(= (10, 0, 0, 60, 70)\).</p>
+<p>Dot product: \(100{\cdot}10 + 3{\cdot}0 + 5{\cdot}0 + 500{\cdot}60 + 600{\cdot}70 = 1{,}000 + 30{,}000 + 42{,}000 = 73{,}000\).</p>
+<p>Lengths: \(\|\text{spinach}\| = \sqrt{100^2 + 3^2 + 5^2 + 500^2 + 600^2} = \sqrt{620{,}034} \approx 787.4\) and \(\|\text{ongchoi}\| = \sqrt{10^2 + 60^2 + 70^2} = \sqrt{8{,}600} \approx 92.7\).</p>
+<p>So \(\operatorname{cossim} \approx 73{,}000 / (787.4 \times 92.7) \approx 0.99\). Now airplane \(= (1000, 200, 40, 10, 0)\): dot product \(= 10{,}000 + 600 = 10{,}600\), \(\|\text{airplane}\| = \sqrt{1{,}041{,}700} \approx 1020.6\), giving \(\operatorname{cossim} \approx 10{,}600/(1020.6 \times 92.7) \approx 0.11\). Completing the table: truck 0.14, apple 0.66, <strong>spinach 0.99</strong>. Conclusion: ongchoi is most similar to spinach — the machine reached the same verdict you did by reading the sentences.</p>
+</div>
+
+<p>Notice what cosine bought us. Ongchoi is a <em>rare</em> word — its counts (10, 0, 0, 60, 70) are tiny next to spinach's (100, 3, 5, 500, 600). Raw Euclidean distance would call them far apart. But their <em>directions</em> nearly coincide, and cosine sees only direction. A rare word and a common word can be recognized as near-synonyms. This magnitude-blindness is why cosine is the default similarity for word vectors everywhere — including the analogy solving and the bias measurements later in this chapter.</p>
+
+<h3>2.3 Sparse vs. dense</h3>
+
+<p>Count vectors work, but they have two problems. They are <strong>long</strong>: each vector has \(|V|\) dimensions — easily 100,000+ — and it seems implausible that lexical semantics genuinely needs that many numbers. And they are <strong>sparse</strong>: almost every entry is 0, since most word pairs never co-occur. The motivating question for the rest of the chapter: can we find low-dimensional <strong>dense</strong> vectors (say \(d = 300\), with every entry meaningful) that capture word meaning?</p>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>Your hw4 P4 is exactly this pipeline made concrete: you take a 10,000×10,000 Wikipedia co-occurrence matrix \(M\), normalize it as \(\tilde M_{ij} = \log(1 + M_{ij})\), center it, and run PCA (top-100 principal components) to get dense 100-dimensional embeddings — then find nearest words to "learning," "university," and "california" by cosine similarity (P4.2). That's the count-based approach plus the dimensionality reduction from <a href="09-unsupervised.html">Chapter 9</a>: long sparse rows in, short dense vectors out. Keep this in mind when you meet GloVe in section 4 — it, too, builds dense vectors from a global co-occurrence matrix, just with a smarter loss than PCA's. No solutions are distributed for hw4, so this chapter's worked examples are your reference.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>The table gives cossim(apple, ongchoi) = 0.66 — much higher than airplane's 0.11 but well below spinach's 0.99. Why does apple land in the middle?</summary><p>Apple shares the food-context behavior — it co-occurs heavily with <em>delicious</em> (2000) — which aligns part of its direction with ongchoi's. But its profile differs elsewhere: very little <em>garlic</em> (20 vs. ongchoi's 70-out-of-140 mass) and relatively more <em>road/wheel</em> mass. Similar in the "edible" directions, different in the "savory-cooking" direction: cosine integrates all of it into one number between the extremes.</p></details>
+<details><summary>Why is cosine similarity preferred over the raw dot product \(u^\top v\) for comparing count vectors?</summary><p>Raw dot products grow with word frequency — a common word has uniformly bigger counts, so it gets a big dot product with everything. Dividing by \(\|u\|\|v\|\) removes magnitude, leaving only the direction (the <em>shape</em> of the co-occurrence distribution), so rare ongchoi can match common spinach at 0.99.</p></details>
+<p>Practice: hw4 P4.1–4.2 (PCA on a co-occurrence matrix, nearest neighbors by cosine).</p>
+</div>
+
+<h2>3. word2vec: invent a task, keep the vectors</h2>
+
+<h3>3.1 \(|V|\) fake classification problems</h3>
+
+<p>Here is the idea the whole approach is built around. We want a low-dimensional vector \(v_w\) for each word. What makes a vector <em>good</em>? Answer: <strong>\(v_w\) should help you predict which words co-occur with \(w\)</strong> — it should capture the distribution of \(w\)'s context words. Concretely, think of it as \(N\) binary classification problems, where \(N\) is the size of the vocabulary. Task \(i\) asks: <em>did word \(w\) co-occur with the \(i\)-th vocabulary word?</em> Picture \(v_{\text{ongchoi}}\) feeding four yes/no questions: "sauteed"? <em>yes</em>; "rice"? <em>yes</em>; "kicked"? <em>no</em>; "car"? <em>no</em>.</p>
+
+<p>The twist — and it is worth emphasizing — is that we start from a raw, <em>unsupervised</em> pile of text and create \(|V|\) "fake" supervised learning problems. We do not care about these problems. Nobody needs a classifier that predicts whether "jam" appears near "apricot." We care that solving them <em>forces the vectors to encode co-occurrence structure</em>, which by the distributional hypothesis means encoding meaning. The labels are manufactured from the data itself. Today we call this <strong>self-supervision</strong>, and it is the conceptual ancestor of every pretrained language model: invent a prediction task whose labels are free, and keep the representations as the prize.</p>
+
+<h3>3.2 Building the dataset: positives from the window, negatives at random</h3>
+
+<p>Where do training examples come from? <strong>Positive examples</strong> are real co-occurrences from the sliding window — the same Figure 1 window. From the apricot fragment, with radius 2, we get four positives. <strong>Negative examples</strong> are random samples: pair the center word with words drawn at random from the vocabulary, and label those pairs −1. Here is the table for the apricot sentence:</p>
+
+<table>
+<thead><tr><th>word \(w\) ("input")</th><th>context \(w'\) ("task")</th><th>label \(y\)</th></tr></thead>
+<tbody>
+<tr><td>apricot</td><td>tablespoon</td><td>+1</td></tr>
+<tr><td>apricot</td><td>of</td><td>+1</td></tr>
+<tr><td>apricot</td><td>jam</td><td>+1</td></tr>
+<tr><td>apricot</td><td>a</td><td>+1</td></tr>
+<tr><td>apricot</td><td>seven</td><td>−1</td></tr>
+<tr><td>apricot</td><td>forever</td><td>−1</td></tr>
+<tr><td>apricot</td><td>dear</td><td>−1</td></tr>
+<tr><td>apricot</td><td>if</td><td>−1</td></tr>
+</tbody>
+</table>
+
+<p>Four genuine window neighbors labeled +1; four randomly sampled words (<em>seven, forever, dear, if</em>) labeled −1. You choose a fixed negative-to-positive ratio in advance (a typical example ratio is 2; the illustration table here samples 4 negatives for 4 positives).</p>
+
+<h3>3.3 How to sample negatives: the \(\alpha\)-smoothed distribution</h3>
+
+<p>From <em>which</em> distribution should negatives be drawn? The obvious baseline — sample words proportional to their corpus frequency \(p(w)\) — has a flaw: extremely common words like "the" get sampled constantly, crowding out informative negatives. The fix is to sample from a <strong>smoothed frequency</strong>:</p>
+
+$$
+p_\alpha(w) \;=\; \frac{\operatorname{count}(w)^\alpha}{\sum_{w' \in V} \operatorname{count}(w')^\alpha},
+$$
+
+<p>where \(\operatorname{count}(w)\) is the word's corpus frequency, the denominator sums the same power over the whole vocabulary so probabilities add to 1, and the exponent \(\alpha\) does the smoothing: for \(\alpha \lt 1\), high-frequency words are down-weighted relative to their raw share. The classic choice, from the original word2vec paper, is <strong>\(\alpha = 0.75\)</strong>.</p>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>A three-word vocabulary with \(\operatorname{count}(\text{the}) = 1000\), \(\operatorname{count}(\text{delicious}) = 100\), \(\operatorname{count}(\text{ongchoi}) = 10\). Raw frequency sampling: \(p(\text{the}) = 1000/1110 \approx 0.90\), \(p(\text{delicious}) \approx 0.09\), \(p(\text{ongchoi}) \approx 0.009\).</p>
+<p>Now with \(\alpha = 0.75\): \(1000^{0.75} \approx 177.8\), \(100^{0.75} \approx 31.6\), \(10^{0.75} \approx 5.6\); the sum is \(\approx 215.1\). So \(p_{0.75}(\text{the}) \approx 0.83\), \(p_{0.75}(\text{delicious}) \approx 0.15\), \(p_{0.75}(\text{ongchoi}) \approx 0.026\). "The" drops from 90% to 83% of samples, while rare ongchoi nearly triples its chances (0.9% → 2.6%). Same ordering, gentler slope — that's all the exponent does.</p>
+</div>
+
+<h3>3.4 The model: two vectors per word, one familiar objective</h3>
+
+<p>Now the model. word2vec keeps <strong>two</strong> sets of parameters, both \(d\)-dimensional, one of each per vocabulary word:</p>
+
+<ul>
+<li>a <strong>word vector</strong> \(v_w\) — the "features," the actual vectors we want to keep;</li>
+<li>a <strong>context vector</strong> \(c_w\) — the "classifier weights" for the fake task "was \(w\) the context word?".</li>
+</ul>
+
+<p>The goal is that \(v_w\), used as the input features of a <em>linear classifier</em>, can solve any of the \(|V|\) "was this a context word" tasks — with \(c_{w'}\) playing the role of that task's weight vector. The training objective looks just like logistic regression:</p>
+
+$$
+L(v, c) \;=\; \sum_{(w,\, w',\, y)} -\log \sigma\!\left(y \cdot v_w^\top c_{w'}\right).
+$$
+
+<p>Read every symbol: the sum runs over the dataset triples from section 3.2 — center word \(w\), candidate context word \(w'\), label \(y \in \{+1, -1\}\) marking real vs. sampled pairs. \(\sigma(z) = 1/(1 + e^{-z})\) is the sigmoid from <a href="03-linear-classification.html">Chapter 3</a>, and \(v_w^\top c_{w'}\) is the dot product playing the role of the classifier score: large and positive when the word's features align with the context's weights. Compare with the logistic-regression loss \(\sum_i -\log\sigma(y^{(i)}(\mathbf{w}^\top\phi(x^{(i)}) + b))\) from <a href="03-linear-classification.html">Chapter 3</a>: \(v_w\) sits where the input features \(\phi(x)\) sat, and \(c_{w'}\) sits where the weights sat. Minimizing \(L\) pushes \(\sigma(v_w^\top c_{w'})\) toward 1 for real pairs and toward 0 for sampled fakes.</p>
+
+<h3>3.5 Gradients: one identity plus the chain rule</h3>
+
+<div class="box mathbox"><div class="box-title">The math</div>
+<p>The entire derivation rests on one identity worth memorizing:</p>
+$$
+\frac{d}{dx} \log \sigma(x) \;=\; \sigma(-x).
+$$
+<p>(Quick proof: \(\frac{d}{dx}\log\sigma(x) = \sigma'(x)/\sigma(x) = \sigma(x)\sigma(-x)/\sigma(x) = \sigma(-x)\), using \(\sigma'(x) = \sigma(x)\sigma(-x)\) and \(1 - \sigma(x) = \sigma(-x)\) from <a href="03-linear-classification.html">Chapter 3</a>.) Differentiate each summand of \(L\) with the chain rule: the outer \(-\log\sigma(\cdot)\) contributes \(-\sigma(-(\cdot))\), and the inner expression \(y\, v_w^\top c_{w'}\) differentiates to \(y\, v_w\) with respect to \(c_{w'}\), and to \(y\, c_{w'}\) with respect to \(v_w\). So, for a particular vocabulary word \(u\), collecting the examples where it appears in each role:</p>
+$$
+\nabla_{c_u} L(v, c) \;=\; \sum_{(w,\, w',\, y)\,:\,w' = u} -\sigma\!\left(-y \cdot v_w^\top c_u\right) \cdot y \cdot v_w,
+$$
+$$
+\nabla_{v_u} L(v, c) \;=\; \sum_{(w,\, w',\, y)\,:\,w = u} -\sigma\!\left(-y \cdot v_u^\top c_{w'}\right) \cdot y \cdot c_{w'}.
+$$
+<p>Read each line: the first is the same as logistic regression where \(v_w\) is the input \(x\) (hold the \(v\)'s fixed and they are constant features); the second is perfectly <strong>symmetric</strong>, with \(c_{w'}\) acting as the input. The factor \(\sigma(-y\, v^\top c)\) has a beautiful reading: it is the model's probability of being <em>wrong</em> on this example, so confidently-correct examples (factor ≈ 0) barely move the parameters, while wrong ones (factor ≈ 1) move them hard — exactly the behavior you saw for logistic regression in <a href="03-linear-classification.html">Chapter 3</a>.</p>
+</div>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>Let \(d = 2\), and take the positive example (apricot, jam, +1) with current parameters \(v_{\text{apricot}} = (1.0, 0.5)\) and \(c_{\text{jam}} = (0.4, 0.2)\).</p>
+<p>Score: \(v^\top c = 1.0 \times 0.4 + 0.5 \times 0.2 = 0.5\). With \(y = +1\), the mistake factor is \(\sigma(-0.5) \approx 0.378\) — the model is only mildly confident this real pair is real.</p>
+<p>Gradient for the context vector: \(\nabla_{c_{\text{jam}}} = -0.378 \times (+1) \times (1.0, 0.5) = (-0.378, -0.189)\). A gradient-descent step with learning rate \(\eta = 0.1\) gives \(c_{\text{jam}} \leftarrow (0.4, 0.2) - 0.1 \times (-0.378, -0.189) = (0.438, 0.219)\). The new score is \(0.438 + 0.5 \times 0.219 \approx 0.547 \gt 0.5\): the pair's vectors moved <em>toward</em> each other, as they should for a real co-occurrence. Run the same arithmetic on a negative example, say (apricot, seven, −1), and the sign of \(y\) flips the update: the vectors are pushed <em>apart</em>. That is all word2vec training is — millions of tiny attract/repel steps.</p>
+</div>
+
+<h3>3.6 It looks like logistic regression — but it is not convex</h3>
+
+<p>In <a href="03-linear-classification.html">Chapter 3</a> you learned that the logistic-regression loss is convex — bowl-shaped — so gradient descent provably reaches the bottom. The word2vec loss looks identical, so is it convex too? <strong>No</strong>, and here is exactly why: in logistic regression we optimize only the weights while the features are constants; here \(v\) and \(c\) are <em>both</em> optimization variables, and they multiply each other inside \(v_w^\top c_{w'}\). The fact to remember: <strong>\(f(x) = x_1 \cdot x_2\) is not convex.</strong></p>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>See it in numbers. Take \(f(x_1, x_2) = x_1 x_2\). Along the line \(x_1 = x_2 = t\): \(f = t^2\), an upward bowl. Along \(x_1 = t,\, x_2 = -t\): \(f = -t^2\), an <em>upside-down</em> bowl. A convex function must be convex along every line through its domain, so one bad direction is enough: \(f\) is a saddle, not a bowl. Since the word2vec loss contains products of optimization variables (every term has \(v_w^\top c_{w'} = \sum_k v_{w,k}\, c_{w',k}\)), the same saddle geometry infects the whole objective.</p>
+</div>
+
+<p>Consequence: no guarantee that gradient descent finds a global minimum — there can be saddles and multiple minima, and initialization matters. The pragmatic verdict: in practice, gradient descent still works quite well. This is your first encounter with a theme that dominates deep learning (recall the loss-landscape discussion in <a href="07-neural-networks.html">Chapter 7</a>): non-convexity is a fact of life, not a deal-breaker.</p>
+
+<h3>3.7 Two spaces, and which vectors to keep</h3>
+
+<p>Why two vector banks at all? A simple cartoon makes the roles vivid. In <strong>word-vector space</strong>, axes might read "is an animal" and "is a place": <em>horse</em> and <em>cat</em> score high on animal, <em>house</em> high on place, <em>zoo</em> high on both. In <strong>context-vector space</strong>, the axes are "animal-<em>related</em>" and "place-<em>related</em>": <em>eat</em> and <em>bite</em> point along the animal-related direction, <em>address</em> and <em>north</em> along the place-related one. A word's \(v\) encodes what the word <em>is</em>; its \(c\) encodes what it appears <em>next to</em>. The dot product \(v_w^\top c_{w'}\) is large precisely when word properties align with context-relatedness — \(v_{\text{cat}}^\top c_{\text{bite}}\) is large because cats are animals and "bite" is an animal-flavored context.</p>
+
+<p>A five-step summary of the whole algorithm: (1) get a large unsupervised corpus; (2) create positives with a sliding window; (3) create negatives by sampling from \(p_\alpha\); (4) train the logistic-regression-like loss with gradient descent; (5) <strong>return the \(v\) vectors</strong> — the \(c\) vectors are not needed, just helpers. Discard them.</p>
+
+<h3>3.8 Naming names: this is skip-gram with negative sampling</h3>
+
+<p>One bridge worth crossing: the algorithm we just built has a name. What we have described — predict context words from the center word, with sampled negatives turning the problem into binary classification — is known in the literature as <strong>skip-gram with negative sampling (SGNS)</strong>, and it comes from two 2013 papers by Mikolov and colleagues at Google. The first introduced two architectures: <strong>skip-gram</strong> (predict context words from the center word — what you just learned) and <strong>CBOW</strong> (continuous bag-of-words: predict the center word from its averaged context). The second replaced the expensive full-vocabulary softmax with the negative-sampling objective and added tricks like subsampling very frequent words (discard "the" with probability \(1 - \sqrt{t/f(w)}\), where \(f(w)\) is the word's frequency and \(t\) a small threshold). The famous pretrained "GoogleNews Negative300" vectors — 300-dimensional, trained on Google News — are exactly SGNS output. A satisfying theoretical coda from the research literature: Levy &amp; Goldberg (2014) showed SGNS implicitly factorizes a shifted pointwise-mutual-information matrix — so the "prediction" method and the "counting" method of section 2 are secretly relatives.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Efficient Estimation of Word Representations in Vector Space</strong> (Mikolov et al., 2013) — <a href="https://arxiv.org/abs/1301.3781">arXiv:1301.3781</a>. The word2vec paper: introduces CBOW and skip-gram as deliberately stripped-down log-linear models, showing that <em>removing</em> the hidden layer makes training on billions of words feasible ("less than a day" for 1.6B words). Also the origin of the linear-analogy observation (king − man + woman ≈ queen).</p>
+</div>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Distributed Representations of Words and Phrases and their Compositionality</strong> (Mikolov et al., 2013) — <a href="https://arxiv.org/abs/1310.4546">arXiv:1310.4546</a>. The negative-sampling companion (NeurIPS 2013): swaps the full softmax for binary classification against \(k\) noise words drawn proportional to \(\text{unigram}^{0.75}\), plus frequent-word subsampling and phrase detection. This is the version of word2vec everyone actually uses — and the version this chapter has been teaching all along.</p>
+</div>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>The framing — we don't care about the fake tasks, we care about the vectors — is, as the classification chapters later make explicit, the <strong>pretraining idea</strong>: learn something about language from a large general corpus before training on your specific problem. Swap "predict the context word" for "predict the next token" and you have the GPT objective of <a href="14-language-models-rnns.html">Chapter 14</a> and <a href="16-transformers-pretraining.html">Chapter 16</a>; the embedding-matrix-as-first-layer view (\(|V| \times d\) lookup table) survives unchanged inside every modern LLM. Exam-wise, the load-bearing facts are the identity \(\frac{d}{dx}\log\sigma(x) = \sigma(-x)\) (the entire gradient derivation), \(\alpha = 0.75\), and the non-convexity argument via \(x_1 x_2\).</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>word2vec's loss is "just like logistic regression," yet logistic regression is convex and word2vec is not. State precisely what breaks.</summary><p>In logistic regression the features \(\phi(x)\) are constants and only the weights are optimized — the loss is convex in the weights. In word2vec both \(v\) (playing features) and \(c\) (playing weights) are optimization variables, and they enter as the bilinear product \(v_w^\top c_{w'}\). Since \(f(x_1, x_2) = x_1 x_2\) is not convex (bowl along \(x_1 = x_2\), inverted bowl along \(x_1 = -x_2\)), the joint objective is non-convex.</p></details>
+<details><summary>Why sample negatives from \(p_{0.75}\) rather than raw frequency, and what would go wrong with uniform sampling over the vocabulary?</summary><p>Raw frequency over-samples "the"-like words, wasting most negative updates on a handful of stopwords. The \(\alpha = 0.75\) power flattens the distribution, down-weighting frequent words. Uniform sampling has the opposite failure: nearly all negatives would be ultra-rare words the model barely needs to distinguish, and frequent words would almost never serve as negatives even though they appear (as non-neighbors) constantly at test time.</p></details>
+<details><summary>After training, you keep \(v\) and discard \(c\). What different things do the two vectors of the same word encode?</summary><p>\(v_w\) encodes the word's own properties (what it <em>is</em> — e.g., zoo is an animal-ish place); \(c_w\) encodes what the word's presence in a <em>context</em> signals about its neighbors (e.g., "bite" is an animal-related context). The score \(v_w^\top c_{w'}\) is large when word properties match context-relatedness.</p></details>
+</div>
+
+<h2>4. Two cousins: GloVe and fastText</h2>
+
+<h3>4.1 GloVe: regression on global counts</h3>
+
+<p>We have not mentioned GloVe yet, but you will meet it constantly (its pretrained vectors were the field's workhorse for years), so here is the one-section version. word2vec <em>streams</em> through text making local predictions; <strong>GloVe</strong> (Global Vectors; Pennington, Socher &amp; Manning, EMNLP 2014) goes back to the global co-occurrence matrix \(X\) of section 2 and fits it directly by weighted least squares:</p>
+
+$$
+\sum_{i,j} f(X_{ij})\left(w_i^\top \tilde{w}_j + b_i + \tilde{b}_j - \log X_{ij}\right)^2.
+$$
+
+<p>Symbol by symbol: \(X_{ij}\) is the global count of word \(j\) in word \(i\)'s context window; \(w_i\) and \(\tilde{w}_j\) are — once again! — a word-vector bank and a context-vector bank; \(b_i, \tilde{b}_j\) are scalar bias terms; and \(f(\cdot)\) is a weighting function that caps the influence of extremely frequent pairs (GloVe's analogue of \(\alpha\)-smoothing). The model trains dot products to equal <em>log co-occurrence counts</em>, which means vector <em>differences</em> encode log <em>ratios</em> of co-occurrence probabilities — the paper argues such ratios are where meaning lives, and they are the source of GloVe's analogy structure. Notice the family resemblance to hw4 P4: there you fit \(\log(1 + M)\) with PCA (an unweighted least-squares factorization); GloVe is the same instinct with a smarter weighting and learned biases. And a useful deflationary note from later research: Levy, Goldberg &amp; Dagan (2015) found that GloVe-vs-word2vec performance differences largely vanish once hyperparameters are matched — the count view and the prediction view really are two roads to the same place.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>GloVe: Global Vectors for Word Representation</strong> (Pennington et al., 2014) — <a href="https://aclanthology.org/D14-1162/">ACL Anthology D14-1162</a> · <a href="https://nlp.stanford.edu/projects/glove/">project page</a>. Weighted least-squares regression on log global co-occurrence counts, arguing that ratios of co-occurrence probabilities encode meaning. The project page still hosts the classic pretrained vectors (6B/42B/840B tokens, plus 2024 Dolma-trained sets) — the fastest way to get good static embeddings today.</p>
+</div>
+
+<h3>4.2 fastText: words are made of pieces</h3>
+
+<p>One more gap worth closing: every method so far assigns a vector per word <em>type</em>, so a word never seen in training gets <em>nothing</em>. <strong>fastText</strong> (Bojanowski et al., 2016) fixes this by representing each word as a bag of character n-grams (lengths 3–6, with boundary markers — "where" contributes &lt;wh, whe, her, ere, re&gt;, …) plus the whole word; the word's vector is the <em>sum</em> of its subword vectors, and training is otherwise exactly SGNS. Morphological relatives (nation/national/nationality) now share most of their pieces, and an out-of-vocabulary word gets a sensible vector by summing the n-grams it does contain. A sister paper (Joulin et al., 2016, <a href="https://arxiv.org/abs/1607.01759">arXiv:1607.01759</a>) built a brutally fast linear text classifier on averaged n-gram features that often matches deep models — a good baseline to remember from <a href="11-nlp-text-classification.html">Chapter 11</a>.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Enriching Word Vectors with Subword Information</strong> (Bojanowski et al., 2016) — <a href="https://arxiv.org/abs/1607.04606">arXiv:1607.04606</a>. The fastText embedding paper: word vector = sum of character n-gram vectors (3–6 chars) plus a whole-word vector, trained with the SGNS objective. Handles morphology and gives out-of-vocabulary words usable vectors.</p>
+</div>
+
+<h2>5. Vector arithmetic: solving analogies</h2>
+
+<p>Now for the party trick that made word vectors famous. Consider the analogy <em>"apple is to tree as grape is to ___."</em> In a good vector space, the relationship between <em>apple</em> and <em>tree</em> ("grows on") is the same <em>direction</em> as the relationship between <em>grape</em> and <em>vine</em> — so the four words form a <strong>parallelogram</strong>, and we can solve for the missing corner with arithmetic:</p>
+
+$$
+v_{\text{vine}} \;\approx\; v_{\text{tree}} - v_{\text{apple}} + v_{\text{grape}}.
+$$
+
+<p>Read it this way: \(v_{\text{tree}} - v_{\text{apple}}\) is the offset representing the "grows on" relation; add it to the query word \(v_{\text{grape}}\) and you land near the answer.</p>
+
+<figure>
+<svg viewBox="0 0 520 310" role="img" aria-label="Parallelogram in 2D: arrows from apple to tree and from grape to vine are parallel; the computed point v lands near vine">
+<defs><marker id="arr2" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<line x1="40" y1="272" x2="495" y2="272" stroke="#999" stroke-width="1" marker-end="url(#arr2)"/>
+<line x1="40" y1="272" x2="40" y2="28" stroke="#999" stroke-width="1" marker-end="url(#arr2)"/>
+<line x1="130" y1="230" x2="206" y2="106" stroke="#0f766e" stroke-width="2" marker-end="url(#arr2)"/>
+<line x1="320" y1="240" x2="396" y2="116" stroke="#0f766e" stroke-width="2" marker-end="url(#arr2)"/>
+<line x1="130" y1="230" x2="320" y2="240" stroke="#999" stroke-dasharray="5 4"/>
+<line x1="210" y1="100" x2="400" y2="110" stroke="#999" stroke-dasharray="5 4"/>
+<circle cx="130" cy="230" r="4" fill="#0f766e"/><text x="118" y="250" font-size="13" fill="#333">apple</text>
+<circle cx="210" cy="100" r="4" fill="#0f766e"/><text x="200" y="88" font-size="13" fill="#333">tree</text>
+<circle cx="320" cy="240" r="4" fill="#0f766e"/><text x="306" y="260" font-size="13" fill="#333">grape</text>
+<circle cx="400" cy="110" r="4" fill="#0f766e"/><text x="412" y="106" font-size="13" fill="#333">vine</text>
+<circle cx="394" cy="120" r="6" fill="none" stroke="#555" stroke-dasharray="3 2" stroke-width="1.5"/>
+<text x="300" y="155" font-size="13" fill="#555">v = v_tree − v_apple + v_grape</text>
+<text x="120" y="160" font-size="13" fill="#0f766e">"grows on" offset</text>
+</svg>
+<figcaption>Figure 2 — Analogies as a parallelogram: the apple→tree offset equals the grape→vine offset, so adding it to the query word \(v_{\text{grape}}\) lands near the answer. The dashed circle is the computed point \(v\), which we match to the nearest real word by cosine.</figcaption>
+</figure>
+
+<p>The procedure: compute \(v = v_{\text{tree}} - v_{\text{apple}} + v_{\text{grape}}\), then search the vocabulary for the word whose vector is most similar to \(v\) — cosine similarity again. One practical gotcha, which shows up whenever you implement this: you typically must <strong>exclude words very similar to the query word</strong> (e.g., "grapes"), or trivial near-duplicates of the inputs win the ranking. That exclusion is doing real work — the analogy demo is partly a product of its evaluation protocol, a caveat worth keeping in mind alongside the pretty pictures.</p>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>Tiny 2-D version. Let \(v_{\text{apple}} = (1, 1)\), \(v_{\text{tree}} = (1, 3)\), \(v_{\text{grape}} = (3, 1)\). Then \(v = (1, 3) - (1, 1) + (3, 1) = (3, 3)\) — the offset \((0, 2)\) ("grows on") applied to grape. Candidates: \(v_{\text{vine}} = (3.0, 3.2)\) gives \(\operatorname{cossim}(v, v_{\text{vine}}) = (9 + 9.6)/(\sqrt{18}\sqrt{19.24}) \approx 18.6/18.6 \approx 1.00\); a distractor \(v_{\text{fruit}} = (2.5, 1.2)\) gives \((7.5 + 3.6)/(\sqrt{18}\sqrt{7.69}) \approx 11.1/11.8 \approx 0.94\). Vine wins. (In a real 300-dimensional space, "grapes" would likely beat both — hence the exclusion rule.)</p>
+</div>
+
+<p>What relations does this capture? Consider two classic visualizations (made by reducing vectors to 2-D, e.g. with the PCA of <a href="09-unsupervised.html">Chapter 9</a>, then plotting related pairs). First, gendered word pairs — man–woman, king–queen, sir–madam, heir–heiress, uncle–aunt, emperor–empress — all connected by roughly the <em>same</em> offset. Second, adjective morphology: slow–slower–slowest, strong–stronger–strongest, dark–darker–darkest, each chain stepping by roughly the same differences. So the offsets encode <em>syntactic</em> regularities (comparative, superlative) as well as semantic ones. If you want to build intuition by playing, try the Turku <a href="http://epsilon-it.utu.fi/wv_demo/">word-similarity demo</a> (choose the English GoogleNews Negative300 model — nearest neighbors of "mellifluous" come out as melodious, lilting, sonorous, soulful…) and to <a href="https://semantle.com/">Semantle</a>, a daily game where every guess is scored by word2vec similarity to a secret word.</p>
+
+<h2>6. The tornado problem: bias in word vectors</h2>
+
+<p>A memorable image frames this section: machine learning is a tornado — it picks up <em>everything</em> in its path, and the data contains all sorts of associations we may not want to model.</p>
+
+<p>Here is the uncomfortable flagship example. Ask the analogy machinery: what is <em>programmer − man + woman</em>? According to word vectors trained on news data, the answer is <strong>homemaker</strong>. Nothing about the algorithm malfunctioned. News text contains massive correlations between occupation words and gendered words, the training objective rewards capturing co-occurrence, and so the vectors faithfully encode the stereotype. This finding comes from Bolukbasi et al. (2016), and it launched a research area.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Man is to Computer Programmer as Woman is to Homemaker? Debiasing Word Embeddings</strong> (Bolukbasi et al., 2016) — <a href="https://arxiv.org/abs/1607.06520">arXiv</a>. The paper behind the programmer−man+woman=homemaker example: shows that word2vec-style embeddings trained on news text encode occupational gender stereotypes as linear structure, and proposes methods to measure and reduce it.</p>
+</div>
+
+<div class="box warning"><div class="box-title">Common confusion</div>
+<p>The exam-worthy distinction: <strong>word2vec cannot tell a semantic relationship from a historical correlation.</strong> "Queen" is more related to "she" than to "he" <em>semantically</em> — that association is part of the word's meaning, and we want it in the vectors. "Nurse" may co-occur more with "she" than "he" in the available data, <em>but that is not a semantic relationship</em> — it is a statistical residue of who has historically held the job. Both facts enter the model through exactly the same channel (co-occurrence counts), so the objective treats them identically. If a question asks "why can't word2vec avoid learning stereotypes?", this is the answer: the loss has no concept of <em>why</em> two words co-occur.</p>
+</div>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>This is precisely hw4 P4.4's setup, so let's run it tiny. Define the gender direction \(\hat{w} = (w_{\text{woman}} - w_{\text{man}}) / \|w_{\text{woman}} - w_{\text{man}}\|\) and measure any word by its projection \(w^\top \hat{w}\). Toy 2-D embeddings: \(w_{\text{man}} = (1.0, 0.0)\), \(w_{\text{woman}} = (0.0, 1.0)\), so \(\hat{w} = (-1, 1)/\sqrt{2} \approx (-0.71, 0.71)\). Project:</p>
+<p>\(w_{\text{queen}} = (0.2, 0.9)\): projection \(\approx -0.14 + 0.64 = +0.49\). &nbsp; \(w_{\text{king}} = (0.9, 0.2)\): \(\approx -0.64 + 0.14 = -0.49\). &nbsp; \(w_{\text{nurse}} = (0.3, 0.8)\): \(\approx -0.21 + 0.57 = +0.35\). &nbsp; \(w_{\text{wall}} = (0.5, 0.5)\): \(0\).</p>
+<p>Queen and king sit symmetrically at ±0.49 — legitimate semantic gender. Wall sits at 0 — gender-neutral, as it should be. But nurse sits at +0.35, and <em>nothing in the geometry distinguishes its +0.35 from queen's +0.49</em>. One is meaning, the other is stereotype; the vector space stores both the same way. hw4 P4.4.1 has you make exactly this plot for boy/girl/king/queen/john/mary/wall/tree, and P4.4.2 repeats it for math/history/nurse/doctor/pilot/engineer/bob/alice and asks what happens if, say, LinkedIn used these embeddings to match candidates to job descriptions.</p>
+</div>
+
+<p>Can we quantify the stereotype content at scale? Consider a striking scatter plot from the embedding-bias literature. X-axis: the <em>real</em> percentage difference between women and men in each occupation's workforce. Y-axis: the <em>embedding bias</em> of the occupation word — the difference of its distances to male-related versus female-related words. The points (nurse and librarian top-right, engineer, mechanic, and carpenter bottom-left) fall along a clean upward regression line: <strong>embedding-space gender bias tracks real-world occupational gender imbalance almost linearly</strong>. Two readings, both true: embeddings inherit societal stereotypes (a problem for any system built on them), and embeddings can serve as a <em>measurement instrument</em> for societal stereotypes (researchers have used them to track bias across decades of text).</p>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>Downstream harm is the point of hw4 P4.4.2's LinkedIn scenario: a résumé-matching system built on biased embeddings would systematically rank women lower for "engineer" queries and men lower for "nurse" queries — discrimination laundered through geometry. The same dynamic, scaled up, is why bias evaluation is a standing component of LLM development; <a href="22-risks-safety.html">Chapter 22</a> picks up the full story of measuring and mitigating these harms in modern models, where the tornado has only gotten bigger.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>In your own words: why does word2vec encode "nurse is female-associated" with the same mechanism it uses for "queen is female-associated," and why can't a smarter loss function within the same framework fix this?</summary><p>Both associations arrive as the same observable: elevated co-occurrence with "she"-like contexts. The loss only sees triples \((w, w', y)\) and rewards predicting co-occurrence; it has no access to <em>why</em> the words co-occur (definition vs. historical employment patterns). Any objective driven purely by distributional statistics will absorb both — distinguishing them requires outside knowledge about which associations are definitional.</p></details>
+<details><summary>You compute \(v_{\text{tree}} - v_{\text{apple}} + v_{\text{grape}}\) and the top-ranked word by cosine is "grapes." What happened, and what's the standard fix?</summary><p>Nothing went wrong: morphological variants of the query word are extremely close to it in embedding space, so they dominate the ranking. The standard protocol excludes the input words (and their near-duplicates) from the candidate set — a fix worth remembering because it means analogy accuracy partly reflects the evaluation protocol, not just the geometry.</p></details>
+<p>Practice: hw4 P4.4.1–4.4.2 (gender-direction projections and embedding bias; no solutions are distributed, so the worked example above is your reference), hw4 P4.5 bonus (solve analogies via \(w_{\text{woman}} - w_{\text{man}} + w_{\text{king}}\) and report accuracy on analogy_task.txt).</p>
+</div>
+
+<h2>7. Word vectors in a classifier</h2>
+
+<h3>7.1 Mean pooling</h3>
+
+<p>Back to the practical question that motivated everything: using word vectors as features for classification. There's an immediate snag. Embed "Spinach is my favorite" word-by-word and you get four vectors; embed "I love ongchoi" and you get three. But every classifier from Part I — logistic regression, MLPs — expects a <strong>fixed-size</strong> feature vector, because it learns a fixed number of weights. How do you feed a variable number of word vectors into a fixed-width model?</p>
+
+<p>The simplest answer: <strong>mean pooling</strong> — just average the word vectors. Sum the four vectors and divide by 4; sum the three and divide by 3. The result always has dimension \(d\), regardless of sentence length.</p>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>With \(d = 2\): say \(v_{\text{I}} = (0.0, 0.2)\), \(v_{\text{love}} = (1.2, 0.4)\), \(v_{\text{ongchoi}} = (0.3, 0.9)\). Sum \(= (1.5, 1.5)\); divide by 3: the document vector is \((0.5, 0.5)\) — same shape as any single word vector, ready for the logistic regression of <a href="03-linear-classification.html">Chapter 3</a>. Note one caveat: in a 3-word sentence each word carries weight 1/3, while in a 4-word sentence each carries 1/4 — shorter sentences implicitly amplify each of their words.</p>
+</div>
+
+<h3>7.2 Why this beats bag-of-words: generalization to unseen words</h3>
+
+<p>Why is averaging learned vectors better than the unigram count features of <a href="11-nlp-text-classification.html">Chapter 11</a>? The answer is the single most important idea here: <em>we learn something about language from a large, general corpus before we train a classifier for our specific problem.</em> Concretely: suppose the rare word "mellifluous" appears in a test document but never appeared in your classifier's training data. With unigram counts, the model has a weight of exactly zero for it — it must ignore the word entirely. With word vectors pretrained on billions of words, \(v_{\text{mellifluous}}\) sits near \(v_{\text{soulful}}\) (recall the GoogleNews demo's neighbor list), and if the classifier learned that soulful-ish vectors signal positive sentiment, that knowledge transfers to a word it has <em>never seen</em>. Pretraining converts a vocabulary problem into a geometry problem.</p>
+
+<h3>7.3 What's still missing</h3>
+
+<p>Let's close with an honest accounting of the two remaining failures, which script the rest of Part II.</p>
+
+<p><strong>First, word order is gone.</strong> Mean pooling is still a bag-of-words model: "the cat saw the mouse" and "the mouse saw the cat" average to the identical vector. Modeling order needs sequence models — the business of <a href="13-sequence-labeling.html">Chapter 13</a> and <a href="14-language-models-rnns.html">Chapter 14</a>.</p>
+
+<p><strong>Second, polysemy.</strong> Words have multiple senses — <em>plant</em> (flora vs. factory), <em>bank</em> (finance vs. riverbank), <em>bat</em> (animal vs. baseball) — but our table has exactly <em>one</em> row per word, so a single static vector must merge all senses. Which sense wins? Whichever dominates the training corpus. The Google News vectors are delightful and damning: nearest neighbors of "plant" are factory, factories, refinery, mill (the factory sense); of "bank" — lender, banker, depositors, Citibank (finance); of "bat" — batsman, wicket_keeper, seamer (cricket!). The animal bat and the riverbank are simply invisible. The lesson: <strong>source of data really matters!</strong> Determining which sense a particular occurrence uses is the classic task of <strong>word sense disambiguation</strong>, and it requires looking at the sentence-level context — which a per-type lookup table cannot do.</p>
+
+<p>The fix for both problems is to make a word's vector a <em>function of its context</em> — contextual embeddings. That is exactly where the field went: ELMo (Peters et al., 2018, <a href="https://arxiv.org/abs/1802.05365">arXiv:1802.05365</a>) computes word vectors from a pretrained bidirectional language model so that "bank" in "river bank" and "bank loan" get different vectors, and <a href="16-transformers-pretraining.html">Chapter 16</a> takes that idea to BERT and beyond. When you get there, remember that the recipe — invent a self-supervised prediction task on raw text, keep the representations — is the one this chapter taught you.</p>
+
+<h2>Summary</h2>
+
+<ul>
+<li><strong>Distributional hypothesis</strong> (Firth 1957: "you shall know a word by the company it keeps"): words in similar contexts have similar meanings — the ongchoi example shows meaning can be inferred from contexts alone.</li>
+<li><strong>Count-based vectors</strong>: slide a window over a corpus, fill a term-term matrix, treat rows as vectors, compare with <strong>cosine similarity</strong> (direction, not magnitude — spinach·ongchoi ≈ 0.99 despite very different counts). Problem: long and sparse.</li>
+<li><strong>word2vec (SGNS)</strong>: invent \(|V|\) fake binary classification tasks — "did \(w\) co-occur with this word?" — with positives from the sliding window and negatives sampled from \(p_\alpha(w) \propto \operatorname{count}(w)^{0.75}\). Self-supervision: we keep the vectors, not the classifiers.</li>
+<li>The objective \(L(v,c) = \sum -\log\sigma(y\, v_w^\top c_{w'})\) is logistic regression where features (\(v\)) and weights (\(c\)) are <em>both</em> learned — hence <strong>non-convex</strong>, because \(f(x) = x_1 x_2\) is not convex. Gradients follow from \(\frac{d}{dx}\log\sigma(x) = \sigma(-x)\) plus the chain rule. Return \(v\), discard \(c\).</li>
+<li><strong>GloVe</strong> fits log global co-occurrence counts by weighted least squares; <strong>fastText</strong> builds word vectors from character n-grams, handling morphology and unseen words.</li>
+<li><strong>Analogies</strong>: relations are vector offsets (\(v_{\text{vine}} \approx v_{\text{tree}} - v_{\text{apple}} + v_{\text{grape}}\)); solve by cosine ranking, excluding near-duplicates of the query.</li>
+<li><strong>Bias</strong>: embeddings can't distinguish semantic gender (queen/she) from historical correlation (nurse/she); programmer − man + woman = homemaker (Bolukbasi et al. 2016), and embedding bias tracks real occupational imbalance almost linearly.</li>
+<li><strong>Downstream</strong>: mean pooling gives fixed-size document vectors and generalizes to unseen words via pretraining — but stays order-blind and sense-blind, motivating contextual embeddings (<a href="16-transformers-pretraining.html">Chapter 16</a>).</li>
+</ul>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Walk the full word2vec recipe from memory: data, positives, negatives, objective, training, and what you keep at the end.</summary><p>(1) Get a large raw text corpus (no labels). (2) Slide a window (e.g., radius 2) over it; every (center, neighbor) pair is a positive example, \(y = +1\). (3) Sample negatives at a fixed ratio from \(p_{0.75}(w) \propto \operatorname{count}(w)^{0.75}\), label \(y = -1\). (4) Minimize \(\sum -\log\sigma(y\, v_w^\top c_{w'})\) over both word vectors \(v\) and context vectors \(c\). (5) Train with (stochastic) gradient descent — non-convex, but effective in practice. (6) Return the \(v\) vectors; discard the \(c\) helpers.</p></details>
+<details><summary>Derive \(\nabla_{c_u} L\) for the single example (apricot, jam, +1), showing where \(\sigma(-x)\) enters.</summary><p>The term is \(-\log\sigma(v_{\text{apricot}}^\top c_{\text{jam}})\) (here \(y = +1\)). Chain rule with \(\frac{d}{dx}\log\sigma(x) = \sigma(-x)\): the outer derivative is \(-\sigma(-v_{\text{apricot}}^\top c_{\text{jam}})\); the inner expression \(v_{\text{apricot}}^\top c_{\text{jam}}\) has derivative \(v_{\text{apricot}}\) with respect to \(c_{\text{jam}}\). Product: \(\nabla_{c_{\text{jam}}} = -\sigma(-v_{\text{apricot}}^\top c_{\text{jam}})\, v_{\text{apricot}}\) — the mistake probability times the input, exactly the logistic-regression pattern with \(v\) as the input.</p></details>
+<details><summary>A sentiment classifier trained on mean-pooled word2vec features sees "mellifluous" for the first time at test time. Contrast what happens versus a unigram bag-of-words classifier, and name the principle responsible.</summary><p>The bag-of-words model has no weight for an unseen word and must ignore it. The embedding model looks up \(v_{\text{mellifluous}}\), which pretraining placed near words like "soulful" that <em>did</em> appear in classifier training, so their learned sentiment transfers. The principle: pretraining on a large general corpus before task-specific training — learn about language once, reuse it everywhere.</p></details>
+<p>Practice: hw4 P4 (4.1–4.5) — PCA embeddings from co-occurrence counts, cosine nearest neighbors, eigenvector interpretation, gender-direction bias plots, and bonus analogies. No solutions are provided for hw4, so the worked examples in this chapter and the PCA machinery of <a href="09-unsupervised.html">Chapter 9</a> are your reference.</p>
+</div>
+
+<h2>Going deeper</h2>
+
+<ul>
+<li><a href="https://web.stanford.edu/~jurafsky/slp3/">Jurafsky &amp; Martin, <em>Speech and Language Processing</em> (3rd ed. draft)</a> — Chapter 5 ("Embeddings") covers everything here with extra depth on TF-IDF and PMI weighting; the field's standard free textbook.</li>
+<li><a href="https://web.stanford.edu/class/cs224n/">Stanford CS224N: NLP with Deep Learning</a> — the course opens with two lectures on word vectors; slides, notes, and full lecture videos are free.</li>
+<li><a href="https://nlp.stanford.edu/projects/glove/">GloVe project page</a> — downloadable pretrained vectors (6B to 840B tokens, plus 2024 Dolma-trained sets); the quickest way to experiment with everything in this chapter.</li>
+<li><a href="http://epsilon-it.utu.fi/wv_demo/">Turku word-embedding demo</a> — a recommended playground: nearest neighbors and analogies on the GoogleNews Negative300 vectors, in your browser.</li>
+<li><a href="https://semantle.com/">Semantle</a> — a daily word-guessing game scored by word2vec cosine similarity; surprisingly effective intuition training for what "similar contexts" really means.</li>
+</ul>
+
+<p>Next: words now have meaning, but sentences are still bags. <a href="13-sequence-labeling.html">Chapter 13</a> puts words in <em>sequence</em> — part-of-speech tagging and named-entity recognition with HMMs and CRFs, where the Viterbi algorithm makes structured predictions over whole sentences.</p>
+
+</div>
+</main>
+<script>window.ROOT='../';</script>
+<script src="../assets/nav.js"></script>
+</body>
+</html>

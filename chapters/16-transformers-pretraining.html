@@ -1,0 +1,430 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>16 · Transformers &amp; Pretraining — Zero to Hero: ML &amp; NLP</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+  onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'\\(',right:'\\)',display:false}]});"></script>
+</head>
+<body>
+<main>
+<div class="content">
+
+<h1>Transformers &amp; Pretraining</h1>
+<p class="chapter-meta">Part II · ~50 min read · What this chapter assumes: attention and the query/key/value vocabulary from <a href="15-seq2seq-attention.html">Chapter 15</a>, language modeling and RNNs from <a href="14-language-models-rnns.html">Chapter 14</a>, backprop and feedforward nets from <a href="07-neural-networks.html">Chapter 7</a>, and the training toolbox of <a href="08-training-in-practice.html">Chapter 8</a> · What you'll be able to do after: assemble a transformer block from its parts and justify each part (scaling, multiple heads, FFN, positions, residuals, layer norm), state the three pretraining objectives and which architecture each fits, decide whether to fine-tune a BERT-class model or prompt a GPT-class model for a given task, and sketch the SFT → RLHF → DPO post-training pipeline.</p>
+
+<p>This is the chapter where the two strands of this material fuse. <a href="15-seq2seq-attention.html">Chapter 15</a> ended with attention as a fix bolted onto recurrent seq2seq models; here we take the next step the "Attention Is All You Need" paper took (Vaswani et al., NeurIPS 2017): throw away the recurrence entirely and build the whole network out of attention. The second idea turned out to matter even more than the architecture: train that network once, on raw text, with a self-supervised objective — and reuse it for everything. Architecture + pretraining = the modern NLP stack, and every remaining chapter of this site (evaluation, retrieval, agents, multimodal, interpretability, safety) sits on top of these two ideas.</p>
+
+<p>One scoping note. This chapter is deliberately a <em>condensed</em> transformer treatment — enough to follow the rest of Part III. If you want the deep dive (head-by-head circuits, KV caches, activation steering, the full post-training math), that is exactly what <a href="../../site/index.html">the companion transformers site</a> is for; here we keep to figures, worked numbers, and the exam-relevant skeleton.</p>
+
+<h2>1. From self-attention to the Transformer</h2>
+
+<h3>1.1 Self-attention at a glance</h3>
+
+<p>Recall the problem we started from: an RNN must compress everything relevant into one hidden state, and inputs from far away get wiped out — a worked example makes this concrete with a weight matrix \(W\) whose 50th power is essentially the zero matrix, so a token 50 steps back contributes nothing. <strong>Self-attention</strong> solves both problems at once by letting every position look directly at every other position. Each input vector plays three roles, via three learned projection matrices:</p>
+
+$$
+\boldsymbol{q}_i = \boldsymbol{W}_Q\boldsymbol{x}_i \ \ \text{(query: what I'm looking for)}, \qquad
+\boldsymbol{k}_i = \boldsymbol{W}_K\boldsymbol{x}_i \ \ \text{(key: what I offer to match on)}, \qquad
+\boldsymbol{v}_i = \boldsymbol{W}_V\boldsymbol{x}_i \ \ \text{(value: what I hand over)}.
+$$
+
+<p>Here \(\boldsymbol{x}_1, \dots, \boldsymbol{x}_T \in \mathbb{R}^d\) are the token embeddings and the three matrices are the layer's parameters (one common notation names them \(\boldsymbol{Q}, \boldsymbol{K}, \boldsymbol{V}\); another writes \(\boldsymbol{W}_Q, \boldsymbol{W}_K, \boldsymbol{W}_V\) — same objects). Then, exactly as in Chapter 15: score every query against every key with a dot product, softmax the scores into weights, and output a weighted average of the values:</p>
+
+$$
+\alpha_{ij} = \boldsymbol{q}_i^\top \boldsymbol{k}_j, \qquad
+w_{ij} = \frac{\exp(\alpha_{ij})}{\sum_{j'} \exp(\alpha_{ij'})}, \qquad
+\boldsymbol{o}_i = \sum_j w_{ij}\,\boldsymbol{v}_j.
+$$
+
+<p>The only change from cross-attention is <em>where the queries come from</em>: in translation the decoder queried the encoder; in self-attention queries, keys, and values all come from the same sequence — the sentence contextualizes itself. The output \(\boldsymbol{o}_i\) is a new representation of token \(i\) that has mixed in information from every token it found relevant, no matter how far away. No recurrence, no vanishing path, and every position computes in parallel.</p>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>Work this example for the sentence <em>"I loved their mango ice-cream"</em>, computing the output for token 5 (<em>ice-cream</em>): its query \(\boldsymbol{q}^{(5)}\) is scored against all five keys, giving raw scores \(0.1,\ 1,\ -0.2,\ 0.8,\ 1\). Softmax these (e.g. \(e^{1}/(e^{0.1}+e^{1}+e^{-0.2}+e^{0.8}+e^{1}) = 2.72/9.59 \approx 0.28\)) to get weights \(0.12,\ 0.28,\ 0.09,\ 0.23,\ 0.28\). The output is then</p>
+$$
+\boldsymbol{o}^{(5)} = 0.12\,\boldsymbol{v}^{(1)} + 0.28\,\boldsymbol{v}^{(2)} + 0.09\,\boldsymbol{v}^{(3)} + 0.23\,\boldsymbol{v}^{(4)} + 0.28\,\boldsymbol{v}^{(5)}.
+$$
+<p>The key point: this whole computation is "for token 5" — one query, all keys, all values — repeated independently (in parallel) for every position.</p>
+</div>
+
+<h3>1.2 The missing \(\sqrt{d}\): scaled dot-product attention</h3>
+
+<p>"Scaled dot product attention" often appears as just another bell and whistle, but it is worth working out why it's there, and it's a lovely two-line argument. The softmax is <strong>sensitive to scale</strong>: multiply all its inputs by a constant \(\alpha\) and the output changes from a soft mixture to a near-one-hot spike. To see it: \(\mathrm{softmax}([0.1, 0.5]) = [0.40, 0.60]\), but scale by \(\alpha = 10\) and \(\mathrm{softmax}([1, 5]) = [0.018, 0.982]\). A saturated softmax is bad news for training — its gradients are nearly zero, so learning stalls (the same saturation pathology as the sigmoid in <a href="07-neural-networks.html">Chapter 7</a>).</p>
+
+<p>Now the variance argument: if the entries of \(\boldsymbol{q}\) and \(\boldsymbol{k}\) are roughly independent with mean 0 and variance 1, their dot product \(\boldsymbol{q}^\top\boldsymbol{k} = \sum_{m=1}^{d} q_m k_m\) is a sum of \(d\) such terms, so it has variance \(d\) and typical magnitude \(\sqrt{d}\). The logits grow with the dimension <em>even when nothing meaningful changed</em> — exactly the harmful \(\alpha\)-scaling above, with \(\alpha \approx \sqrt{d}\). The fix is to divide it back out:</p>
+
+$$
+\mathrm{attn}(\boldsymbol{Q}, \boldsymbol{K}, \boldsymbol{V}) = \mathrm{softmax}\!\left(\frac{\boldsymbol{Q}\boldsymbol{K}^\top}{\sqrt{d}}\right)\boldsymbol{V},
+$$
+
+<p>where \(\boldsymbol{Q}, \boldsymbol{K}, \boldsymbol{V}\) now stack the per-token query/key/value vectors as rows and the softmax is applied row-wise. This boxed equation has been called, only half-jokingly, "the most important formula in deep learning after 2018" — worth memorizing in exactly this form.</p>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>Take Jay Alammar's two-token example, "Thinking Machines", with \(d_k = 64\): the raw scores for token 1 are \(\boldsymbol{q}_1\cdot\boldsymbol{k}_1 = 112\) and \(\boldsymbol{q}_1\cdot\boldsymbol{k}_2 = 96\). Divide by \(\sqrt{64} = 8\) to get \(14\) and \(12\); softmax gives \(1/(1+e^{-2}) \approx 0.88\) and \(0.12\) — a usable, trainable distribution. Skip the scaling and you'd softmax \([112, 96]\): the result is \(1/(1+e^{-16}) \approx 0.9999999\) versus \(10^{-7}\), saturated to machine precision, with gradients to match.</p>
+</div>
+
+<h3>1.3 Multi-head attention: several conversations at once</h3>
+
+<p>One attention layer computes <em>one</em> weight distribution per position — but a single token may need to attend to different places for different reasons (its verb for syntax, its referent for coreference, a topical word for semantics). <strong>Multi-head attention</strong> runs \(n\) attention "heads" in parallel, each with its own smaller projections, and concatenates their outputs. The key bookkeeping fact:</p>
+
+$$
+d_{\text{attn}} = d/n,
+$$
+
+<p>where \(d\) is the model dimension and \(n\) the number of heads: each head's \(\boldsymbol{W}_Q, \boldsymbol{W}_K, \boldsymbol{W}_V\) are \(d_{\text{attn}} \times d\) matrices, projecting down to \(d/n\) dimensions, so that the \(n\) concatenated head outputs stack back up to exactly \(d\). With 2 heads, each applies attention with \(Q, K, V \in \mathbb{R}^{(d/2)\times d}\); the per-head scaling becomes \(\sqrt{d/n}\), and a final output projection \(\boldsymbol{W}_O\) mixes the concatenated heads.</p>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>BERT-base (Section 2.3) has \(d = 768\) and \(n = 12\) heads, so each head works in \(d_{\text{attn}} = 768/12 = 64\) dimensions — and \(\sqrt{64} = 8\) is precisely the "divide by 8" in the Thinking-Machines example above. The exam-style trap runs the other way too: if someone proposes 16 heads at \(d_{\text{attn}} = 64\) inside \(d = 768\), the concatenation would be \(16 \times 64 = 1024 \neq 768\) — heads times head-dimension must equal the model dimension.</p>
+</div>
+
+<p>Two facts about cost follow from the complexity accounting: splitting into heads does <strong>not</strong> change the total time complexity — two heads each do \((n\times d/2)\)-sized score and value products, totalling the same \(n^2 d\) operations as one full-width head — but each head stores its own \(T \times T\) attention matrix, so <em>memory</em> for attention weights scales with the number of heads. And do the heads actually specialize? Yes, visibly: Vig's 2019 attention visualizations show a single layer-5 head resolving pronouns — <em>She</em> attends to <em>girl</em>/<em>Alice</em>, <em>He</em> attends to <em>boy</em>/<em>Bob</em> — and <a href="https://github.com/jessevig/bertviz">BertViz</a> shows different heads sending "it" to "the animal" and to "tired" in "The animal didn't cross the street because it was too tired". <a href="21-interpretability.html">Chapter 21</a> picks this thread up properly.</p>
+
+<h3>1.4 Stacking blocks: why the FFN must be there</h3>
+
+<p>So can we build a deep network by just stacking attention layers? This is exactly the right question, and the answer is no: attention only ever computes (input-dependent) <em>weighted averages</em> of value vectors, and the consequence is crisp — stacking more self-attention layers just re-averages value vectors. There is no elementwise nonlinearity anywhere, so depth buys you almost nothing. The fix is the other half of the transformer block: after attention, push each position's vector through a small MLP. Both properties matter: it is a fully connected neural network with one hidden layer, and it uses the same weights (weight-sharing) at every position — hence the name <strong>position-wise feed-forward network</strong>:</p>
+
+$$
+\mathrm{FFN}(\boldsymbol{x}_i) = \boldsymbol{W}_2\,\mathrm{ReLU}(\boldsymbol{W}_1 \boldsymbol{x}_i + \boldsymbol{b}_1) + \boldsymbol{b}_2,
+\qquad \boldsymbol{W}_1 \in \mathbb{R}^{d_{ff}\times d},\ \boldsymbol{W}_2 \in \mathbb{R}^{d\times d_{ff}},
+$$
+
+<p>with the canonical expansion \(d_{ff} = 4d\) (in practice the hidden layer is four times wider than the model). That width makes the FFNs expensive: they hold roughly <strong>two-thirds of all transformer parameters</strong>, and Geva et al. (2021) show they behave like key–value memories of textual patterns — lower layers firing on surface patterns, upper layers on semantic ones. One <strong>transformer block</strong> is therefore: multi-head self-attention (tokens talk to each other) followed by a position-wise FFN (each token thinks by itself). A transformer is that block stacked \(L\) times.</p>
+
+<div class="box intuition"><div class="box-title">Intuition</div>
+<p>Think of the block as a two-phase loop: <em>communicate, then compute</em>. Attention is the only place information moves between positions; the FFN is the only place nonlinear feature extraction happens. Strip out the FFN and depth collapses into one big averaging; strip out attention and you have \(T\) independent MLPs that never see context. A helpful image is LEGO bricks: attention, MLPs, softmax, normalization are interchangeable building blocks, and the transformer is one particular, extremely good, stacking order.</p>
+</div>
+
+<h3>1.5 Bells and whistles: positions, residuals, layer norm, masking</h3>
+
+<p>Three more ingredients turn the stack into something trainable, plus one mask that turns it into a language model.</p>
+
+<p><strong>Positional embeddings.</strong> Self-attention is order-blind: <em>"bob ate the salmon"</em> and <em>"the salmon ate bob"</em> produce <em>exactly the same</em> set of token representations, because nothing in \(\mathrm{softmax}(QK^\top/\sqrt d)V\) knows which token came first. The fix is to add a position-dependent vector to each input embedding, \(\boldsymbol{x}_i \leftarrow \boldsymbol{x}_i + \boldsymbol{p}_i\). One approach learns the vectors — learn one vector per position, like an embedding table indexed by position — while another uses the original fixed sinusoidal version (interleaved sines and cosines of geometrically spaced frequencies, not learned). Both work; GPT-style models historically used learned positions.</p>
+
+<p><strong>Residual connections.</strong> Each sublayer's output is added to its input: if a layer maps the \(T \times d\) input \(X\) to \(O\), the block actually passes on \(X + O\). The formula worth quoting compresses this to: <em>"Output = input + MLP(input)."</em> The layer now only has to compute the <em>change</em> worth making to an already-useful embedding, which makes it easy to copy information forward, keeps gradients alive in deep stacks, and empirically smooths the loss landscape — Li et al.'s (2018) pair of surface plots show a jagged mountain range without residuals versus a clean bowl with them. This is the same trick you met for deep nets in <a href="08-training-in-practice.html">Chapter 8</a>.</p>
+
+<p><strong>Layer normalization.</strong> Each position's vector is renormalized to fixed targets — mean \(\mu = 0\), variance \(\sigma = 1\) — to make sure the values are not too large or too small, then rescaled by learned \(\gamma, \beta\) (the form is \(Y = \frac{X - \mathrm{E}[X]}{\sqrt{\mathrm{Var}[X] + \epsilon}}\cdot\gamma + \beta\), initialized at \(\gamma = 1, \beta = 0\)). Crucially this is per-vector, per-position — not across the batch like the BatchNorm of Chapter 8 — and variants of it are used to train deep models well beyond transformers.</p>
+
+<p><strong>Masked (causal) attention.</strong> To use the transformer as a language model in Chapter 14's sense — predict token \(t+1\) from tokens \(1{:}t\) — each position must not see the future, or training is trivially cheatable. The fix: for every query \(\boldsymbol{q}_i\), attend only to keys/values with \(j \le i\); implemented efficiently by setting all future scores to \(-\infty\) before the softmax (one <code>torch.triu_indices</code> call), which zeroes their weights exactly. This single triangular mask is the only difference between an encoder block and the core of a decoder block.</p>
+
+<p>Put it all together and you get the full architecture — the figure here is literally the GPT paper's diagram:</p>
+
+<figure>
+<svg viewBox="0 0 620 470" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="arr1" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<!-- input text -->
+<text x="230" y="452" font-size="13" fill="#333" text-anchor="middle">"I loved their mango ice cream"</text>
+<line x1="230" y1="440" x2="230" y2="414" stroke="#555" stroke-width="1.5" marker-end="url(#arr1)"/>
+<!-- embed box -->
+<rect x="120" y="384" width="220" height="30" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="230" y="404" font-size="13" fill="#333" text-anchor="middle">Text embed + Position embed</text>
+<line x1="230" y1="384" x2="230" y2="356" stroke="#555" stroke-width="1.5" marker-end="url(#arr1)"/>
+<!-- repeated block -->
+<rect x="90" y="86" width="280" height="270" rx="10" fill="none" stroke="#0f766e" stroke-dasharray="6 4"/>
+<text x="385" y="225" font-size="14" fill="#0f766e">× 12 blocks</text>
+<!-- attention sublayer -->
+<rect x="120" y="306" width="220" height="34" rx="6" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="230" y="328" font-size="13" fill="#0f766e" text-anchor="middle">Masked multi-head self-attention</text>
+<!-- residual around attention -->
+<path d="M120,372 C 60,360 60,272 113,262" fill="none" stroke="#888" stroke-width="1.5" marker-end="url(#arr1)"/>
+<text x="40" y="318" font-size="12" fill="#666">X</text>
+<circle cx="230" cy="262" r="11" fill="#fff" stroke="#0f766e"/>
+<text x="230" y="267" font-size="14" fill="#0f766e" text-anchor="middle">+</text>
+<line x1="230" y1="306" x2="230" y2="275" stroke="#555" stroke-width="1.5" marker-end="url(#arr1)"/>
+<text x="248" y="296" font-size="12" fill="#666">O</text>
+<line x1="230" y1="251" x2="230" y2="232" stroke="#555" stroke-width="1.5" marker-end="url(#arr1)"/>
+<rect x="160" y="202" width="140" height="28" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="230" y="221" font-size="13" fill="#333" text-anchor="middle">Layer norm</text>
+<!-- FFN sublayer -->
+<line x1="230" y1="202" x2="230" y2="184" stroke="#555" stroke-width="1.5" marker-end="url(#arr1)"/>
+<rect x="120" y="150" width="220" height="34" rx="6" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="230" y="172" font-size="13" fill="#0f766e" text-anchor="middle">FFN (d → 4d → d, per position)</text>
+<!-- residual around FFN -->
+<path d="M120,196 C 74,188 74,124 113,116" fill="none" stroke="#888" stroke-width="1.5" marker-end="url(#arr1)"/>
+<circle cx="230" cy="116" r="11" fill="#fff" stroke="#0f766e"/>
+<text x="230" y="121" font-size="14" fill="#0f766e" text-anchor="middle">+</text>
+<line x1="230" y1="150" x2="230" y2="129" stroke="#555" stroke-width="1.5" marker-end="url(#arr1)"/>
+<line x1="230" y1="105" x2="230" y2="86" stroke="#555" stroke-width="1.5" marker-end="url(#arr1)"/>
+<rect x="160" y="56" width="140" height="28" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="230" y="75" font-size="13" fill="#333" text-anchor="middle">Layer norm</text>
+<!-- output head -->
+<line x1="230" y1="56" x2="230" y2="36" stroke="#555" stroke-width="1.5" marker-end="url(#arr1)"/>
+<rect x="120" y="6" width="220" height="28" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="230" y="25" font-size="13" fill="#333" text-anchor="middle">Text prediction (softmax over vocab)</text>
+</svg>
+<figcaption>Figure 1 — The GPT architecture: text + position embeddings feed a stack of 12 transformer blocks, each pairing masked multi-head self-attention and a position-wise FFN, with residual additions ("Output = input + MLP(input)") and layer norms; a softmax head predicts the next token.</figcaption>
+</figure>
+
+<h3>1.6 Transformers everywhere</h3>
+
+<p>Two non-text examples close the transformer half and make the point that this is a general sequence machine, not an NLP trick. The <strong>Vision Transformer (ViT)</strong> cuts an image into patches, linearly projects each patch into a token, adds position embeddings, and runs the same stacked blocks — image classification with zero convolutions (<a href="20-multimodal.html">Chapter 20</a> builds on this). <strong>AlphaFold</strong> predicts 3-D protein structure by running 48 "Evoformer" transformer-style blocks over multiple-sequence-alignment representations, reaching sub-ångström median accuracy. Anything you can tokenize, you can transform.</p>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>hw3 P4 (the bonus problem) has you train exactly Figure 1 — a decoder-only character-level transformer on tiny-Shakespeare — and its sub-questions are this section in code: varying the block size (= context length the mask allows) changes how much history generation can use, and varying the number of heads \(\{2, 4, 8\}\) sweeps \(d_{\text{attn}} = d/n\) while total compute stays flat (the Section 1.3 complexity fact). Its part (i), explaining why the trained model produces Shakespeare-shaped gibberish rather than Wikipedia, is also your first taste of the Section 2 punchline: a language model becomes whatever its training corpus is.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Why does unscaled dot-product attention get <em>worse</em> as the model dimension grows?</summary><p>With unit-variance entries, \(\boldsymbol{q}^\top\boldsymbol{k}\) is a sum of \(d\) terms, so its standard deviation grows like \(\sqrt{d}\). Larger logits push the softmax toward one-hot saturation (the \([0.40, 0.60]\) vs \([0.018, 0.982]\) example above), where gradients vanish. Dividing by \(\sqrt{d}\) keeps logit scale dimension-independent.</p></details>
+<details><summary>A transformer with \(d = 512\) uses 8 heads. What are the shapes of one head's projection matrices, and why that shape?</summary><p>\(d_{\text{attn}} = 512/8 = 64\), so each head's \(\boldsymbol{W}_Q, \boldsymbol{W}_K, \boldsymbol{W}_V\) are \(64 \times 512\): they project the 512-dim token vector to a 64-dim query/key/value. Concatenating 8 such 64-dim outputs restores 512 dims — heads × head-dim must equal the model dim (the \(d_{\text{attn}} = d/n\) bookkeeping fact).</p></details>
+<details><summary>What goes wrong if you stack ten attention layers with no FFNs in between?</summary><p>Attention only forms weighted averages of value vectors; composing averages just re-averages. Without an elementwise nonlinearity the stack cannot extract new nonlinear features — that's exactly the role of the position-wise FFN (one hidden layer, weights shared across positions, \(d_{ff}=4d\)).</p></details>
+<details><summary>Why does a decoder block need the \(-\infty\) mask during <em>training</em>, not just generation?</summary><p>Training computes all positions' next-token predictions in parallel from the full sequence. Without the causal mask, position \(t\)'s representation would attend to tokens \(\gt t\) — including the answer it's being trained to predict — so the model would learn to copy rather than predict. Setting future scores to \(-\infty\) makes their softmax weights exactly zero.</p></details>
+<p>Practice: hw3 P4 (bonus, 4.1 i–iv); quiz2 Q5.4 (neural LM as next-word classification + cross-entropy loss).</p>
+</div>
+
+<h2>2. The pretraining paradigm</h2>
+
+<h3>2.1 Why pretrain at all?</h3>
+
+<p>Two complaints motivate pretraining. First, against the static word vectors of <a href="12-word-vectors.html">Chapter 12</a>: one vector per word <em>type</em> can't represent words whose meaning depends on context — a running example is "bat," where <em>hit with the bat</em> (baseball) and <em>hit the bat</em> (animal) collapse into the same embedding. Second, against task-specific training: a BiLSTM trained for NER (as in <a href="13-sequence-labeling.html">Chapter 13</a>) does build contextualized representations, but they're tuned to one task and one labeled dataset; we want <em>general</em> contextual representations, learned once, reusable everywhere. That fixes the wishlist for a pretraining objective: (1) it must need <strong>no labels</strong>, so it can consume essentially unlimited raw text (self-supervision), and (2) it must be <strong>general and semantic</strong> — solving it should require learning broad knowledge about language, not one task's quirks.</p>
+
+<p>Everything that follows organizes into a taxonomy worth committing to memory — three transformer configurations, each with its natural self-supervised objective:</p>
+
+<figure>
+<svg viewBox="0 0 640 280" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="arr2" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<!-- Encoder column -->
+<rect x="14" y="30" width="190" height="170" rx="10" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="109" y="56" font-size="14" fill="#0f766e" text-anchor="middle" font-weight="bold">Encoder</text>
+<text x="109" y="80" font-size="13" fill="#333" text-anchor="middle">Masked LM</text>
+<text x="109" y="104" font-size="13" fill="#555" text-anchor="middle">the cat [M] on the mat</text>
+<text x="109" y="124" font-size="13" fill="#555" text-anchor="middle">→ predict "sat"</text>
+<text x="109" y="152" font-size="13" fill="#333" text-anchor="middle">sees both directions</text>
+<text x="109" y="172" font-size="13" fill="#333" text-anchor="middle">cannot generate</text>
+<text x="109" y="226" font-size="14" fill="#0f766e" text-anchor="middle">ELMo*, BERT</text>
+<text x="109" y="248" font-size="12" fill="#666" text-anchor="middle">fine-tune for classification</text>
+<!-- Encoder-decoder column -->
+<rect x="226" y="30" width="190" height="170" rx="10" fill="#f4f1ea" stroke="#999"/>
+<text x="321" y="56" font-size="14" fill="#333" text-anchor="middle" font-weight="bold">Encoder–decoder</text>
+<text x="321" y="80" font-size="13" fill="#333" text-anchor="middle">Denoising / text-to-text</text>
+<text x="321" y="104" font-size="13" fill="#555" text-anchor="middle">A _ B _ E (corrupted)</text>
+<text x="321" y="124" font-size="13" fill="#555" text-anchor="middle">→ decode A B C D E</text>
+<text x="321" y="152" font-size="13" fill="#333" text-anchor="middle">reads bidirectionally,</text>
+<text x="321" y="172" font-size="13" fill="#333" text-anchor="middle">writes autoregressively</text>
+<text x="321" y="226" font-size="14" fill="#333" text-anchor="middle">BART, T5</text>
+<text x="321" y="248" font-size="12" fill="#666" text-anchor="middle">seq2seq: MT, summarization</text>
+<!-- Decoder column -->
+<rect x="438" y="30" width="190" height="170" rx="10" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="533" y="56" font-size="14" fill="#0f766e" text-anchor="middle" font-weight="bold">Decoder</text>
+<text x="533" y="80" font-size="13" fill="#333" text-anchor="middle">Causal LM</text>
+<text x="533" y="104" font-size="13" fill="#555" text-anchor="middle">the cat sat on the →</text>
+<text x="533" y="124" font-size="13" fill="#555" text-anchor="middle">predict "mat"</text>
+<text x="533" y="152" font-size="13" fill="#333" text-anchor="middle">left context only</text>
+<text x="533" y="172" font-size="13" fill="#333" text-anchor="middle">generation for free</text>
+<text x="533" y="226" font-size="14" fill="#0f766e" text-anchor="middle">GPT-1/2/3</text>
+<text x="533" y="248" font-size="12" fill="#666" text-anchor="middle">prompt / in-context learning</text>
+</svg>
+<figcaption>Figure 2 — The pretraining taxonomy: three architectures, three self-supervised objectives, three usage styles. (*ELMo is a bidirectional LSTM rather than a transformer encoder, but plays the same "contextual embeddings" role.)</figcaption>
+</figure>
+
+<h3>2.2 ELMo: embeddings become functions of the sentence</h3>
+
+<p>The first proof that this works at scale was <strong>ELMo</strong> ("Embeddings from Language Models," Peters et al., 2018). Pretrain a two-layer <em>bidirectional</em> LSTM language model on raw text; then, for any downstream task, represent each word not by a fixed vector but by a (task-weighted) combination of the LM's hidden states at that word's position — a vector that depends on the <em>entire sentence</em>. A nearest-neighbor table makes the case: for the word <em>play</em>, GloVe's neighbors are a sense-blind pile (<em>playing, game, players, multiplayer…</em>), while ELMo's biLM maps a sports usage of <em>play</em> near other sports usages and a theater usage ("a Broadway <em>play</em>") near other theater usages. Polysemy, the failure mode Chapter 12 ended on, is solved by construction. ELMo improved the state of the art on six tasks and showed lower layers capture syntax while higher layers capture semantics — but it still treated the pretrained model as a <em>feature extractor</em> bolted under task-specific architectures. The next step was to make the pretrained network itself the task model.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Deep contextualized word representations (ELMo)</strong> (Peters et al., 2018) — <a href="https://arxiv.org/abs/1802.05365">arXiv:1802.05365</a>. Pretrains a bidirectional LSTM language model and uses weighted combinations of its layers as context-dependent word vectors, improving SOTA on six tasks. The conceptual hinge between static embeddings and the pretraining era.</p>
+</div>
+
+<h3>2.3 BERT: masked language modeling + fine-tuning</h3>
+
+<p><strong>BERT</strong> ("Bidirectional Encoder Representations from Transformers," Devlin et al., 2018) is a stack of transformer <em>encoder</em> blocks — Section 1's architecture without the causal mask — pretrained with <strong>masked language modeling (MLM)</strong>: randomly mask 15% of input tokens and train the model to reconstruct each masked token from <em>all</em> the surrounding tokens, left and right:</p>
+
+$$
+\text{maximize } \ p_\theta(x_3 \mid x_{\neq 3}) \quad \text{when token 3 is masked.}
+$$
+
+<p>Read the formula's condition carefully — \(x_{\neq 3}\), everything except position 3 — that is the bidirectionality, and it's what a causal LM can never have. Why 15%? Mask too much and there isn't enough context left to predict from; mask too little and each pass yields too few training signals to be efficient. (The fine print from the original recipe: of the selected tokens, 80% become <code>[MASK]</code>, 10% a random token, 10% are left unchanged — so the model can't rely on the mask symbol always marking the prediction sites.)</p>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>Walk through the sentence <code>[CLS] Let's stick to improvisation in this skit</code>: position 5 (<em>improvisation</em>) is replaced by <code>[MASK]</code>, the corrupted sequence runs through the encoder stack, and the output vector at position 5 feeds a feedforward + softmax over the whole vocabulary — assigning, say, 10% to <em>improvisation</em>, 0.1% to <em>aardvark</em> — trained with the same cross-entropy loss as every classifier since <a href="03-linear-classification.html">Chapter 3</a>. The arithmetic of "15%": a full 512-token training segment yields \(512 \times 0.15 \approx 77\) prediction problems per pass. Pretraining decomposes into a bunch of next-word-classification problems — here, masked-word-classification problems.</p>
+</div>
+
+<p>The training recipe: Wikipedia (2.5B words) + BooksCorpus (800M words), BPE-tokenized into 512-token segments, ~40 epochs; two sizes, <strong>BERT-base</strong> (\(L = 12\) layers, \(H = 768\) hidden, \(A = 12\) heads, 110M parameters) and <strong>BERT-large</strong> (\(L = 24\), \(H = 1024\), \(A = 16\), 340M). Each input token's vector is the sum of three embeddings — token + segment (sentence A vs B) + position. The original BERT also trained a "next sentence prediction" task; later work showed NSP hurts — that "later work" is the RoBERTa replication study (<a href="https://arxiv.org/abs/1907.11692">arXiv:1907.11692</a>), which found BERT significantly undertrained and that recipe, not architecture, drove much of the headroom.</p>
+
+<p><strong>Using BERT = fine-tuning.</strong> Add a tiny classifier head on the <code>[CLS]</code> output vector and train <em>everything</em> — original BERT weights plus the new head — on your labeled task data, with a small learning rate and enough regularization (two fine-tuning warnings worth heeding; Chapter 8 explains why both). The payoff on GLUE (the multi-task benchmark suite you'll meet properly in <a href="17-evaluation.html">Chapter 17</a>): against a 63.9-average BiLSTM baseline, BERT-base scores 79.6, beating OpenAI GPT's 75.2 at similar scale, and BERT-large reaches 81.9, best on every task. Two ablations carry the lessons. Replace MLM with a left-to-right objective and SQuAD F1 collapses from 88.5 to 77.8 — the verdict, "Unidirectional LMs don't work!" (for understanding tasks). And marching the model size up from 3 layers to 24 monotonically improves every metric — "the bigger, the better," three years before scaling laws made that a slogan. BERT's one structural limit closes the loop on Figure 2: an encoder has no way to generate text, which is exactly what the other two columns exist for.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding</strong> (Devlin et al., 2018) — <a href="https://arxiv.org/abs/1810.04805">arXiv:1810.04805</a>. Masked language modeling over a transformer encoder, then fine-tune the whole network per task; smashed GLUE and SQuAD records and made pretrain-then-fine-tune the default NLP methodology for years.</p>
+</div>
+
+<div class="box warning"><div class="box-title">Common confusion</div>
+<p>"BERT is a language model, so I can generate text with it." No — an encoder predicts masked tokens given both sides; it defines no left-to-right distribution to sample from. The blunt summary: BERT is <em>"Unable to generate sentences!"</em> Conversely, "GPT sees the whole sentence during training" is the mirror error: the causal mask means position \(t\) trains on \(x_{\lt t}\) only. Which architecture you want is a function of the task: understanding/classification → encoder; generation → decoder; read-then-write (translation, summarization) → encoder–decoder.</p>
+</div>
+
+<h3>2.4 Encoder–decoders: BART's denoising and T5's text-to-text</h3>
+
+<p>The middle column of Figure 2 pretrains a full encoder–decoder (Chapter 15's seq2seq shape, in transformer form) as a <em>denoiser</em>: corrupt the input, encode the corrupted text bidirectionally, and train the autoregressive decoder to emit the clean original. <strong>BART</strong>, the canonical exemplar, uses five corruptions — token masking (BERT-style), token deletion (positions unknown too), text <em>infilling</em> (a whole span replaced by a single mask, so length must be inferred), sentence permutation, and document rotation — and the seq2seq pretraining pays off exactly where you'd expect: on summarization, BART tops the ROUGE table on both CNN/DailyMail and XSum, with its largest gains (~6 ROUGE-1) on the more abstractive XSum.</p>
+
+<p><strong>T5</strong> ("Text-to-Text Transfer Transformer," Raffel et al., 2019) pushes the framing to its logical end: cast <em>every</em> task — translation, classification, regression, QA — as text in, text out, with a task prefix in the input (a prefix like "translate English to German:" tells the model which task this text belongs to), so one pretrained encoder–decoder with one maximum-likelihood objective handles everything. Its pretraining corruption is span corruption — replace contiguous spans with sentinel tokens and generate the missing spans — a middle ground between BERT's per-token masking and full causal LM. The paper is equally important as a <em>survey</em>: a massive controlled ablation over objectives, architectures, and corpora (introducing the C4 dataset), scaling the winning recipe to 11B parameters.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Exploring the Limits of Transfer Learning with a Unified Text-to-Text Transformer (T5)</strong> (Raffel et al., 2019) — <a href="https://arxiv.org/abs/1910.10683">arXiv:1910.10683</a>. Casts every NLP task as text-to-text with a task prefix and runs the field's most informative ablation of the pretraining design space, introducing C4. Read it as a survey of everything this chapter covers.</p>
+</div>
+
+<h3>2.5 Decoders: the GPT lineage and causal language modeling</h3>
+
+<p>The right column of Figure 2 is the simplest objective of all — the language modeling you already know from <a href="14-language-models-rnns.html">Chapter 14</a>, with the transformer decoder (Figure 1) replacing the RNN. Factorize the probability of text by the chain rule and train every position to predict its next token:</p>
+
+$$
+p_\theta(X) = \prod_{t=1}^{T} p_\theta(x_t \mid x_{\lt t}).
+$$
+
+<p>Each symbol: \(X\) is a token sequence, \(x_t\) the token at position \(t\), \(x_{\lt t}\) everything before it, and \(\theta\) the transformer's parameters; the causal mask of Section 1.5 is what makes all \(T\) conditionals computable in one parallel pass. A concrete example makes the training loss vivid: for "Neural networks are powerful learners," maximize \(\log P(\text{Neural}) + \log P(\text{networks} \mid \text{Neural}) + \log P(\text{are} \mid \text{Neural networks}) + \cdots\) — pretraining decomposes into next-word classification problems, one per token, with no labels needed beyond the text itself.</p>
+
+<p>The lineage, with the receipts: <strong>GPT-1</strong> (Radford et al., 2018, <a href="https://cdn.openai.com/research-covers/language-unsupervised/language_understanding_paper.pdf">PDF</a>) pretrained a 12-layer transformer decoder on BooksCorpus and fine-tuned it per task, beating task-specific architectures on 9 of 12 benchmarks — generative pretraining works. <strong>GPT-2</strong> (Radford et al., 2019, <a href="https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf">PDF</a>) scaled to 1.5B parameters on WebText and found that translation, QA, and summarization emerge <em>zero-shot</em> — no fine-tuning, just ask in text. <strong>GPT-3</strong> (Brown et al., 2020) scaled the same recipe to 175B parameters on roughly 500B tokens (the mix: Common Crawl 410B, WebText2 19B, Books1+Books2 12B+55B, Wikipedia 3B) and turned that emergence into a usable interface, which brings us to the fork in the road.</p>
+
+<h3>2.6 Fine-tuning vs prompting: GPT-3 and in-context learning</h3>
+
+<p>Here is the question GPT-3 forces: how do you <em>use</em> a 175B-parameter model? The answer: fine-tuning is too expensive — prompt instead. Rather than updating weights, you reshape your task as text the language model naturally completes. <strong>Prompting</strong> breaks into three steps:</p>
+
+<ol>
+<li><strong>Prompt addition:</strong> define a template with an input slot \([x]\) and an answer slot \([z]\), and fill in the input.</li>
+<li><strong>Answer prediction:</strong> let the LM fill the answer slot.</li>
+<li><strong>Answer–label mapping:</strong> map the predicted word onto a class label.</li>
+</ol>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>A sentiment pipeline, end to end. Input \(x\) = "I love this movie". Template: "[x] Overall, it was a [z] movie". Prompt: "I love this movie. Overall, it was a [z] movie." The LM predicts \(z\) = <em>fantastic</em>; the mapping <em>fantastic</em> ⇒ <strong>Positive</strong> produces the label. Note the template's shape must match the model's objective: a <strong>cloze prompt</strong> (slot in the middle) is a masked-LM problem, so it suits BERT; a <strong>prefix prompt</strong> (slot at the end, "Overall, this movie is [z]") is next-token prediction, so it suits GPT-class models. This pairing is an exam-worthy mapping.</p>
+</div>
+
+<p>GPT-3's signature trick is <strong>in-context learning (ICL)</strong>: put a few demonstrations of the task <em>inside the prompt</em>, and performance improves with each one — with <em>zero gradient updates</em>. An example prompt: "Translate English to French:" followed by <code>sea otter =&gt; loutre de mer</code>, <code>peppermint =&gt; menthe poivrée</code>, <code>plush girafe =&gt; girafe peluche</code>, then <code>cheese =&gt;</code> — and the model completes <em>fromage</em>. The demonstrations live only in the context window; "learning" happens in the forward pass. This defined the zero-/one-/few-shot evaluation framing that <a href="17-evaluation.html">Chapter 17</a> uses throughout, and it made scaling the field's central bet. (A caveat worth keeping: few-shot GPT-3 still underperformed much smaller <em>fine-tuned</em> models on many tasks — prompting bought generality, not supremacy. Section 4 turns that into a decision rule.)</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Language Models are Few-Shot Learners (GPT-3)</strong> (Brown et al., 2020) — <a href="https://arxiv.org/abs/2005.14165">arXiv:2005.14165</a>. Scales causal LM pretraining to 175B parameters and shows in-context learning: tasks specified by a few examples in the prompt, no weight updates. The bridge from the fine-tuning era to the prompting era.</p>
+</div>
+
+<h3>2.7 Instruction tuning: from templates to "just ask"</h3>
+
+<p>Prompting works, but it has a clear weakness: "design of prompts is tricky" — templated cloze games are brittle and unnatural. The fix is <strong>instruction tuning</strong>: fine-tune the pretrained LM on many tasks <em>rephrased as natural-language instructions</em>, so that following instructions itself becomes the learned behavior. <strong>FLAN</strong> (Wei et al., 2021) made the case: take 60+ NLP datasets, wrap each in ~10 instruction templates ("Is this review positive or negative? …"), fine-tune a 137B decoder on the mixture, and evaluate on task clusters held out entirely — the instruction-tuned model beats zero-shot GPT-3 (175B) on 20 of 25 unseen tasks. Two ingredients drive it: instruction diversity, and scale — in FLAN's ablations the benefit only emerges above roughly 8B parameters. The same recipe in three steps (collect prompts across categories; collect demonstration data of the desired behavior; fine-tune on it) makes clear what real instruction data looks like via the InstructGPT use-case distribution — generation 45.6%, open QA 12.4%, brainstorming 11.2%, with classification a mere 3.5% — a long way from GLUE. The punchline: the ability of following human instructions is generalizable — train on enough instruction-shaped data and the model follows instructions it has never seen. That is the published blueprint for chat assistants; the missing ingredient, human feedback, is Section 3.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Finetuned Language Models Are Zero-Shot Learners (FLAN)</strong> (Wei et al., 2021) — <a href="https://arxiv.org/abs/2109.01652">arXiv:2109.01652</a>. Fine-tunes a 137B LM on 60+ datasets rephrased as natural-language instructions and beats zero-shot GPT-3 on 20 of 25 held-out tasks. Instruction diversity + model scale = models that do what you ask.</p>
+</div>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>Figure 2 is also a map of your practical toolbox. When you build a baseline classifier for a paper or a course project, "fine-tune a BERT-class encoder" is still often the strongest accuracy-per-dollar option; when you label data with a model-as-annotator or run a quick capability probe, you're doing GPT-3-style prompting; and every evaluation suite you'll meet in <a href="17-evaluation.html">Chapter 17</a> specifies which regime it assumes (fine-tuned GLUE vs few-shot prompting), which changes what the numbers mean. The taxonomy also tells you what a model <em>cannot</em> do — knowing that an encoder defines no generative distribution will save you from a whole genre of design mistakes.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Why exactly 15% masking in BERT — what breaks at 50%, and at 1%?</summary><p>At 50%, half the context is gone, so each prediction is made from too little information (and the train-time inputs look nothing like real text). At 1%, a 512-token segment yields only ~5 training signals per forward pass — wildly inefficient. 15% balances context against training signal.</p></details>
+<details><summary>Match objective to architecture: masked LM, causal LM, denoising seq2seq — and name the headline model for each.</summary><p>Masked LM ↔ encoder (BERT): bidirectional context, best for understanding, can't generate. Causal LM ↔ decoder (GPT): left-context only, generation for free, every position is a training signal. Denoising/text-to-text ↔ encoder–decoder (BART, T5): read corrupted input bidirectionally, write the original autoregressively — natural for translation and summarization.</p></details>
+<details><summary>What single ablation result justifies "bidirectionality is crucial," and for what kind of task?</summary><p>In BERT's ablation, replacing MLM with a left-to-right objective drops SQuAD F1 from 88.5 to 77.8 (and MRPC from 86.7 to 77.5) — the verdict is "Unidirectional LMs don't work!" The damage concentrates on understanding tasks where right context carries the answer; for pure generation, left-to-right is what you want anyway.</p></details>
+<details><summary>In-context learning improved GPT-3's translation with each demonstration added to the prompt. What changed inside the model between demonstrations?</summary><p>Nothing — no parameters were updated. The demonstrations only changed the <em>context</em> being conditioned on; the mapping from examples to behavior is computed in the forward pass. That is what distinguishes prompting/ICL from every fine-tuning method in this chapter.</p></details>
+<p>Practice: hw3 P4(i) — explaining why a tiny pretrained char-LM generates corpus-shaped text — is the micro version of "a pretrained LM imitates its training distribution"; quiz2 Q5.4 covers the causal-LM-as-classification framing and its cross-entropy loss.</p>
+</div>
+
+<h2>3. Post-training in one page: SFT → RLHF → DPO</h2>
+
+<p>Pretraining gives you a very good <em>autocomplete</em> — a model trained "to imitate the average internet post: high quantity of data, low quality." Post-training is how that raw capability becomes an assistant. Here is the pipeline in three compact passes; Chapter 7 of the companion transformers site (linked at the top of this page) gives the full derivations.</p>
+
+<p><strong>Supervised fine-tuning (SFT).</strong> Collect a small, highly curated set of (prompt, response) pairs that demonstrate the behavior you want, and fine-tune the pretrained LM to maximize \(P(\text{response} \mid \text{prompt})\) — same loss as pretraining, but computed only on response tokens, with the prompt as a fixed prefix. The framing: pretraining taught the model many things; SFT tells it to "verbalize only the parts that are desirable." But SFT has three documented limitations: high-quality demonstrations are expensive, so data is scarce; <strong>exposure bias</strong> — the model trains on human-written prefixes but at test time must continue its <em>own</em> (possibly flawed) outputs, a situation it never saw; and it can promote guessing — consider asking for the birth date of an obscure person the model never saw in pretraining, so training it to output a confident date teaches the <em>behavior</em> of fabricating confident answers. In RL terms SFT is imitation learning, and an imitator never learns to recover from its own mistakes.</p>
+
+<p><strong>RLHF (reinforcement learning from human feedback).</strong> Treat the LM as a policy — state = prompt plus tokens generated so far, action = next token, reward = a score for the finished response — and optimize expected reward with policy-gradient methods. The human part: sample several responses per prompt, have annotators <em>rank</em> them, and train a <strong>reward model</strong> \(r_\theta(x, y)\) to predict the rankings with the logistic preference loss</p>
+
+$$
+-\log \sigma\big(r_\theta(x, y_w) - r_\theta(x, y_l)\big),
+$$
+
+<p>where \(y_w\) and \(y_l\) are the winning and losing responses of a pair and \(\sigma\) is the sigmoid — binary classification of "which response is better" (e.g., a reward gap of 2 gives loss \(-\ln\sigma(2) \approx 0.13\); a gap of \(-2\) gives \(\approx 2.13\)). Once trained, the reward model replaces the annotators, so you can run unlimited RL episodes against it — InstructGPT (<a href="https://arxiv.org/abs/2203.02155">arXiv:2203.02155</a>), the precursor to ChatGPT, is exactly this SFT → reward model → PPO pipeline, built on rankings from about 40 hired contractors. Because the model now trains on its <em>own</em> rollouts and is rewarded for whole-response quality, RLHF directly fixes exposure bias — and it can teach calibrated honesty: returning to the birth-date example, rankings that put "I don't know" above a confident wrong date reward abstention exactly where SFT would have rewarded fabrication.</p>
+
+<p><strong>DPO (direct preference optimization).</strong> RLHF's two-stage loop (fit a reward model, then run RL against it) can be collapsed: under KL-regularized RL — maximize reward while staying close to the reference policy — the optimal policy satisfies \(R(x,y) = \beta\log\frac{p_\theta(y\mid x)}{p_{\theta_{\text{old}}}(y\mid x)} + \beta\log Z(x)\), i.e., the policy's own log-probability ratios <em>are</em> an implicit reward. Substitute that into the preference loss above and the intractable \(Z(x)\) cancels in the difference, leaving a plain supervised objective on preference pairs:</p>
+
+$$
+-\log\sigma\left(\beta \log \frac{p_\theta(y_w\mid x)}{p_{\theta_{\text{old}}}(y_w\mid x)} \;-\; \beta \log \frac{p_\theta(y_l\mid x)}{p_{\theta_{\text{old}}}(y_l\mid x)}\right),
+$$
+
+<p>where \(\beta\) controls the KL-regularization strength and \(p_{\theta_{\text{old}}}\) is the frozen reference (usually the SFT model). No reward model, no rollouts, no RL loop — which is why "DPO is debatably not RL": it trains entirely off-policy on a static preference dataset (iterated DPO, regenerating and relabeling between rounds, partially restores on-policiness). The right summary of the whole section: post-training gets the desired behavior out of the pretrained model, and reinforcement learning complements supervised fine-tuning.</p>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>If your work touches alignment or evaluation, this pipeline is the object of study: which stage a behavior comes from (pretraining knowledge vs SFT persona vs preference optimization) changes both how you measure it and how you'd fix it. It's also a live caution about <em>whose</em> preferences get optimized — InstructGPT's reward signal came from a small, demographically narrow contractor pool, and RLHF'd models' survey opinions measurably shift toward the demographics of their labelers. <a href="22-risks-safety.html">Chapter 22</a> takes that thread up in full.</p>
+</div>
+
+<h2>4. The era map: fine-tune or prompt?</h2>
+
+<p>You now have two complete recipes for any NLP task, from two eras that coexist in practice. Here is the decision compressed into one map and one rule of thumb.</p>
+
+<figure>
+<svg viewBox="0 0 660 240" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="arr3" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<line x1="30" y1="120" x2="630" y2="120" stroke="#555" stroke-width="2" marker-end="url(#arr3)"/>
+<!-- milestones -->
+<circle cx="80" cy="120" r="5" fill="#0f766e"/>
+<text x="80" y="100" font-size="13" fill="#333" text-anchor="middle">2018</text>
+<rect x="22" y="136" width="116" height="56" rx="6" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="80" y="154" font-size="13" fill="#0f766e" text-anchor="middle">ELMo / BERT</text>
+<text x="80" y="171" font-size="12" fill="#333" text-anchor="middle">pretrain, then</text>
+<text x="80" y="186" font-size="12" fill="#333" text-anchor="middle">fine-tune per task</text>
+<circle cx="240" cy="120" r="5" fill="#555"/>
+<text x="240" y="100" font-size="13" fill="#333" text-anchor="middle">2019</text>
+<rect x="182" y="136" width="116" height="56" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="240" y="154" font-size="13" fill="#333" text-anchor="middle">T5 / BART</text>
+<text x="240" y="171" font-size="12" fill="#333" text-anchor="middle">everything is</text>
+<text x="240" y="186" font-size="12" fill="#333" text-anchor="middle">text-to-text</text>
+<circle cx="400" cy="120" r="5" fill="#555"/>
+<text x="400" y="100" font-size="13" fill="#333" text-anchor="middle">2020</text>
+<rect x="342" y="136" width="116" height="56" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="400" y="154" font-size="13" fill="#333" text-anchor="middle">GPT-3</text>
+<text x="400" y="171" font-size="12" fill="#333" text-anchor="middle">prompt + in-context</text>
+<text x="400" y="186" font-size="12" fill="#333" text-anchor="middle">learning, no updates</text>
+<circle cx="560" cy="120" r="5" fill="#0f766e"/>
+<text x="560" y="100" font-size="13" fill="#333" text-anchor="middle">2021–</text>
+<rect x="502" y="136" width="116" height="56" rx="6" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="560" y="154" font-size="13" fill="#0f766e" text-anchor="middle">FLAN / InstructGPT</text>
+<text x="560" y="171" font-size="12" fill="#333" text-anchor="middle">instruction tuning</text>
+<text x="560" y="186" font-size="12" fill="#333" text-anchor="middle">+ RLHF: just ask</text>
+<!-- top labels -->
+<text x="160" y="44" font-size="13" fill="#666" text-anchor="middle">adapt the weights to the task</text>
+<text x="480" y="44" font-size="13" fill="#666" text-anchor="middle">adapt the task to the model</text>
+<line x1="40" y1="56" x2="280" y2="56" stroke="#999" stroke-width="1" stroke-dasharray="4 3"/>
+<line x1="340" y1="56" x2="620" y2="56" stroke="#999" stroke-width="1" stroke-dasharray="4 3"/>
+</svg>
+<figcaption>Figure 3 — The era map: from pretrain-and-fine-tune (left) to prompt-and-instruct (right). Both regimes are alive; the engineering question is which one your task, data, and budget favor.</figcaption>
+</figure>
+
+<p><strong>Fine-tune a BERT-class encoder when</strong> your task is classification or sequence labeling (the tasks of <a href="11-nlp-text-classification.html">Chapters 11</a> and <a href="13-sequence-labeling.html">13</a>), you have at least a few thousand labels, and you care about inference cost: a fine-tuned 110M-parameter encoder is cheap to serve, benefits from bidirectional context (the ablation evidence of Section 2.3), and often still beats few-shot prompting of far larger models on such tasks. <strong>Prompt an instruction-tuned LLM when</strong> the task involves generation, when you have few or no labeled examples (ICL turns a handful into a working system), when requirements change faster than you can retrain, or when the task is easiest to specify in prose. <strong>The middle path</strong> is parameter-efficient fine-tuning of a large model: adapters/prefix-tuning/LoRA tune under 1% of parameters to roughly full fine-tuning quality (the MAM adapter matches full fine-tuning on summarization and translation at 6.7% relative size) — <a href="08-training-in-practice.html">Chapter 8</a> covered the LoRA mechanics and the memory arithmetic that makes this the default for lab-scale work.</p>
+
+<div class="box warning"><div class="box-title">Common confusion</div>
+<p>"Newer always wins, so prompting has obsoleted fine-tuning." The eras stack rather than replace: GPT-3 underperformed much smaller fine-tuned models on many benchmarks, and a fine-tuned encoder remains the strong baseline for classification under a serving budget. The right read of Figure 3 is a menu ordered by data-and-compute regime, not a verdict ordered by date.</p>
+</div>
+
+<h2>Summary</h2>
+
+<ul>
+<li><strong>Self-attention</strong> replaces recurrence: \(\boldsymbol{q}_i = \boldsymbol{W}_Q\boldsymbol{x}_i\), \(\boldsymbol{k}_i = \boldsymbol{W}_K\boldsymbol{x}_i\), \(\boldsymbol{v}_i = \boldsymbol{W}_V\boldsymbol{x}_i\); softmaxed query–key scores weight a sum of values. Scale by \(\sqrt{d}\) because dot products of \(d\)-dim vectors have standard deviation \(\sim\sqrt{d}\), and a saturated softmax kills gradients: \(\mathrm{attn}(Q,K,V) = \mathrm{softmax}(QK^\top/\sqrt d)\,V\).</li>
+<li><strong>Multi-head attention</strong> runs \(n\) heads of dimension \(d_{\text{attn}} = d/n\) and concatenates: same total time cost, head-count-scaled attention memory, and heads visibly specialize (coreference heads in Vig 2019 / BertViz).</li>
+<li>A <strong>transformer block</strong> = attention (communicate) + position-wise FFN with \(d_{ff} = 4d\) (compute; without it, stacking attention "just re-averages"), plus positional embeddings (attention is order-blind), residual connections ("Output = input + MLP(input)"), and per-vector layer norm. A causal \(-\infty\) mask turns the stack into a GPT-style language model; the same machine powers ViT and AlphaFold.</li>
+<li>The <strong>pretraining taxonomy</strong>: encoder + masked LM (BERT — bidirectional, can't generate), encoder–decoder + denoising/text-to-text (BART, T5), decoder + causal LM (GPT — generation for free). A good objective needs no labels and forces general semantic learning.</li>
+<li><strong>BERT facts that get tested:</strong> mask 15% (context vs efficiency trade-off); base = 12 layers/768/12 heads/110M, large = 340M; fine-tune everything with a small LR; left-to-right ablation drops SQuAD 88.5 → 77.8 ("unidirectional LMs don't work"); bigger is monotonically better; NSP later shown unhelpful (RoBERTa).</li>
+<li><strong>GPT-3</strong> scaled causal LM to 175B and made <strong>prompting + in-context learning</strong> the interface: demonstrations in the context window, zero gradient updates; cloze prompts suit MLMs, prefix prompts suit causal LMs. <strong>Instruction tuning</strong> (FLAN) fine-tunes on many tasks phrased as instructions and generalizes to unseen tasks above a scale threshold.</li>
+<li><strong>Post-training:</strong> SFT imitates curated demonstrations (limits: data scale, exposure bias, rewards guessing); RLHF learns a reward model from human rankings via \(-\log\sigma(r_w - r_l)\) and optimizes the policy with PPO, fixing exposure bias and enabling learned abstention; DPO substitutes the optimal KL-regularized policy's implicit reward into the preference loss and trains directly on preferences — no rollouts, "debatably not RL."</li>
+<li><strong>Era map:</strong> fine-tune small encoders for label-rich classification under serving budgets; prompt instruction-tuned decoders for generation, few labels, and fast iteration; LoRA-style PEFT is the middle path.</li>
+</ul>
+
+<div class="checkpoint"><div class="box-title">Check your understanding — chapter capstone</div>
+<details><summary>Trace one token's journey through Figure 1, naming every operation and why it exists.</summary><p>Token → token embedding + position embedding (inject order, since attention is permutation-blind). Then per block: masked multi-head attention (mix information from earlier positions only — causal mask preserves the LM objective; multiple \(d/n\)-dim heads attend for different reasons; \(\sqrt{d_{\text{attn}}}\) scaling keeps softmax unsaturated), residual add (output = input + change; gradient highway), layer norm (per-vector mean 0/variance 1, keeps scales sane), position-wise FFN (the only nonlinearity — feature extraction), second residual + norm. After 12 blocks: softmax over the vocabulary for next-token prediction, trained with cross-entropy.</p></details>
+<details><summary>You must ship (a) a spam classifier with 50k labeled emails and a tight latency budget, and (b) a tool that drafts replies to arbitrary customer emails with ~30 examples. Pick a regime for each and defend it with this chapter's evidence.</summary><p>(a) Fine-tune a BERT-class encoder: classification benefits from bidirectionality (the 88.5 → 77.8 SQuAD ablation is the cautionary tale for unidirectional encoders on understanding tasks), 50k labels is ample, and a 110M model meets the latency budget — the GLUE results show fine-tuned encoders dominating this regime. (b) Prompt an instruction-tuned decoder LLM, with the ~30 examples as few-shot demonstrations or light SFT/LoRA: generation requires a decoder, the data is far too small for full fine-tuning, and instruction tuning makes natural-language task specs work out of the box.</p></details>
+<details><summary>Why can RLHF teach a model to say "I don't know" where SFT teaches it to fabricate?</summary><p>SFT maximizes the probability of a target answer whether or not the model has features supporting it — on unknown facts that trains confident guessing. RLHF rewards ranked behavior over the model's <em>own</em> samples: if annotators rank "I don't know" above a wrong date, abstention literally earns more reward than fabrication, and the policy gradient pushes probability toward it (the birth-date example).</p></details>
+<details><summary>Connect backward: which Chapter 14/15 limitations does each transformer ingredient repair?</summary><p>The RNN's single-state bottleneck and vanishing long-range influence (\(W^{50}\approx 0\) in the earlier example) → self-attention's direct all-pairs connections. Sequential computation blocking parallel training → attention's one-pass parallelism (transformers train fast despite \(O(n^2)\) cost). Seq2seq's fixed-vector handoff → cross-attention (already in Ch15), generalized here to self-attention. What's lost: \(O(n)\) memory becomes \(O(n^2)\), and order must be re-injected via positional embeddings.</p></details>
+<p>Practice: hw3 P4 (bonus, 4.1 i–iv — the decoder-only LM in code); quiz2 Q5.3–Q5.4 (n-gram vs neural LM framing). Since the practice PDFs have no solutions, the worked examples in Sections 1.1–1.3 and 2.3 are your reference answers for the attention and LM mechanics.</p>
+</div>
+
+<h2>Going deeper</h2>
+
+<ul>
+<li><strong><a href="http://jalammar.github.io/illustrated-transformer/">Jay Alammar, "The Illustrated Transformer"</a></strong> — the source of the QKV figures and the "Thinking Machines" worked example used here; the best visual walkthrough of Section 1, one matrix picture at a time.</li>
+<li><strong><a href="http://peterbloem.nl/blog/transformers">Peter Bloem, "Transformers from Scratch"</a></strong> — the source of the causal-masking code; builds a working transformer in PyTorch from raw self-attention up, ideal companion to hw3 P4.</li>
+<li><strong><a href="https://web.stanford.edu/~jurafsky/slp3/">Jurafsky &amp; Martin, <em>Speech and Language Processing</em> (3rd ed. draft)</a></strong> — Chapters 8 (Transformers), 10 (Masked Language Models), and 9 (Post-training: Instruction Tuning, Alignment, and Test-Time Compute) are the free-textbook version of this chapter's three acts, kept current.</li>
+<li><strong><a href="https://huggingface.co/learn/nlp-course/chapter1/1">Hugging Face NLP/LLM Course</a></strong> — the hands-on path: chapters 1–4 get you fine-tuning BERT-class models with the Transformers library in an afternoon; later chapters cover fine-tuning and reasoning-model topics.</li>
+<li><strong><a href="https://web.stanford.edu/class/cs224n/">Stanford CS224N</a></strong> — public slides, notes, and lecture videos spanning exactly this chapter's arc (transformers → pretraining → post-training), if you want a second full pass at lecture pace.</li>
+</ul>
+
+<p>That closes Part II: from bags of words to instruction-following language models. Part III asks the questions that running these systems forces on you — starting with the deceptively hard one: how do you know whether any of this actually works? <a href="17-evaluation.html">Chapter 17</a> is about evaluation and benchmarks.</p>
+
+</div>
+</main>
+<script>window.ROOT='../';</script>
+<script src="../assets/nav.js"></script>
+</body>
+</html>

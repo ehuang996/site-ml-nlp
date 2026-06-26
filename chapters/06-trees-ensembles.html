@@ -1,0 +1,725 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>6 · Trees, Forests &amp; Boosting — Zero to Hero: ML &amp; NLP</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+  onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'\\(',right:'\\)',display:false}]});"></script>
+</head>
+<body>
+<main>
+<div class="content">
+
+<h1>Trees, Forests &amp; Boosting</h1>
+<p class="chapter-meta">Part I · ~45 min read · What this chapter assumes: the learning-problem setup and ERM from <a href="01-learning-problem.html">Chapter 1</a>, gradient descent from <a href="02-linear-regression.html">Chapter 2</a>, surrogate losses from <a href="03-linear-classification.html">Chapter 3</a>, and overfitting/validation from <a href="04-generalization.html">Chapter 4</a> · What you'll be able to do after: grow a decision tree greedily using entropy or Gini impurity (and compute every number by hand), explain why bagging and random forests reduce variance, run AdaBoost on paper including the \(\beta_t\) derivation, and say precisely where gradient boosting and XGBoost fit in.</p>
+
+<p>Everything we have built so far — linear models, their kernelized cousins in <a href="05-kernels-svm.html">Chapter 5</a> — makes predictions by computing a weighted sum of features and comparing it to a threshold. This chapter is about a completely different way of computing a prediction: <strong>asking a sequence of questions</strong>. "Is the restaurant full? Are you hungry? Is it Friday?" Each answer narrows things down until a verdict pops out. That is a <strong>decision tree</strong>, our third major model family: nonlinear in general, usable for both classification and regression (here we focus on classification), and prized for one thing linear models and neural networks lack — <strong>interpretability</strong>. You can read a small tree out loud.</p>
+
+<p>But the real reason trees matter is this: <em>ensembles of trees are very effective</em>. A single tree is a fragile, twitchy learner. A crowd of trees — bagged, randomized, or boosted — has been state of the art on tabular data for two decades, and the second half of this chapter builds that crowd step by step: bagging, random forests, and the jewel of classical ML, AdaBoost, including the full 10-point worked example.</p>
+
+<h2>1. Decision trees: prediction by asking questions</h2>
+
+<h3>Anatomy of a tree</h3>
+
+<p>First, vocabulary — let's nail the terms. A tree is made of <strong>nodes</strong> connected by <strong>edges</strong>. The node at the top is the <strong>root</strong> (computer-science trees grow downward). Nodes with children are <strong>internal nodes</strong>; each internal node holds a <em>test</em> on the input. Nodes with no children are <strong>leaves</strong>, and each leaf holds a <em>prediction</em>.</p>
+
+<p>To predict on an input \(\boldsymbol{x} = (x_1, x_2)\), you <strong>traverse</strong>: start at the root, apply its test, follow the edge corresponding to the answer, and repeat until you land on a leaf. The leaf's value is \(f(\boldsymbol{x})\). This function is complex to formally write down, but easy to represent pictorially or as code — a tree <em>is</em> a nested if-else statement.</p>
+
+<div class="box example"><div class="box-title">Worked example — traversing a tree</div>
+<p>Let's work this micro-example on the running tree shown in Figure 1 below. Take the input \(\boldsymbol{x} = (\theta_1 - 1,\; \theta_2 + 1)\) and trace it:</p>
+<p>Root asks: is \(x_1 \gt \theta_1\)? We have \(x_1 = \theta_1 - 1\), so <em>no</em> — go left. The left child asks: is \(x_2 \le \theta_2\)? We have \(x_2 = \theta_2 + 1\), so <em>no</em> again — go right, and land on leaf <strong>B</strong>. So \(f((\theta_1 - 1, \theta_2 + 1)) = \mathrm{B}\). Two comparisons, done. Note we never even looked at the right half of the tree.</p>
+</div>
+
+<h3>From tree to decision boundary</h3>
+
+<p>Here is the geometric payoff. Every test of the form \(x_j \gt \theta\) slices the input space with an axis-aligned line (in 2D) or hyperplane (in general). Because each test only applies <em>within the region carved out by its ancestors</em>, the tree partitions the input space into axis-aligned rectangles, one per leaf:</p>
+
+<figure>
+<svg viewBox="0 0 760 330" role="img" aria-label="A decision tree and the axis-aligned partition of the plane it induces">
+  <!-- ===== left: the tree ===== -->
+  <rect x="135" y="14" width="110" height="30" rx="8" fill="#d9f2ee" stroke="#0f766e"/>
+  <text x="190" y="34" font-size="13" text-anchor="middle" fill="#1f2937">x&#8321; &gt; &#952;&#8321;?</text>
+  <!-- edges from root -->
+  <line x1="160" y1="44" x2="100" y2="92" stroke="#999"/>
+  <line x1="220" y1="44" x2="285" y2="92" stroke="#999"/>
+  <text x="115" y="66" font-size="12" fill="#777">no</text>
+  <text x="265" y="66" font-size="12" fill="#777">yes</text>
+  <!-- level 2 -->
+  <rect x="45" y="92" width="110" height="30" rx="8" fill="#f4f1ea" stroke="#999"/>
+  <text x="100" y="112" font-size="13" text-anchor="middle" fill="#1f2937">x&#8322; &#8804; &#952;&#8322;?</text>
+  <rect x="230" y="92" width="110" height="30" rx="8" fill="#f4f1ea" stroke="#999"/>
+  <text x="285" y="112" font-size="13" text-anchor="middle" fill="#1f2937">x&#8322; &gt; &#952;&#8323;?</text>
+  <!-- edges level 2 -->
+  <line x1="75" y1="122" x2="55" y2="172" stroke="#999"/>
+  <line x1="125" y1="122" x2="145" y2="172" stroke="#999"/>
+  <text x="52" y="146" font-size="12" fill="#777">yes</text>
+  <text x="142" y="146" font-size="12" fill="#777">no</text>
+  <line x1="260" y1="122" x2="230" y2="172" stroke="#999"/>
+  <line x1="310" y1="122" x2="335" y2="172" stroke="#999"/>
+  <text x="227" y="146" font-size="12" fill="#777">no</text>
+  <text x="332" y="146" font-size="12" fill="#777">yes</text>
+  <!-- leaves A, B and node, leaf E -->
+  <circle cx="55" cy="190" r="17" fill="#fde8e8" stroke="#b91c1c"/>
+  <text x="55" y="195" font-size="13" text-anchor="middle" fill="#7f1d1d">A</text>
+  <circle cx="145" cy="190" r="17" fill="#fde8e8" stroke="#b91c1c"/>
+  <text x="145" y="195" font-size="13" text-anchor="middle" fill="#7f1d1d">B</text>
+  <rect x="175" y="175" width="110" height="30" rx="8" fill="#f4f1ea" stroke="#999"/>
+  <text x="230" y="195" font-size="13" text-anchor="middle" fill="#1f2937">x&#8321; &#8804; &#952;&#8324;?</text>
+  <circle cx="335" cy="190" r="17" fill="#e0ecff" stroke="#1d4ed8"/>
+  <text x="335" y="195" font-size="13" text-anchor="middle" fill="#1e3a8a">E</text>
+  <!-- leaves C, D -->
+  <line x1="205" y1="205" x2="190" y2="252" stroke="#999"/>
+  <line x1="255" y1="205" x2="272" y2="252" stroke="#999"/>
+  <text x="183" y="230" font-size="12" fill="#777">yes</text>
+  <text x="270" y="230" font-size="12" fill="#777">no</text>
+  <circle cx="190" cy="270" r="17" fill="#e0ecff" stroke="#1d4ed8"/>
+  <text x="190" y="275" font-size="13" text-anchor="middle" fill="#1e3a8a">C</text>
+  <circle cx="272" cy="270" r="17" fill="#fde8e8" stroke="#b91c1c"/>
+  <text x="272" y="275" font-size="13" text-anchor="middle" fill="#7f1d1d">D</text>
+  <!-- ===== right: the partition ===== -->
+  <!-- regions -->
+  <rect x="430" y="40" width="100" height="160" fill="#fde8e8" stroke="none"/>   <!-- B -->
+  <rect x="430" y="200" width="100" height="80" fill="#fde8e8" stroke="none"/>   <!-- A -->
+  <rect x="530" y="40" width="180" height="80" fill="#e0ecff" stroke="none"/>    <!-- E -->
+  <rect x="530" y="120" width="100" height="160" fill="#e0ecff" stroke="none"/>  <!-- C -->
+  <rect x="630" y="120" width="80" height="160" fill="#fde8e8" stroke="none"/>   <!-- D -->
+  <!-- frame -->
+  <rect x="430" y="40" width="280" height="240" fill="none" stroke="#555"/>
+  <!-- split lines -->
+  <line x1="530" y1="40" x2="530" y2="280" stroke="#0f766e" stroke-width="2"/>
+  <line x1="430" y1="200" x2="530" y2="200" stroke="#0f766e" stroke-width="2"/>
+  <line x1="530" y1="120" x2="710" y2="120" stroke="#0f766e" stroke-width="2"/>
+  <line x1="630" y1="120" x2="630" y2="280" stroke="#0f766e" stroke-width="2"/>
+  <!-- region labels -->
+  <text x="480" y="245" font-size="14" text-anchor="middle" fill="#7f1d1d">A (+)</text>
+  <text x="480" y="125" font-size="14" text-anchor="middle" fill="#7f1d1d">B (+)</text>
+  <text x="580" y="205" font-size="14" text-anchor="middle" fill="#1e3a8a">C (&#8722;)</text>
+  <text x="670" y="205" font-size="14" text-anchor="middle" fill="#7f1d1d">D (+)</text>
+  <text x="620" y="85" font-size="14" text-anchor="middle" fill="#1e3a8a">E (&#8722;)</text>
+  <!-- axis labels -->
+  <text x="528" y="298" font-size="12" text-anchor="middle" fill="#555">&#952;&#8321;</text>
+  <text x="628" y="298" font-size="12" text-anchor="middle" fill="#555">&#952;&#8324;</text>
+  <text x="420" y="205" font-size="12" text-anchor="end" fill="#555">&#952;&#8322;</text>
+  <text x="724" y="125" font-size="12" text-anchor="start" fill="#555">&#952;&#8323;</text>
+  <text x="700" y="312" font-size="13" fill="#555">x&#8321;</text>
+  <text x="408" y="55" font-size="13" fill="#555">x&#8322;</text>
+</svg>
+<figcaption>Figure 1 — Our running tree (left) and the partition of the \((x_1,x_2)\) plane it induces (right). Each leaf owns an axis-aligned rectangle. Leaves A, B, D are positive (red) and C, E negative (blue) — note the nonlinear decision boundary.</figcaption>
+</figure>
+
+<p>That point is worth absorbing: a decision tree's boundary is <strong>piecewise axis-parallel</strong> — a staircase, not a line. Trees give you nonlinearity by a totally different route than kernels did in <a href="05-kernels-svm.html">Chapter 5</a>: no feature maps, no inner products, just recursive slicing.</p>
+
+<h3>What exactly are we learning?</h3>
+
+<p>There are three groups of parameters, and it is worth seeing how unusual this list is compared to a weight vector:</p>
+<ul>
+<li>The <strong>structure</strong> of the tree — its depth, number of branches, number of nodes. Some of these are hyperparameters you cap, but the structure itself is <em>learned from data</em>, not fixed in advance.</li>
+<li>The <strong>test at each internal node</strong> — which feature to ask about, and (for a continuous feature) which threshold \(\theta\) to compare against.</li>
+<li>The <strong>prediction at each leaf</strong> — a class label (or a value, for regression).</li>
+</ul>
+
+<h3>Why we can't just do ERM</h3>
+
+<p>In <a href="01-learning-problem.html">Chapter 1</a> our recipe was: pick a hypothesis class, pick a loss, find the hypothesis minimizing training loss (empirical risk minimization). Why not do exact ERM over trees? There are two reasons:</p>
+
+<ul>
+<li><strong>Combinatorial explosion.</strong> For a tree with \(T\) nodes there are roughly \((\#\text{features})^T\) possible trees, since you must choose which feature to test at every node. Enumerating them all to find the loss minimizer is computationally hopeless.</li>
+<li><strong>No gradients.</strong> Most of the parameters are <em>discrete</em> — number of nodes, number of branches, which feature each node tests. Put plainly: you can't really use gradient descent to decide which feature \((x_1, \ldots, x_d)\) to split on at any level. The continuous-optimization toolbox from <a href="02-linear-regression.html">Chapter 2</a> simply doesn't apply.</li>
+</ul>
+
+<p>So we compromise: a <strong>greedy top-down</strong> procedure. Build the root by picking the single best question to ask first; split the data by its answers; recurse on each child. Greedy means no guarantee of the globally best tree — but it is fast, and it works remarkably well. The entire next section is about making "single best question" precise.</p>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>A colleague says "decision trees are linear classifiers, since every split is a linear threshold." What's wrong with that?</summary><p>Each individual test is indeed a (axis-aligned) linear threshold, but the tree composes them hierarchically: each test only applies inside the region selected by earlier answers. The resulting decision boundary is a union of axis-aligned rectangles — piecewise axis-parallel and decidedly nonlinear, as in Figure 1. No single hyperplane reproduces it.</p></details>
+<details><summary>Why exactly can't we use gradient descent to learn a tree, the way we did for logistic regression?</summary><p>Gradient descent needs a differentiable loss over continuous parameters. A tree's key parameters — which feature each node tests, how many nodes, how the tree branches — are discrete choices. There is no meaningful "infinitesimal nudge" from testing feature \(x_3\) toward testing feature \(x_7\). Only the thresholds are continuous, and even those enter through hard if-else jumps, so the empirical risk is piecewise constant in them.</p></details>
+<p><em>Practice:</em> quiz2 Q5.1 asks you to draw the decision boundary of a depth-2 tree on the unit square — exactly the Figure 1 skill. (Remember the practice PDFs ship without solutions, so check your drawing against Figure 1's logic: each test slices only its parent's region.)</p>
+</div>
+
+<h2>2. Growing a tree: entropy and the greedy split</h2>
+
+<h3>The restaurant dataset</h3>
+
+<p>We develop the entire algorithm on one running example, borrowed from Russell &amp; Norvig's <em>Artificial Intelligence: A Modern Approach</em>: predict whether a customer <strong>will wait for a table</strong> at a restaurant. There are 12 training examples and 10 discrete features: Alt (is there an alternative nearby?), Bar, Fri (is it Friday/Saturday?), Hun (hungry?), Pat (how many patrons: None/Some/Full), Price, Rain, Res (reservation?), Type (cuisine), and Est (estimated wait). Here is the full table:</p>
+
+<table>
+<thead><tr><th>Ex</th><th>Alt</th><th>Bar</th><th>Fri</th><th>Hun</th><th>Pat</th><th>Price</th><th>Rain</th><th>Res</th><th>Type</th><th>Est</th><th><strong>WillWait</strong></th></tr></thead>
+<tbody>
+<tr><td>\(X_1\)</td><td>T</td><td>F</td><td>F</td><td>T</td><td>Some</td><td><code>$$$</code></td><td>F</td><td>T</td><td>French</td><td>0–10</td><td><strong>T</strong></td></tr>
+<tr><td>\(X_2\)</td><td>T</td><td>F</td><td>F</td><td>T</td><td>Full</td><td><code>$</code></td><td>F</td><td>F</td><td>Thai</td><td>30–60</td><td><strong>F</strong></td></tr>
+<tr><td>\(X_3\)</td><td>F</td><td>T</td><td>F</td><td>F</td><td>Some</td><td><code>$</code></td><td>F</td><td>F</td><td>Burger</td><td>0–10</td><td><strong>T</strong></td></tr>
+<tr><td>\(X_4\)</td><td>T</td><td>F</td><td>T</td><td>T</td><td>Full</td><td><code>$</code></td><td>F</td><td>F</td><td>Thai</td><td>10–30</td><td><strong>T</strong></td></tr>
+<tr><td>\(X_5\)</td><td>T</td><td>F</td><td>T</td><td>F</td><td>Full</td><td><code>$$$</code></td><td>F</td><td>T</td><td>French</td><td>&gt;60</td><td><strong>F</strong></td></tr>
+<tr><td>\(X_6\)</td><td>F</td><td>T</td><td>F</td><td>T</td><td>Some</td><td><code>$$</code></td><td>T</td><td>T</td><td>Italian</td><td>0–10</td><td><strong>T</strong></td></tr>
+<tr><td>\(X_7\)</td><td>F</td><td>T</td><td>F</td><td>F</td><td>None</td><td><code>$</code></td><td>T</td><td>F</td><td>Burger</td><td>0–10</td><td><strong>F</strong></td></tr>
+<tr><td>\(X_8\)</td><td>F</td><td>F</td><td>F</td><td>T</td><td>Some</td><td><code>$$</code></td><td>T</td><td>T</td><td>Thai</td><td>0–10</td><td><strong>T</strong></td></tr>
+<tr><td>\(X_9\)</td><td>F</td><td>T</td><td>T</td><td>F</td><td>Full</td><td><code>$</code></td><td>T</td><td>F</td><td>Burger</td><td>&gt;60</td><td><strong>F</strong></td></tr>
+<tr><td>\(X_{10}\)</td><td>T</td><td>T</td><td>T</td><td>T</td><td>Full</td><td><code>$$$</code></td><td>F</td><td>T</td><td>Italian</td><td>10–30</td><td><strong>F</strong></td></tr>
+<tr><td>\(X_{11}\)</td><td>F</td><td>F</td><td>F</td><td>F</td><td>None</td><td><code>$</code></td><td>F</td><td>F</td><td>Thai</td><td>0–10</td><td><strong>F</strong></td></tr>
+<tr><td>\(X_{12}\)</td><td>T</td><td>T</td><td>T</td><td>T</td><td>Full</td><td><code>$</code></td><td>F</td><td>F</td><td>Burger</td><td>30–60</td><td><strong>T</strong></td></tr>
+</tbody>
+</table>
+
+<p>Six examples are positive (will wait), six negative. One point about this table will matter at the end of the chapter: this is <em>structured data</em> — a mix of categorical and continuous attributes, where every feature has some meaning. Tables like this are exactly the habitat where trees thrive.</p>
+
+<h3>Which root question is best?</h3>
+
+<p>The greedy algorithm's first move: pick the root's feature. Compare two candidates.</p>
+
+<ul>
+<li><strong>Split on Patrons?</strong> The branch None gets examples \(\{X_7, X_{11}\}\) — 0 positive, 2 negative. The branch Some gets \(\{X_1, X_3, X_6, X_8\}\) — 4 positive, 0 negative. The branch Full gets the remaining 6 — 2 positive, 4 negative.</li>
+<li><strong>Split on Type?</strong> French: 1 positive, 1 negative. Italian: 1 positive, 1 negative. Thai: 2 and 2. Burger: 2 and 2. This says it all: <em>all children are 50/50 positive/negative.</em></li>
+</ul>
+
+<p>Intuitively Patrons is better: two of its three children are <em>completely decided</em>, while Type tells you literally nothing — every child is as undecided as the parent was. Here is the key question: this split leads to "more certain" children, but <strong>how do we quantify this intuition?</strong></p>
+
+<h3>Entropy: measuring uncertainty</h3>
+
+<p>The uncertainty of a node should be a function of the <strong>distribution of classes within the node</strong>. A node holding 2 positive and 4 negative examples is summarized by the distribution \(P(Y = +1) = 1/3\), \(P(Y = -1) = 2/3\). The classic uncertainty measure for a distribution is <strong>(Shannon) entropy</strong>.</p>
+
+<div class="box mathbox"><div class="box-title">The math — entropy</div>
+<p>For a distribution \(P\) over \(\mathsf{C}\) classes (here \(\mathsf{C}\) is the number of classes):</p>
+$$
+H(P) = -\sum_{k=1}^{\mathsf{C}} P(Y=k)\,\log P(Y=k) = \sum_{k=1}^{\mathsf{C}} P(Y=k)\,\log\!\left(\frac{1}{P(Y=k)}\right) = \mathbb{E}_{Y \sim P}\!\left[\log\frac{1}{P(Y)}\right].
+$$
+<p>Read the rightmost form, because it decodes most cleanly: \(\log(1/P(Y))\) is a measure of <em>how unlikely the outcome is</em> (rare outcomes give large values), and the expectation is the <em>average unlikeliness when we sample outcomes from \(P\)</em>. Entropy is average surprise.</p>
+<p>Properties worth memorizing: \(H\) is always non-negative; it is <strong>maximized by the uniform distribution</strong> (value \(\ln \mathsf{C}\) in natural log — most uncertain); it is <strong>minimized at 0 by a point mass</strong> on one class — most certain, using the convention \(0 \log 0 = \lim_{z \to 0^+} z \log z = 0\). Information-theoretically, \(H(P)\) is the smallest average codeword length needed to encode symbols drawn from \(P\).</p>
+</div>
+
+<div class="box example"><div class="box-title">Worked example — three entropies</div>
+<p>Compute (natural log) the entropy of three class distributions over up to 5 classes:</p>
+<ul>
+<li>Uniform over 4 classes, each probability \(0.25\): \(H = -4 \times 0.25 \ln 0.25 = \ln 4 = 1.3863\) — most uncertain.</li>
+<li>Point mass — class 2 has probability 1: \(H = -1 \cdot \ln 1 = 0\). "Most certain."</li>
+<li>Skewed — class 2 has probability \(0.75\), classes 1, 3, 4 about \(0.0833\) each: \(H = -(0.75 \ln 0.75 + 3 \times 0.0833 \ln 0.0833) \approx 0.216 + 0.621 = 0.8360\). In between, as it should be.</li>
+</ul>
+</div>
+
+<div class="box warning"><div class="box-title">Common confusion — which log base?</div>
+<p>Base 2 gives entropy in <em>bits</em>, base \(e\) in <em>nats</em>; base 10 also appears, and conventions are easily mixed: the stem-plot examples above use natural log (\(\ln 4 = 1.3863\)), while the restaurant computations below use base 2 (a 50/50 node has entropy exactly 1). This never matters for <em>choosing splits</em>, because changing base multiplies every entropy by the same constant — the comparison between splits is unchanged. But it matters for matching a requested numeric answer: hw4 Problem 1 explicitly says <strong>base \(e\)</strong>, so read the problem statement before reaching for \(\log_2\).</p>
+</div>
+
+<h3>Conditional entropy: scoring a split</h3>
+
+<p>Entropy scores one node. To score a <em>split</em> on feature \(A\), take the weighted average of the children's entropies, weighting each child by the fraction of examples it receives. This is the <strong>conditional entropy</strong>:</p>
+
+$$
+H(Y \mid A) = \sum_a P(A = a)\, H(Y \mid A = a) = \sum_a \underbrace{\text{(fraction of examples with } A = a\text{)}}_{\text{how big the child is}} \times \underbrace{H\big(\text{child } A=a\big)}_{\text{how impure it is}}.
+$$
+
+<p>Here \(P(A=a)\) is the empirical fraction of the node's examples whose feature \(A\) takes value \(a\), and \(H(Y \mid A=a)\) is the entropy of the label distribution inside that child. <strong>The greedy rule: split on the feature with the smallest conditional entropy</strong> (equivalently, the largest <em>information gain</em> \(H(Y) - H(Y\mid A)\), since \(H(Y)\) is the same for every candidate).</p>
+
+<div class="box example"><div class="box-title">Worked example — Patrons vs. Type, every number</div>
+<p>Here is the computation in full (base-2 logs). In each term, the first fraction tracks the positives and the second the negatives; the branch sizes are \((2|12)\), \((4|12)\), \((6|12)\).</p>
+<p><strong>Split on Patrons.</strong> Child entropies:</p>
+<ul>
+<li>None (0+, 2−): \(-\left(\frac{0}{2}\log\frac{0}{2} + \frac{2}{2}\log\frac{2}{2}\right) = 0\).</li>
+<li>Some (4+, 0−): \(-\left(\frac{4}{4}\log\frac{4}{4} + \frac{0}{4}\log\frac{0}{4}\right) = 0\).</li>
+<li>Full (2+, 4−): \(-\left(\frac{1}{3}\log_2\frac{1}{3} + \frac{2}{3}\log_2\frac{2}{3}\right) = \frac{1}{3}(1.585) + \frac{2}{3}(0.585) \approx 0.918 \approx 0.9\).</li>
+</ul>
+<p>Weighted average, using branch sizes 2, 4, and 6 out of 12:</p>
+$$
+H(Y \mid \text{Patrons}) = \tfrac{2}{12} \times 0 \;+\; \tfrac{4}{12} \times 0 \;+\; \tfrac{6}{12} \times 0.9 \;=\; 0.45.
+$$
+<p><strong>Split on Type.</strong> Every child is 50/50, and a 50/50 node has entropy \(-\left(\frac{1}{2}\log_2\frac{1}{2} + \frac{1}{2}\log_2\frac{1}{2}\right) = 1\) exactly. So</p>
+$$
+H(Y \mid \text{Type}) = \tfrac{2}{12}\times 1 + \tfrac{2}{12}\times 1 + \tfrac{4}{12}\times 1 + \tfrac{4}{12}\times 1 = 1 \;\gt\; 0.45.
+$$
+<p>Patrons wins decisively — and by the same calculation it beats <em>every</em> other feature, so Patrons becomes the root. A one-level tree like this (a root whose children are all leaves) is called a <strong>stump</strong>: a decision tree with only a root. Remember stumps — they return as the weak learners in AdaBoost.</p>
+</div>
+
+<h3>Recursion, pseudocode, and the final tree</h3>
+
+<p>Now recurse on each child <em>with only its own examples</em>. The None child (all negative) and the Some child (all positive) are <strong>pure</strong> — they become leaves immediately, predicting No and Yes respectively. Only the Full child, with its 6 examples \(\{X_2, X_4, X_5, X_9, X_{10}, X_{12}\}\), needs another split, and the same conditional-entropy contest is rerun on just those rows. The final tree we arrive at:</p>
+
+<ul>
+<li><strong>Patrons?</strong> None → <em>No</em>; Some → <em>Yes</em>; Full → <strong>Hungry?</strong></li>
+<li><strong>Hungry?</strong> No → <em>No</em>; Yes → <strong>Type?</strong></li>
+<li><strong>Type?</strong> French → <em>Yes</em>; Italian → <em>No</em>; Thai → <strong>Fri/Sat?</strong>; Burger → <em>Yes</em></li>
+<li><strong>Fri/Sat?</strong> No → <em>No</em>; Yes → <em>Yes</em>.</li>
+</ul>
+
+<p>The whole algorithm fits in a few lines — this pseudocode is the skeleton of C4.5, CART, and every other classic tree learner:</p>
+
+<div class="box mathbox"><div class="box-title">The math — DecisionTreeLearning(Examples)</div>
+<ul>
+<li>If all Examples have the same class: return a leaf with that class.</li>
+<li>Else if Examples is empty: return a leaf with the <em>majority class of the parent</em>.</li>
+<li>Else:
+  <ul>
+  <li>find the best feature \(A\) to split on (e.g., smallest conditional entropy);</li>
+  <li>Tree ← a root with a test on \(A\);</li>
+  <li>for each value \(a\) of \(A\): Child ← DecisionTreeLearning(Examples with \(A = a\)); add Child to Tree as a new branch;</li>
+  </ul></li>
+<li>Return Tree.</li>
+</ul>
+<p>Note the two base cases: purity (nothing left to learn) and emptiness (no data reached this branch, so fall back on the parent's majority vote).</p>
+</div>
+
+<h3>Gini impurity and other variants</h3>
+
+<p>Entropy is not the only impurity measure. The popular alternative used by CART is <strong>Gini impurity</strong>:</p>
+
+$$
+G(P) = \sum_{k=1}^{\mathsf{C}} P(Y=k)\,\big(1 - P(Y=k)\big).
+$$
+
+<p>Here is the interpretation, factor by factor: pick an example at random (that's the first factor, \(P(Y=k)\)); classify it according to the label of <em>another</em> randomly picked example (the second factor, \(1 - P(Y=k)\), is the probability that this guess is wrong). Gini is the probability that this random-guessing scheme misclassifies. Like entropy it is 0 for a pure node and maximal for a uniform one; for choosing splits you use the weighted average across children, exactly as with conditional entropy.</p>
+
+<div class="box example"><div class="box-title">Worked example — Gini of the Full node</div>
+<p>The Full child has \(P(+) = 1/3\), \(P(-) = 2/3\):</p>
+$$
+G = \tfrac{1}{3}\cdot\tfrac{2}{3} + \tfrac{2}{3}\cdot\tfrac{1}{3} = \tfrac{4}{9} \approx 0.444.
+$$
+<p>Compare: a pure node gives \(1 \cdot 0 + 0 \cdot 1 = 0\), and a 50/50 node gives \(\frac12 \cdot \frac12 \times 2 = 0.5\), the binary maximum. This three-way computation (entropy, Gini, and classification error for the same leaf) is precisely the drill in hw4 Problem 1.1.</p>
+</div>
+
+<p>Two more variants are worth noting. First, if a feature is <strong>continuous</strong>, the split must also choose a threshold \(\theta\) minimizing conditional entropy or Gini; how to do this efficiently is a good exercise, and the standard answer is to sort the observed values and only check midpoints between consecutive ones — the impurity can only change there. Second, the same framework handles regression by predicting a leaf's mean value and splitting to reduce variance.</p>
+
+<h3>Keeping trees in check: regularization</h3>
+
+<p>Here is the dark side. If the training set contains no contradictions (no identical \(\boldsymbol{x}\) with different labels \(y\)), the greedy algorithm <strong>always reaches zero training error</strong> — it can simply keep splitting until every leaf is pure. Picture this vividly: a 1-D axis with alternating clusters of red plus and blue minus signs, and a vertical split line between every neighboring cluster. The tree happily memorizes the data. From <a href="04-generalization.html">Chapter 4</a> you know exactly what this is: overfitting, in its purest form.</p>
+
+<p>The fixes (all tuned with a <strong>validation set</strong>, as always):</p>
+<ul>
+<li>Restrict depth or node count — stop building once a depth threshold is hit.</li>
+<li>Don't split a node holding fewer than some minimum number of examples.</li>
+<li>Other variants exist (e.g., pruning a grown tree back); all use validation data to pick the hyperparameters.</li>
+</ul>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>This section is dense with exam-relevant material. hw4 Problem 1 has you compute entropy (base \(e\)), Gini impurity, <em>and</em> classification error for the leaves of two stumps on a 400-example dataset, then argue which impurity measure is the better split criterion — exactly this comparison is what hw4 explores — and hw4 Problem 3 does the empirical half (sweeping <code>max_depth</code>, <code>min_samples_leaf</code>, etc. in sklearn). The exam2 practice set (§1 Q6–Q7) and quiz2 Q7(5)–(6) test the same computations as multiple choice. Beyond the assessments: the quantity you just learned, \(\mathbb{E}[\log 1/P]\), is the heart of <em>cross-entropy</em>, the loss every language model in <a href="14-language-models-rnns.html">Chapter 14</a> is trained on. Get fluent with it now while the numbers are small.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>hw4 P1 setup: 400 examples, 200 class A and 200 class B. Stump \(T_2\)'s left child has 0 A and 100 B. What are the entropy, Gini, and classification error of that left child, and what does the right child look like?</summary><p>The left child is pure: entropy \(0\), Gini \(0\), classification error \(0\). The right child holds the remaining 200 A and 100 B, so \(P(A) = 2/3, P(B) = 1/3\): entropy (base \(e\)) \(= -( \frac23\ln\frac23 + \frac13\ln\frac13) \approx 0.637\); Gini \(= \frac23\cdot\frac13 \times 2 = \frac49 \approx 0.444\); classification error \(= 1/3\) (predict the majority A, err on the 100 B's). The split score is the size-weighted average, e.g. conditional entropy \(= \frac{100}{400}\cdot 0 + \frac{300}{400}\cdot 0.637 \approx 0.477\).</p></details>
+<details><summary>Why does the greedy algorithm need the "majority class of parent" base case at all?</summary><p>When a node splits on a feature value that no remaining training example actually has (e.g., Price = <code>$$</code> among the Full examples), the child receives an empty set. There is no data to vote with, so the most sensible default is the majority label of the parent's examples — the best guess available at that point in the tree.</p></details>
+<details><summary>Splitting on a feature like "Example ID" (unique per row) would give conditional entropy 0. Why is that a terrible split?</summary><p>Every child holds exactly one example, hence is trivially pure — but the tree has just memorized the training set. Zero conditional entropy on training data says nothing about generalization; this is the overfitting failure mode described above, and why regularization (depth caps, minimum node sizes, validation tuning) is not optional for trees.</p></details>
+<p><em>Practice:</em> hw4 P1.1–1.2 (entropy/Gini/classification error, comparing two stumps), hw4 P3.1–3.6 (regularization hyperparameters and feature importances in sklearn), exam2-practice §1 Q6–Q7, quiz2 Q5.1 and Q7(5)–(6). None of these come with solutions, so treat the worked numbers above as your answer key for the method.</p>
+</div>
+
+<h2>3. Bagging and random forests: the wisdom of crowds</h2>
+
+<h3>Why average many trees?</h3>
+
+<p>A sober recap is in order. In trees' favor: they handle large datasets, mixed feature types (continuous, discrete, qualitative), redundant variables, and missing data, and small ones are easy to interpret. Against them: <strong>prediction performance is often poor</strong>, because a single tree does not generalize well, and large trees lose the interpretability that justified them.</p>
+
+<p>Why is a single tree so unreliable? The diagnosis: trees are <strong>unstable</strong>. Small variations in the training data can change which feature wins the root contest, and that change propagates down the whole hierarchy — a completely different tree. In the language of <a href="04-generalization.html">Chapter 4</a>, trees are <strong>high-variance models</strong> — models whose predictions vary a lot if you vary the data. A figure from <em>The Elements of Statistical Learning</em> makes this concrete: one tree trained on the original data (root split \(x_1 \lt 0.395\)) next to five trees trained on bootstrap resamples of the <em>same</em> data — and the five resampled trees pick five different root features and thresholds.</p>
+
+<p>The ensemble idea: <strong>combine multiple classifiers to form a learner with better performance than any of them individually</strong> — "wisdom of the crowd." Variance averages out. The question that drives this whole section: if we train multiple trees, <em>how do we ensure they don't all just learn the same thing?</em></p>
+
+<h3>Bagging</h3>
+
+<p><strong>Bagging</strong> (Breiman, 1996) is short for <strong>B</strong>ootstrap <strong>Agg</strong>regat<strong>ing</strong>, and the name is the recipe:</p>
+
+<ul>
+<li><strong>Bootstrap:</strong> build \(T\) training subsets, each of some fixed size \(m\), by sampling from the training data <em>with replacement</em>. (With replacement means one example can appear several times in a subset, and others not at all — that is what makes the subsets differ.)</li>
+<li><strong>Aggregate:</strong> train a classifier \(f_t\) (here, a tree) on each subset \(t \in \{1, \ldots, T\}\), then combine:</li>
+</ul>
+
+$$
+f_{agg}(\boldsymbol{x}) =
+\begin{cases}
+\dfrac{1}{T}\displaystyle\sum_{t=1}^T f_t(\boldsymbol{x}) & \text{for regression}, \\[10pt]
+\operatorname{sign}\left(\dfrac{1}{T}\displaystyle\sum_{t=1}^T f_t(\boldsymbol{x})\right) = \text{Majority Vote}\{f_t(\boldsymbol{x})\}_{t=1}^T & \text{for classification.}
+\end{cases}
+$$
+
+<div class="box warning"><div class="box-title">Common confusion — why is sign-of-average a majority vote?</div>
+<p>Only because each \(f_t(\boldsymbol{x}) \in \{-1, +1\}\) — each base classifier predicts \(\pm 1\). The average of \(\pm 1\) votes is positive precisely when more than half the votes are \(+1\), so taking its sign recovers the majority. If your base classifiers output probabilities or scores instead of hard \(\pm 1\) labels, sign-of-average and majority vote are no longer the same thing.</p>
+</div>
+
+<p>Here is bagging's ledger: it <strong>reduces overfitting (variance)</strong>; it works with <em>any</em> base classifier; it is trivially parallel (train the \(T\) trees at once on different machines); but it <strong>loses interpretability</strong> relative to a single tree — a cost shared by all ensemble methods. You can read one tree aloud; you cannot read three hundred.</p>
+
+<h3>Wisdom of the crowd, quantified</h3>
+
+<div class="box example"><div class="box-title">Worked example — 100 weak voters, one strong vote</div>
+<p>Here is a thought experiment that justifies majority voting. Ask 100 people: "Will the stock market go up tomorrow?" Suppose each person is correct with probability \(0.6\), <strong>independently</strong> of everyone else. Any single person is barely better than a coin flip. What about the majority vote?</p>
+<p>The number of correct voters is a Binomial random variable with \(n = 100\) trials and success probability \(p = 0.6\). Let \(\text{BinCDF}(k, n, p)\) be its cumulative distribution function — unpacked, this is: if I flip \(n\) coins, each of which is heads with probability \(p\), the probability that the number of heads is \(\le k\). The majority is correct when at least 51 of the 100 are correct, so:</p>
+$$
+P(\text{Majority of 100 correct}) = 1 - \text{BinCDF}(50, 100, 0.6) \approx 0.97.
+$$
+<p>Sixty-percent voters, ninety-seven-percent committee. The expected number correct is \(60\), and for the majority to fail, the count must fall 10+ below its mean — a large deviation that the Binomial concentration makes very unlikely. This is the statistical engine of bagging.</p>
+</div>
+
+<div class="box intuition"><div class="box-title">Intuition — and the catch</div>
+<p>The 0.97 calculation leans entirely on <em>independence</em>: each voter's mistake must be uncorrelated with everyone else's, so errors cancel. Bagged trees are <strong>not</strong> independent — they are trained on overlapping resamples of the same dataset, and each bootstrap sample is usually large enough that the trees end up not sufficiently different. Correlated voters waste the crowd: if everyone makes the <em>same</em> mistake, averaging a million of them fixes nothing. The whole point of the next idea is to manufacture more disagreement.</p>
+</div>
+
+<h3>Random forests: decorrelating the trees</h3>
+
+<p>The fix is almost embarrassingly simple. When growing each tree on its bootstrapped sample, <strong>before each split, select \(k \le d\) of the \(d\) input features at random as the only candidates for that split</strong>. A tree that never even gets to consider the globally strongest feature at some node is forced to find different structure there — so the trees decorrelate, and averaging cancels more variance.</p>
+
+<ul>
+<li>When \(k = d\): every split considers all features — this is exactly bagging.</li>
+<li>When \(k \lt d\): a <strong>random forest</strong>. \(k\) is a hyperparameter, tuned by cross-validation (a common default in practice is \(k \approx \sqrt{d}\)).</li>
+</ul>
+
+<p>Random forests are popular as "blackbox" models: reasonable predictions across a wide range of data with very little configuration. Two honest limitations: if you have very many features but few <em>relevant</em> ones, the probability that a relevant feature survives the random selection of \(k\) candidates is small — the trees can be starved of useful splits; and forests lack the expressive power of the sequential method coming next.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Random Forests</strong> (Breiman, 2001), <em>Machine Learning</em> 45:5–32 — <a href="https://link.springer.com/article/10.1023/A:1010933404324">Springer</a>. Combines bagging with random feature-subset selection at each split, proves the generalization error converges as trees are added (more trees do not overfit), and bounds it in terms of individual tree strength and inter-tree correlation — you want strong trees that disagree. Also introduced out-of-bag error estimates and permutation feature importance, both of which you'll meet in hw4 P3.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Bagging and random forests both reduce variance. What lever does a random forest have that plain bagging lacks, and what happens to that lever at \(k = d\)?</summary><p>The feature-subsampling parameter \(k\): restricting each split to \(k\) random candidate features forces trees to differ beyond what bootstrap resampling alone achieves, decorrelating their errors. At \(k = d\) every split sees all features, the restriction vanishes, and the random forest is exactly bagging.</p></details>
+<details><summary>In the wisdom-of-crowd calculation, what breaks if the 100 voters all read the same newspaper column each morning?</summary><p>Independence. Their errors become correlated — on a day the column is wrong, most voters are wrong together, and the majority vote fails. The binomial calculation \(1 - \text{BinCDF}(50, 100, 0.6) \approx 0.97\) assumed each voter errs independently; with perfectly correlated voters the committee is no better than one voter (0.6). This is exactly why bagged trees, trained on overlapping data, need extra decorrelation.</p></details>
+<details><summary>hw4 P3.4 sweeps <code>max_samples</code> (the bootstrap subset size \(m\)) and P3.5 sweeps <code>max_features</code> (our \(k\)). Predict the qualitative effect of making each very small.</summary><p>Very small \(m\): each tree sees a tiny resample, so individual trees are weak and noisy; variance across trees is high but each tree is also biased — accuracy typically degrades if \(m\) is too small. Very small \(k\): splits rarely get to use informative features (the "few relevant features" warning above), so individual trees weaken; some decorrelation gain, but push too far and the forest underfits. Both are bias-variance dials you tune on validation data, per <a href="04-generalization.html">Chapter 4</a>.</p></details>
+<p><em>Practice:</em> hw4 P3.1–3.6 (random-forest hyperparameters and pixel feature importances on binary MNIST).</p>
+</div>
+
+<h2>4. Boosting and AdaBoost: learning from mistakes</h2>
+
+<h3>From parallel to sequential</h3>
+
+<p>Bagging trains its \(T\) trees independently, in parallel, and weights their votes equally. Boosting asks: what if we choose the models <strong>sequentially</strong>, each one informed by where the current ensemble is still failing — and let the good ones vote louder? Formally, we seek the best classifier of the form \(f_{boost}(\boldsymbol{x}) = \operatorname{sign}(h(\boldsymbol{x}))\), where</p>
+
+$$
+h(\boldsymbol{x}) = \sum_{t=1}^T \beta_t f_t(\boldsymbol{x}), \qquad \beta_t \ge 0,\; f_t \in \mathcal{F}.
+$$
+
+<p>Each \(f_t\) is drawn from some base class \(\mathcal{F}\) (e.g., decision stumps), and \(\beta_t\) is its voting weight — the new ingredient compared to bagging's uniform average. The crucial observation: <em>\(h(\boldsymbol{x})\) can lie in a larger, more complex function class than \(\mathcal{F}\)</em> — a weighted sum of stumps can represent boundaries no single stump can.</p>
+
+<p>Boosting is a <strong>meta-algorithm</strong>: it takes a <strong>base algorithm</strong> (also called a weak learning algorithm or oracle) \(\mathcal{A}\) as input and boosts its accuracy — weak "rules of thumb" at, say, 51% accuracy combine into a predictor at 99%. The base algorithm's contract: it takes a training set \(S\) <em>weighted by a distribution \(D\)</em> and returns a classifier \(f \leftarrow \mathcal{A}(S, D)\). Most algorithms handle weights by simply replacing "total loss" with "weighted total loss" — for example, a weighted decision-tree learner just computes each node's conditional entropy with the example weights in place of raw counts. And if weights are awkward for some algorithm, you can always <em>resample</em> the data according to \(D\) to make an unweighted set.</p>
+
+<p>Here is the loop previewed as a spam-detection story. Train a stump: "contains the word <em>money</em> ⇒ spam." Reweigh the data so the hard cases — spam that doesn't say "money" — get more attention. Train another stump on the reweighted data: "empty to-address ⇒ spam." Repeat, and let the final classifier be the weighted majority vote of all the weak rules.</p>
+
+<h3>Which loss should the ensemble minimize?</h3>
+
+<p>To turn the story into an algorithm we need a loss for \(h\). Finding the best <em>single</em> \(f \in \mathcal{F}\) we know how to do; finding the best weighted combination is done <strong>greedily</strong>: write \(h_t(\boldsymbol{x}) = \sum_{\tau=1}^{t} \beta_\tau f_\tau(\boldsymbol{x})\), assume \(h_{t-1}\) is already built and frozen, and choose only the new pair \(\beta_t, f_t\) to minimize the loss of \(h_t = h_{t-1} + \beta_t f_t\). Different losses give different boosting algorithms:</p>
+
+$$
+\ell(h(\boldsymbol{x}), y) =
+\begin{cases}
+(h(\boldsymbol{x}) - y)^2 & \to \text{least-squares boosting}, \\
+\exp(-y\, h(\boldsymbol{x})) & \to \text{AdaBoost}.
+\end{cases}
+$$
+
+<p>Recall from <a href="03-linear-classification.html">Chapter 3</a> that classification losses are best read as functions of the <strong>margin</strong> \(y\,h(\boldsymbol{x})\) — positive margin means correct, large positive means confidently correct. The exponential loss \(e^{-yh}\) is yet another surrogate for the 0-1 loss, alongside hinge and logistic — but a much more aggressive one:</p>
+
+<figure>
+<svg viewBox="0 0 540 300" role="img" aria-label="Four classification losses as functions of the margin">
+  <defs><marker id="arr1" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+  <!-- axes -->
+  <line x1="50" y1="260" x2="500" y2="260" stroke="#555" marker-end="url(#arr1)"/>
+  <line x1="60" y1="270" x2="60" y2="12" stroke="#555" marker-end="url(#arr1)"/>
+  <!-- ticks x -->
+  <line x1="165" y1="260" x2="165" y2="265" stroke="#555"/><text x="165" y="280" font-size="12" text-anchor="middle" fill="#555">&#8722;1</text>
+  <line x1="270" y1="260" x2="270" y2="265" stroke="#555"/><text x="270" y="280" font-size="12" text-anchor="middle" fill="#555">0</text>
+  <line x1="375" y1="260" x2="375" y2="265" stroke="#555"/><text x="375" y="280" font-size="12" text-anchor="middle" fill="#555">1</text>
+  <line x1="480" y1="260" x2="480" y2="265" stroke="#555"/><text x="480" y="280" font-size="12" text-anchor="middle" fill="#555">2</text>
+  <text x="500" y="252" font-size="13" fill="#555">y&#183;h(x)</text>
+  <!-- ticks y -->
+  <line x1="55" y1="180" x2="60" y2="180" stroke="#555"/><text x="48" y="184" font-size="12" text-anchor="end" fill="#555">1</text>
+  <line x1="55" y1="100" x2="60" y2="100" stroke="#555"/><text x="48" y="104" font-size="12" text-anchor="end" fill="#555">2</text>
+  <line x1="55" y1="20" x2="60" y2="20" stroke="#555"/><text x="48" y="24" font-size="12" text-anchor="end" fill="#555">3</text>
+  <text x="68" y="18" font-size="13" fill="#555">loss</text>
+  <!-- 0-1 loss: black step -->
+  <polyline points="60,180 270,180 270,260 480,260" fill="none" stroke="#1f2937" stroke-width="2.5"/>
+  <!-- hinge: blue dotted -->
+  <polyline points="60,20 375,260 480,260" fill="none" stroke="#1d4ed8" stroke-width="2" stroke-dasharray="3,4"/>
+  <!-- log loss: red dash-dot -->
+  <polyline points="66,20 112,64 165,108 218,148 270,180 322,205 375,224 428,237 480,245" fill="none" stroke="#b91c1c" stroke-width="2" stroke-dasharray="9,3,2,3"/>
+  <!-- exp loss: teal solid -->
+  <polyline points="155,20 165,43 191,91 218,128 244,157 270,180 322,212 375,231 428,242 480,249" fill="none" stroke="#0f766e" stroke-width="2.5"/>
+  <!-- legend -->
+  <line x1="330" y1="40" x2="362" y2="40" stroke="#1f2937" stroke-width="2.5"/><text x="370" y="44" font-size="13" fill="#1f2937">0-1 loss</text>
+  <line x1="330" y1="62" x2="362" y2="62" stroke="#1d4ed8" stroke-width="2" stroke-dasharray="3,4"/><text x="370" y="66" font-size="13" fill="#1f2937">hinge loss</text>
+  <line x1="330" y1="84" x2="362" y2="84" stroke="#b91c1c" stroke-width="2" stroke-dasharray="9,3,2,3"/><text x="370" y="88" font-size="13" fill="#1f2937">log loss</text>
+  <line x1="330" y1="106" x2="362" y2="106" stroke="#0f766e" stroke-width="2.5"/><text x="370" y="110" font-size="13" fill="#1f2937">exp loss</text>
+</svg>
+<figcaption>Figure 2 — Four losses as a function of the margin \(y \cdot h(\boldsymbol{x})\). All curves pass near \((0, 1)\). The exponential loss penalizes being far away from the decision boundary a lot more — it blows up exponentially on the wrong side, which is exactly what will drive AdaBoost's aggressive reweighting of misclassified points (and, as a caveat, its sensitivity to mislabeled ones).</figcaption>
+</figure>
+
+<h3>Deriving AdaBoost</h3>
+
+<p>AdaBoost is what falls out of greedily minimizing the exponential loss. Fix round \(t\), with \(h_{t-1}\) frozen. The total loss of \(h_t = h_{t-1} + \beta_t f_t\) over the training set factorizes beautifully, because exponentials turn sums into products:</p>
+
+$$
+\sum_{i=1}^{n} \exp\!\big(-y_i h_t(\boldsymbol{x}_i)\big)
+= \sum_{i=1}^{n} \underbrace{\exp\!\big(-y_i h_{t-1}(\boldsymbol{x}_i)\big)}_{\text{fixed: past performance on } i}\; \exp\!\big(-y_i \beta_t f_t(\boldsymbol{x}_i)\big)
+= \text{const}_t \cdot \sum_{i=1}^{n} D_t(i)\, \exp\!\big(-y_i \beta_t f_t(\boldsymbol{x}_i)\big),
+$$
+
+<p>where in the last step we defined the <strong>weights</strong></p>
+
+$$
+D_t(i) = \frac{\exp(-y_i h_{t-1}(\boldsymbol{x}_i))}{\text{const}_t},
+$$
+
+<p>with \(\text{const}_t\) the normalizing constant that makes \(\sum_i D_t(i) = 1\) — that is, it makes \(D_t\) a distribution. Pause on what \(D_t(i)\) is: it is large exactly when the current ensemble \(h_{t-1}\) has a small or negative margin on example \(i\) — when example \(i\) is still being gotten wrong. <em>The weighted distribution over examples is the ensemble's record of its own mistakes.</em></p>
+
+<p>Now use the fact that \(f_t(\boldsymbol{x}_i) \in \{\pm 1\}\), so \(y_i f_t(\boldsymbol{x}_i)\) is \(+1\) on correctly classified points and \(-1\) on mistakes. Splitting the sum:</p>
+
+$$
+\sum_{i=1}^{n} D_t(i) e^{-y_i \beta_t f_t(\boldsymbol{x}_i)}
+= \!\!\sum_{i:\, y_i \ne f_t(\boldsymbol{x}_i)}\!\! D_t(i)\, e^{\beta_t} \;+\; \!\!\sum_{i:\, y_i = f_t(\boldsymbol{x}_i)}\!\! D_t(i)\, e^{-\beta_t}
+= \epsilon_t e^{\beta_t} + (1 - \epsilon_t) e^{-\beta_t},
+$$
+
+<p>where \(\epsilon_t = \sum_{i:\, y_i \ne f_t(\boldsymbol{x}_i)} D_t(i)\) is the <strong>weighted classification error</strong> of \(f_t\) under \(D_t\). One more rearrangement:</p>
+
+$$
+\epsilon_t e^{\beta_t} + (1-\epsilon_t)e^{-\beta_t} = \underbrace{\epsilon_t\big(e^{\beta_t} - e^{-\beta_t}\big)}_{\ge\, 0 \text{ for } \beta_t \ge 0} + \; e^{-\beta_t}.
+$$
+
+<p>Since \(e^{\beta_t} - e^{-\beta_t} \ge 0\), the only part \(f_t\) controls enters through \(\epsilon_t\), and smaller is better. The conclusion: <strong>the base algorithm should find \(f_t\) minimizing the weighted classification error \(\epsilon_t\)</strong> — which is exactly what we intuitively wanted a weak learner trained on weighted data to do. The derivation didn't assume it; it <em>derived</em> it.</p>
+
+<div class="box mathbox"><div class="box-title">The math — solving for \(\beta_t\)</div>
+<p>With \(f_t\) (hence \(\epsilon_t\)) fixed, it is a good exercise to verify, using the fact that \(e^x\) is a convex function of \(x\), that the minimizing weight is \(\beta_t = \frac{1}{2}\ln\frac{1-\epsilon_t}{\epsilon_t}\). Here is the full solution. Define</p>
+$$
+g(\beta) = \epsilon_t\, e^{\beta} + (1 - \epsilon_t)\, e^{-\beta}.
+$$
+<p><strong>Step 1 — convexity.</strong> \(e^{\beta}\) and \(e^{-\beta}\) are both convex in \(\beta\), and \(\epsilon_t, 1-\epsilon_t \ge 0\), so \(g\) is a non-negative combination of convex functions, hence convex. (Directly: \(g''(\beta) = \epsilon_t e^{\beta} + (1-\epsilon_t)e^{-\beta} \gt 0\).) So any stationary point is the global minimum.</p>
+<p><strong>Step 2 — stationary point.</strong> Set the derivative to zero:</p>
+$$
+g'(\beta) = \epsilon_t\, e^{\beta} - (1 - \epsilon_t)\, e^{-\beta} = 0
+\;\;\Longrightarrow\;\; \epsilon_t\, e^{\beta} = (1-\epsilon_t)\, e^{-\beta}
+\;\;\Longrightarrow\;\; e^{2\beta} = \frac{1 - \epsilon_t}{\epsilon_t},
+$$
+<p>where the last step multiplies both sides by \(e^{\beta}/\epsilon_t\). Take logs and halve:</p>
+$$
+\boxed{\;\beta_t = \frac{1}{2}\ln\!\left(\frac{1 - \epsilon_t}{\epsilon_t}\right).\;}
+$$
+<p><strong>Sanity checks.</strong> If \(\epsilon_t = 0.5\) (a coin-flip learner), \(\beta_t = \frac12 \ln 1 = 0\): useless classifiers get zero vote. As \(\epsilon_t \to 0\), \(\beta_t \to \infty\): a perfect classifier dominates the vote. And \(\beta_t \gt 0 \iff \epsilon_t \lt 0.5\) — the base algorithm should be something non-trivial, i.e., better than chance on the weighted data.</p>
+</div>
+
+<p>Finally, the weights update themselves recursively. Substituting \(h_t = h_{t-1} + \beta_t f_t\) into the definition of \(D_{t+1}\) and absorbing constants:</p>
+
+$$
+D_{t+1}(i) \;\propto\; D_t(i)\, e^{-\beta_t y_i f_t(\boldsymbol{x}_i)} =
+\begin{cases}
+D_t(i)\, e^{-\beta_t} & \text{if } f_t(\boldsymbol{x}_i) = y_i, \\
+D_t(i)\, e^{\beta_t} & \text{otherwise,}
+\end{cases}
+$$
+
+<p>then renormalize so the weights sum to 1. In words: <em>exponentially decrease the weights on correctly classified points and increase them on incorrectly classified points.</em></p>
+
+<h3>The full algorithm</h3>
+
+<div class="box mathbox"><div class="box-title">The math — AdaBoost</div>
+<p><strong>Input:</strong> training set \(S\), base algorithm \(\mathcal{A}\). <strong>Initialize \(D_1\) to be uniform</strong>: \(D_1(i) = 1/n\).</p>
+<p>For \(t = 1, \ldots, T\):</p>
+<ol>
+<li>Obtain a weak classifier \(f_t \leftarrow \mathcal{A}(S, D_t)\).</li>
+<li>Compute its weighted error \(\epsilon_t = \sum_{i:\, f_t(\boldsymbol{x}_i) \ne y_i} D_t(i)\) and its vote weight
+$$\beta_t = \frac{1}{2}\ln\!\left(\frac{1-\epsilon_t}{\epsilon_t}\right) \qquad (\beta_t \gt 0 \iff \epsilon_t \lt 0.5).$$</li>
+<li>Update the distribution: \(D_{t+1}(i) \propto D_t(i)\, e^{-\beta_t y_i f_t(\boldsymbol{x}_i)}\), normalized to sum to 1.</li>
+</ol>
+<p><strong>Output:</strong> \(\displaystyle f_{boost}(\boldsymbol{x}) = \operatorname{sgn}\!\left(\sum_{t=1}^{T} \beta_t f_t(\boldsymbol{x})\right).\)</p>
+</div>
+
+<p>AdaBoost ("adaptive boosting") is due to Freund &amp; Schapire (1997), who showed it needs no prior knowledge of how good the weak learner is and drives training error down exponentially fast; the work won the 2003 Gödel Prize. The spirit of the method in one line: <em>put more weight on difficult-to-classify instances and less on those already handled well; new weak learners are added sequentially, focusing on the harder patterns.</em></p>
+
+<h3>The 10-point worked example, every weight shown</h3>
+
+<div class="box example"><div class="box-title">Worked example — three stumps, ten points, zero mistakes</div>
+<p>Here is the complete numeric example, with every number worked out below. Ten points in \(\mathbb{R}^2\), five positive and five negative. The base class \(\mathcal{F}\) is <strong>decision stumps</strong>: axis-aligned threshold tests "\(x_1 \gt \theta\)" or "\(x_2 \gt \theta\)" — depth-1 trees, exactly the "root-only" trees of Section 2. Note that <em>no single stump</em> can predict this dataset accurately. In the figures, symbol size shows each point's current weight.</p>
+<p><strong>Round 1.</strong> \(D_1\) is uniform: every point has weight \(\frac{1}{10} = 0.1\). The base algorithm returns \(f_1\), a vertical split (left predicts \(+\), right predicts \(-\)), which misclassifies <strong>3 points</strong>. Its weighted error and vote:</p>
+$$
+\epsilon_1 = \sum_{i:\, f_1(\boldsymbol{x}_i) \ne y_i} D_1(i) = 3 \times 0.1 = 0.3, \qquad
+\beta_1 = \tfrac{1}{2}\ln\!\left(\tfrac{0.7}{0.3}\right) = \tfrac{1}{2}\ln(2.33) \approx 0.42.
+$$
+<p>Update the weights: each misclassified point becomes \(\frac{0.1\, e^{0.42}}{\text{const}} \approx \frac{0.153}{0.917} \approx 0.17\), each correct point \(\frac{0.1\, e^{-0.42}}{\text{const}} \approx \frac{0.066}{0.917} \approx 0.07\), where \(\text{const} \approx 3(0.153) + 7(0.066) = 0.917\) renormalizes (the normalizing constant that makes \(D_2\) a distribution). Check: \(3(0.17) + 7(0.07) = 1\). And notice something elegant: the three mistakes now carry total weight \(\approx 0.5\) — under \(D_2\), \(f_1\) has been downgraded to a coin flip, so round 2 <em>must</em> find something new.</p>
+<p><strong>Round 2.</strong> On the reweighted data, \(f_2\) is another vertical split, further right. It gets the heavy points right but misclassifies <strong>3 points</strong> that \(f_1\) had handled (weight \(\approx 0.07\) each):</p>
+$$
+\epsilon_2 = 3 \times 0.0714 \approx 0.21, \qquad
+\beta_2 = \tfrac{1}{2}\ln\!\left(\tfrac{0.786}{0.214}\right) \approx 0.65.
+$$
+<p>(Carrying the unrounded weight \(0.0714\) reproduces \(\beta_2 = 0.65\) exactly.) Those three points are up-weighted in \(D_3\); what should these weights be? That's your first checkpoint question below.</p>
+<p><strong>Round 3.</strong> \(f_3\) is a <em>horizontal</em> split (top predicts \(+\), bottom \(-\)), again misclassifying <strong>3 points</strong> — but only ones that both \(f_1\) and \(f_2\) got right, whose weights have shrunk to \(\approx 0.045\):</p>
+$$
+\epsilon_3 \approx 3 \times 0.045 \approx 0.14, \qquad
+\beta_3 = \tfrac{1}{2}\ln\!\left(\tfrac{0.86}{0.14}\right) \approx 0.92.
+$$
+<p><strong>Final classifier:</strong></p>
+$$
+H_{final} = \operatorname{sign}\big(0.42\, f_1 + 0.65\, f_2 + 0.92\, f_3\big).
+$$
+<p>Each weak stump makes 3 mistakes — yet \(H_{final}\) classifies <strong>all 10 points correctly</strong>. Why: the three rounds' mistake sets are disjoint, so every point is misclassified by at most one stump, and the other two stumps always outvote it (the smallest two-weight coalition, \(0.42 + 0.65 = 1.07\), beats the largest single weight, \(0.92\)). This is the headline takeaway: a weighted vote of weak learners can be perfect even though none of them individually comes close.</p>
+</div>
+
+<figure>
+<svg viewBox="0 0 760 280" role="img" aria-label="Three AdaBoost rounds on ten points, with reweighting, and the final weighted vote">
+  <!-- ============ panel 1 ============ -->
+  <g>
+    <rect x="25" y="45" width="52" height="150" fill="#fde8e8"/>
+    <rect x="77" y="45" width="98" height="150" fill="#e0ecff"/>
+    <rect x="25" y="45" width="150" height="150" fill="none" stroke="#555"/>
+    <line x1="77" y1="45" x2="77" y2="195" stroke="#0f766e" stroke-width="2.5"/>
+    <!-- plus points A B C D E -->
+    <text x="50" y="80" font-size="14" text-anchor="middle" fill="#b91c1c">+</text>
+    <text x="55" y="160" font-size="14" text-anchor="middle" fill="#b91c1c">+</text>
+    <text x="95" y="80" font-size="14" text-anchor="middle" fill="#b91c1c">+</text>
+    <text x="115" y="110" font-size="14" text-anchor="middle" fill="#b91c1c">+</text>
+    <text x="125" y="95" font-size="14" text-anchor="middle" fill="#b91c1c">+</text>
+    <!-- minus points F G H I J -->
+    <text x="95" y="170" font-size="14" text-anchor="middle" fill="#1d4ed8">&#8722;</text>
+    <text x="120" y="180" font-size="14" text-anchor="middle" fill="#1d4ed8">&#8722;</text>
+    <text x="85" y="190" font-size="14" text-anchor="middle" fill="#1d4ed8">&#8722;</text>
+    <text x="150" y="80" font-size="14" text-anchor="middle" fill="#1d4ed8">&#8722;</text>
+    <text x="155" y="110" font-size="14" text-anchor="middle" fill="#1d4ed8">&#8722;</text>
+    <!-- circles: mistakes C D E -->
+    <circle cx="95" cy="75" r="10" fill="none" stroke="#555" stroke-dasharray="3,2"/>
+    <circle cx="115" cy="105" r="10" fill="none" stroke="#555" stroke-dasharray="3,2"/>
+    <circle cx="125" cy="90" r="10" fill="none" stroke="#555" stroke-dasharray="3,2"/>
+    <text x="100" y="218" font-size="13" text-anchor="middle" fill="#1f2937">f&#8321;: &#949;&#8321; = 0.3, &#946;&#8321; &#8776; 0.42</text>
+  </g>
+  <!-- ============ panel 2 ============ -->
+  <g>
+    <rect x="225" y="45" width="110" height="150" fill="#fde8e8"/>
+    <rect x="335" y="45" width="40" height="150" fill="#e0ecff"/>
+    <rect x="225" y="45" width="150" height="150" fill="none" stroke="#555"/>
+    <line x1="335" y1="45" x2="335" y2="195" stroke="#0f766e" stroke-width="2.5"/>
+    <!-- plus: A B small, C D E big (0.17) -->
+    <text x="250" y="80" font-size="12" text-anchor="middle" fill="#b91c1c">+</text>
+    <text x="255" y="160" font-size="12" text-anchor="middle" fill="#b91c1c">+</text>
+    <text x="295" y="81" font-size="20" text-anchor="middle" fill="#b91c1c">+</text>
+    <text x="315" y="111" font-size="20" text-anchor="middle" fill="#b91c1c">+</text>
+    <text x="325" y="96" font-size="20" text-anchor="middle" fill="#b91c1c">+</text>
+    <!-- minus: F G H small, I J small -->
+    <text x="295" y="170" font-size="12" text-anchor="middle" fill="#1d4ed8">&#8722;</text>
+    <text x="320" y="180" font-size="12" text-anchor="middle" fill="#1d4ed8">&#8722;</text>
+    <text x="285" y="190" font-size="12" text-anchor="middle" fill="#1d4ed8">&#8722;</text>
+    <text x="350" y="80" font-size="12" text-anchor="middle" fill="#1d4ed8">&#8722;</text>
+    <text x="355" y="110" font-size="12" text-anchor="middle" fill="#1d4ed8">&#8722;</text>
+    <!-- circles: mistakes F G H -->
+    <circle cx="295" cy="165" r="10" fill="none" stroke="#555" stroke-dasharray="3,2"/>
+    <circle cx="320" cy="175" r="10" fill="none" stroke="#555" stroke-dasharray="3,2"/>
+    <circle cx="285" cy="185" r="10" fill="none" stroke="#555" stroke-dasharray="3,2"/>
+    <text x="300" y="218" font-size="13" text-anchor="middle" fill="#1f2937">f&#8322;: &#949;&#8322; &#8776; 0.21, &#946;&#8322; &#8776; 0.65</text>
+  </g>
+  <!-- ============ panel 3 ============ -->
+  <g>
+    <rect x="425" y="45" width="150" height="80" fill="#fde8e8"/>
+    <rect x="425" y="125" width="150" height="70" fill="#e0ecff"/>
+    <rect x="425" y="45" width="150" height="150" fill="none" stroke="#555"/>
+    <line x1="425" y1="125" x2="575" y2="125" stroke="#0f766e" stroke-width="2.5"/>
+    <!-- plus: A small, B small(circled), C D E medium -->
+    <text x="450" y="80" font-size="11" text-anchor="middle" fill="#b91c1c">+</text>
+    <text x="455" y="160" font-size="11" text-anchor="middle" fill="#b91c1c">+</text>
+    <text x="495" y="80" font-size="16" text-anchor="middle" fill="#b91c1c">+</text>
+    <text x="515" y="111" font-size="16" text-anchor="middle" fill="#b91c1c">+</text>
+    <text x="525" y="96" font-size="16" text-anchor="middle" fill="#b91c1c">+</text>
+    <!-- minus: F G H big (0.167), I J small (circled) -->
+    <text x="495" y="172" font-size="20" text-anchor="middle" fill="#1d4ed8">&#8722;</text>
+    <text x="520" y="182" font-size="20" text-anchor="middle" fill="#1d4ed8">&#8722;</text>
+    <text x="485" y="192" font-size="20" text-anchor="middle" fill="#1d4ed8">&#8722;</text>
+    <text x="550" y="80" font-size="11" text-anchor="middle" fill="#1d4ed8">&#8722;</text>
+    <text x="555" y="110" font-size="11" text-anchor="middle" fill="#1d4ed8">&#8722;</text>
+    <!-- circles: mistakes B I J -->
+    <circle cx="455" cy="156" r="10" fill="none" stroke="#555" stroke-dasharray="3,2"/>
+    <circle cx="550" cy="76" r="10" fill="none" stroke="#555" stroke-dasharray="3,2"/>
+    <circle cx="555" cy="106" r="10" fill="none" stroke="#555" stroke-dasharray="3,2"/>
+    <text x="500" y="218" font-size="13" text-anchor="middle" fill="#1f2937">f&#8323;: &#949;&#8323; &#8776; 0.14, &#946;&#8323; &#8776; 0.92</text>
+  </g>
+  <!-- arrows between panels -->
+  <text x="200" y="125" font-size="16" text-anchor="middle" fill="#555">&#8594;</text>
+  <text x="400" y="125" font-size="16" text-anchor="middle" fill="#555">&#8594;</text>
+  <!-- final formula -->
+  <text x="380" y="252" font-size="14" text-anchor="middle" fill="#1f2937">H&#8202;final = sign( 0.42 f&#8321; + 0.65 f&#8322; + 0.92 f&#8323; )  &#8212;  all 10 points correct</text>
+</svg>
+<figcaption>Figure 3 — Schematic view of the worked example. Symbol size = current weight \(D_t(i)\); dashed circles mark each round's three mistakes; shading shows each stump's predicted regions (red \(+\), blue \(-\)). Each round's mistakes are points the <em>previous</em> rounds handled, with small weights — which is why \(\epsilon_t\) keeps shrinking and \(\beta_t\) keeps growing.</figcaption>
+</figure>
+
+<div class="box warning"><div class="box-title">Common confusion — "weak" does not mean "worse than chance"</div>
+<p>AdaBoost requires each \(f_t\) to beat 50% <em>weighted</em> error: \(\beta_t \gt 0\) only when \(\epsilon_t \lt 0.5\). If a learner has \(\epsilon_t \gt 0.5\), the formula assigns it negative weight — which amounts to flipping its predictions, since a classifier that's reliably wrong is also informative. And note that \(\epsilon_t\) is measured under \(D_t\), not under the uniform distribution: each round's bar is "better than chance <em>on the examples the ensemble currently finds hard</em>," which gets genuinely more difficult as \(t\) grows. Separately, keep Figure 2 in mind: the exponential loss makes AdaBoost notoriously sensitive to label noise and outliers — a mislabeled point gets exponentially up-weighted, round after round.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Picking up from round 2: what should the weights \(D_3\) be? Compute all three weight values.</summary><p>Apply \(D_3(i) \propto D_2(i)\, e^{\mp \beta_2}\) with \(\beta_2 = 0.65\) (\(e^{0.65} \approx 1.92\), \(e^{-0.65} \approx 0.52\)). The three round-2 mistakes: \(0.0714 \times 1.92 \approx 0.137\). The three round-1 mistakes (correct in round 2): \(0.167 \times 0.52 \approx 0.087\). The remaining four: \(0.0714 \times 0.52 \approx 0.037\). Normalizer: \(3(0.137) + 3(0.087) + 4(0.037) \approx 0.820\). So \(D_3 \approx 0.167\) for round-2 mistakes, \(0.106\) for round-1 mistakes, \(0.045\) for the four never-missed points — and indeed \(3 \times 0.045 \approx 0.14 = \epsilon_3\), confirming round 3's error comes from three of those four light points.</p></details>
+<details><summary>quiz2 Q5.2 gives five points — four labeled \(+1\) at \((-2,-1), (1,-1), (3,3), (-2,3)\) and one \(-1\) at the center \((0,0)\) — and asks which points get up-weighted after round 1 of AdaBoost with stumps. How do you reason about it?</summary><p>Sketch the points: the lone \(-1\) sits at the center of the four \(+1\)s, so no single axis-aligned threshold separates it. But a stump <em>can</em> get 4 of 5 right — predict \(+1\) on both sides (put the threshold beyond the data), erring only on \((0,0)\). Any stump that instead gets \((0,0)\) right must put at least two of the \(+1\)s on its \(-1\) side, so 1 mistake is the best achievable, and the best first-round stump errs exactly on \((0,0)\) — that is the point whose weight increases. For part (b): with \(T = 2\), \(f_{boost} = \operatorname{sign}(\beta_1 f_1 + \beta_2 f_2)\). Wherever the two stumps agree, the vote outputs their common answer; wherever they disagree, the stump with the larger \(\beta\) wins — and it is the <em>same</em> winner at every such point. Either way \(f_{boost}\) outputs exactly what the larger-\(\beta\) stump says: the boosted classifier collapses to a single stump. Since no stump classifies all 5 points correctly, neither can the \(T=2\) ensemble. (You need \(T \ge 3\) voters before a weighted vote can beat its best member — exactly what the 10-point example exploits.)</p></details>
+<details><summary>Why initialize \(D_1\) uniform rather than, say, putting extra weight on points you suspect are hard?</summary><p>\(D_t(i) \propto \exp(-y_i h_{t-1}(\boldsymbol{x}_i))\) by definition, and before round 1 the ensemble is \(h_0 = 0\), giving \(\exp(0) = 1\) for every point — uniform after normalization. The uniform start isn't a heuristic; it's what the exponential-loss derivation dictates: with no ensemble yet, no point has any record of being hard.</p></details>
+<p><em>Practice:</em> exam2-practice §3(c) (run round 1 of AdaBoost with naive Bayes as the base learner: compute \(\beta_1\) and \(D_2\) on the 5-mushroom table — the formulas are exactly steps 2–3 of the algorithm box) and quiz2 Q5.2. With no solution keys provided, mimic the worked example above: count weighted mistakes, apply \(\beta = \frac12\ln\frac{1-\epsilon}{\epsilon}\), multiply by \(e^{\pm\beta}\), renormalize.</p>
+</div>
+
+<h2>5. Gradient boosting and XGBoost</h2>
+
+<p>Step back and look at what AdaBoost really did: it minimized one particular loss (exponential) by adding one function at a time. Friedman's insight (2001) was that this is <strong>gradient descent in function space</strong>, and it works for <em>any</em> differentiable loss.</p>
+
+<div class="box intuition"><div class="box-title">Intuition — descending in function space</div>
+<p>In <a href="02-linear-regression.html">Chapter 2</a>, gradient descent updated a weight vector: \(\boldsymbol{w} \leftarrow \boldsymbol{w} - \eta \nabla L\). Gradient boosting does the same thing where the "parameter" is the predictor \(F\) itself. The gradient of the total loss with respect to the predictions \(F(\boldsymbol{x}_1), \ldots, F(\boldsymbol{x}_n)\) tells you how you'd like to nudge each prediction; you can't nudge predictions directly (you need a function defined everywhere, not just on training points), so you <em>fit a small regression tree to the desired nudges</em> and add it to the ensemble. Each tree is one gradient step.</p>
+</div>
+
+<div class="box mathbox"><div class="box-title">The math — one round of gradient boosting</div>
+<p>Maintain an ensemble \(F\). At each round:</p>
+<ol>
+<li>Compute <strong>pseudo-residuals</strong> — the negative gradient of the loss at the current predictions:
+$$ r_i = -\frac{\partial\, L\big(y_i, F(\boldsymbol{x}_i)\big)}{\partial F(\boldsymbol{x}_i)}, \qquad i = 1, \ldots, n. $$</li>
+<li>Fit a small regression tree \(h\) to the pairs \((\boldsymbol{x}_i, r_i)\).</li>
+<li>Update with a <strong>shrinkage factor</strong> (learning rate) \(\nu\): \(F \leftarrow F + \nu\, h\).</li>
+</ol>
+<p>For squared loss \(L = \frac12 (y_i - F(\boldsymbol{x}_i))^2\), the pseudo-residual is just the ordinary residual \(r_i = y_i - F(\boldsymbol{x}_i)\): each new tree literally predicts what's left over. Small \(\nu\), many rounds, shallow trees is the standard strongly-regularized regime.</p>
+</div>
+
+<div class="box example"><div class="box-title">Worked example — the exam2-practice §4 derivation</div>
+<p>The exam2-practice §4 problem poses exactly the squared-loss version. With residuals \(r_i = y_i - f_{t-1}(\boldsymbol{x}_i)\), the round-\(t\) objective is \(L(\beta_t, h_t) = \sum_i \big(\beta_t h_t(\boldsymbol{x}_i) - r_i\big)^2\), and part (a) asks for the optimal \(\beta_t\) given a fixed \(h_t\). Differentiate and set to zero:</p>
+$$
+\frac{\partial L}{\partial \beta_t} = 2\sum_i h_t(\boldsymbol{x}_i)\big(\beta_t h_t(\boldsymbol{x}_i) - r_i\big) = 0
+\;\;\Longrightarrow\;\;
+\beta_t^* = \frac{\sum_i h_t(\boldsymbol{x}_i)\, r_i}{\sum_i h_t(\boldsymbol{x}_i)^2}.
+$$
+<p>Read it: the optimal step size is the projection of the residual vector onto the new learner's prediction vector — least squares in one variable, the same pattern as <a href="02-linear-regression.html">Chapter 2</a>. (Part (b) of that problem then shows the best base learner is the one most <em>correlated</em> with the residuals after normalization — fitting the negative gradient, exactly as the algorithm box says.) Tiny numeric check: if \(h_t\) predicts \((1, 1, -1)\) on three points with residuals \((0.5, 0.3, -0.4)\), then \(\beta_t^* = \frac{0.5 + 0.3 + 0.4}{3} = 0.4\).</p>
+</div>
+
+<p><strong>XGBoost</strong> is the engineering apotheosis of this idea, and the reason "gradient boosting" usually means "XGBoost (or LightGBM/CatBoost)" in practice: it replaces the first-order gradient step with a second-order (Newton-style) approximation of the loss, adds explicit regularization penalties on tree size and leaf weights, finds splits with a sparsity-aware algorithm and a weighted quantile sketch, and is built for out-of-core, cache-aware computation that scales to billions of examples. For years it was the most common ingredient in Kaggle-winning solutions on tabular data.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>XGBoost: A Scalable Tree Boosting System</strong> (Chen &amp; Guestrin, 2016) — <a href="https://arxiv.org/abs/1603.02754">arXiv</a>. The systems paper that industrialized Friedman's gradient boosting: second-order loss approximation, explicit L1/L2 tree-complexity regularization, sparsity-aware split finding, and scalable out-of-core training. Still the standard baseline that deep learning must beat on tabular data. Pair it with the source theory: <strong>Greedy Function Approximation: A Gradient Boosting Machine</strong> (Friedman, 2001) — <a href="https://doi.org/10.1214/aos/1013203451">DOI</a>.</p>
+</div>
+
+<h2>6. Reality check: trees still run tabular data</h2>
+
+<p>One current-events headline is worth quoting: <strong>ensemble methods have been state of the art on tabular data</strong>, but <strong>recent Transformer-based techniques have outperformed them in certain settings</strong>. Two papers tell the story.</p>
+
+<p>The first, <em>"Why do tree-based models still outperform deep learning on tabular data?"</em> (Grinsztajn, Oyallon &amp; Varoquaux), benchmarks 45 tabular datasets — with roughly 20,000 compute-hours of hyperparameter search — and finds that tree ensembles (XGBoost, random forests) remain state of the art on medium-sized tabular data (around 10K samples), even before accounting for their speed advantage. Their analysis of inductive biases issues three challenges any tabular neural network must meet: be robust to uninformative features, preserve the orientation of the data (those axis-aligned splits are a feature, not a bug — recall the restaurant table: structured data, where every feature has meaning), and easily learn irregular, non-smooth functions.</p>
+
+<p>The second is the counterpoint: <em>"Accurate predictions on small data with a tabular foundation model"</em> (Hollmann et al., published in <em>Nature</em>, January 2025) introduces <strong>TabPFN</strong>, a transformer-based tabular foundation model pre-trained across millions of <em>synthetic</em> datasets. On datasets of up to 10,000 samples it outperforms all previous methods by a wide margin — in 2.8 seconds it beats an ensemble of the strongest baselines tuned for 4 hours — while also supporting fine-tuning, data generation, and density estimation. The architecture behind that result is the subject of <a href="16-transformers-pretraining.html">Chapter 16</a>.</p>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>This is a rare case where the foundations connect directly to the current state of the art, and it should calibrate your defaults as a practitioner. In 2026, if your data is a table — features with meanings, mixed types, a few thousand to a few hundred thousand rows, the kind of metadata/results tables you actually handle in research — a tuned gradient-boosted ensemble is the baseline, and per Grinsztajn et al. it is still usually the winner; reach for it before any neural net, and force any deep model to beat it. At the same time, TabPFN is an early sign that pretraining-at-scale, the strategy that conquered text (Chapters 11–16), is coming for tables too. Trees are not a history lesson; they are the standing champion that the transformer methods you'll study next are still trying to dethrone.</p>
+</div>
+
+<h2>Summary</h2>
+
+<ul>
+<li>A <strong>decision tree</strong> predicts by traversing tests from root to leaf, partitioning input space into axis-aligned rectangles — a nonlinear, highly interpretable model. Its structure, node tests, and leaf values are all learned.</li>
+<li>Exact ERM over trees is infeasible — roughly \((\#\text{features})^T\) candidate trees, and the discrete parameters rule out gradient methods — so trees are grown <strong>greedily, top-down</strong>: pick the best split, recurse on the children, stop at pure or empty nodes.</li>
+<li>"Best split" = smallest <strong>conditional entropy</strong> \(H(Y \mid A) = \sum_a P(A{=}a) H(Y \mid A{=}a)\) (or weighted <strong>Gini impurity</strong>). In the restaurant example: Patrons scores \(0.45\), Type scores \(1.0\) — Patrons becomes the root.</li>
+<li>Unpruned trees reach zero training error and <strong>overfit</strong>; regularize by capping depth, requiring minimum node sizes, and tuning on a validation set (hw4 territory).</li>
+<li><strong>Bagging</strong> = bootstrap resampling + aggregating (averaging or majority vote); it cuts the variance of unstable trees, as the wisdom-of-crowd calculation quantifies: 100 independent 60%-accurate voters give a 97%-accurate majority. <strong>Random forests</strong> add per-split feature subsampling (\(k \lt d\) candidates) to decorrelate the trees that bootstrapping alone leaves too similar.</li>
+<li><strong>AdaBoost</strong> greedily minimizes exponential loss: train a weak learner on weighted data, weight its vote by \(\beta_t = \frac12 \ln\frac{1-\epsilon_t}{\epsilon_t}\), multiply mistake weights by \(e^{\beta_t}\) and correct weights by \(e^{-\beta_t}\), repeat. Three stumps that each err on 3 of 10 points can vote their way to a perfect classifier.</li>
+<li><strong>Gradient boosting</strong> generalizes this to any differentiable loss — each tree fits the negative gradient (pseudo-residuals) of the loss in function space; <strong>XGBoost</strong> is its scalable, regularized industrial implementation.</li>
+<li>Tree ensembles remain <strong>state of the art on tabular data</strong> (Grinsztajn et al.), with transformer-based models like TabPFN (Nature, 2025) only recently competitive in some regimes.</li>
+</ul>
+
+<div class="checkpoint"><div class="box-title">Check your understanding — chapter capstone</div>
+<details><summary>Bagging trains trees in parallel on resampled data with equal votes; AdaBoost trains them sequentially on reweighted data with unequal votes. Match each design choice to the problem it solves.</summary><p>Bagging attacks <em>variance</em>: trees are unstable, so train many on perturbed (bootstrapped) data and average — independent-ish errors cancel, per the binomial argument. Equal votes make sense because the trees are exchangeable copies of the same procedure. AdaBoost attacks the <em>weakness of each individual learner</em>: a stump can't represent the target at all, so build an additive model where each new learner is explicitly aimed (via \(D_t\)) at what the ensemble still gets wrong, and weight votes by quality (\(\beta_t\)), since later learners solve different — and weighted-harder — subproblems.</p></details>
+<details><summary>You run AdaBoost and observe \(\epsilon_4 = 0.5\) exactly. What is \(\beta_4\), what happens to \(D_5\), and what does it tell you?</summary><p>\(\beta_4 = \frac12\ln(1) = 0\): the learner gets no vote, and since \(e^{0} = 1\) the weights don't change (\(D_5 = D_4\)). It means the base algorithm could do no better than chance on the current weighted distribution — the weak-learning assumption has failed, and boosting stalls; running more rounds with the same base class will keep returning the same useless answer.</p></details>
+<details><summary>Compute the conditional entropy (base 2) of splitting the restaurant root on "Hungry" instead. Hun = T for \(X_1, X_2, X_4, X_6, X_8, X_{10}, X_{12}\) (5 wait, 2 don't), Hun = F for the rest (1 waits, 4 don't).</summary><p>Hun = T child (5+, 2−): \(H = -(\frac57\log_2\frac57 + \frac27\log_2\frac27) \approx 0.863\). Hun = F child (1+, 4−): \(H = -(\frac15\log_2\frac15 + \frac45\log_2\frac45) \approx 0.722\). Weighted: \(\frac{7}{12}(0.863) + \frac{5}{12}(0.722) \approx 0.504 + 0.301 = 0.80\). Better than Type (1.0), worse than Patrons (0.45) — consistent with the claim that Patrons beats every feature, and with Hungry appearing one level <em>below</em> Patrons in the final tree.</p></details>
+<p><em>Practice roundup for this chapter:</em> hw4 P1 (impurity computations), hw4 P3 (forests in sklearn), exam2-practice §1 Q6–Q7 (trees), §3(c) (AdaBoost round 1), §4 (boosting for regression), quiz2 Q5.1–Q5.2 and Q7(5)–(6). No solutions are distributed for any of these — the worked examples in this chapter are your reference for the methods.</p>
+</div>
+
+<h2>Going deeper</h2>
+
+<ul>
+<li><strong>The Elements of Statistical Learning</strong> (Hastie, Tibshirani &amp; Friedman) — <a href="https://hastie.su.domains/ElemStatLearn/">free PDF</a>. The definitive treatments of trees, bagging, random forests, and boosting (chapter 10, by gradient boosting's inventor's colleagues); the source of the bootstrap-trees figure used above.</li>
+<li><strong>An Introduction to Statistical Learning</strong> (James, Witten, Hastie &amp; Tibshirani) — <a href="https://www.statlearning.com/">free PDF, R and Python editions</a>. The gentler companion: its tree/forest/boosting chapter plus labs is the fastest route from this chapter to working code.</li>
+<li><strong>Stanford CS229 ensemble-methods slides</strong> (Nandita Bhaskhar) — <a href="https://cs229.stanford.edu/lectures-spring2022/cs229-boosting_slides.pdf">PDF</a>. A compact second telling of bagging through boosting.</li>
+<li><strong>StatQuest</strong> (Josh Starmer) — <a href="https://statquest.org/">statquest.org</a>. Zero-prerequisite visual walkthroughs of random forests, AdaBoost, and a famously good four-part gradient-boosting/XGBoost series; ideal before a second pass at the math.</li>
+<li><strong>Greedy Function Approximation: A Gradient Boosting Machine</strong> (Friedman, 2001) — <a href="https://doi.org/10.1214/aos/1013203451">DOI</a>. Demanding but foundational: once you see boosting as functional gradient descent, XGBoost and friends are corollaries. Read the <a href="https://arxiv.org/abs/1603.02754">XGBoost paper</a> right after.</li>
+</ul>
+
+<p>Next, we leave hand-crafted model families behind: <a href="07-neural-networks.html">Chapter 7</a> builds neural networks, where the features themselves are learned — and where the gradient-based optimization that trees couldn't use becomes the whole story.</p>
+
+</div>
+</main>
+<script>window.ROOT='../';</script>
+<script src="../assets/nav.js"></script>
+</body>
+</html>

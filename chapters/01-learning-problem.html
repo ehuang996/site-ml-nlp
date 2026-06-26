@@ -1,0 +1,511 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>1 · Math &amp; the Learning Problem — Zero to Hero: ML &amp; NLP</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+  onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'\\(',right:'\\)',display:false}]});"></script>
+</head>
+<body>
+<main>
+<div class="content">
+
+<h1>Math &amp; the Learning Problem</h1>
+<p class="chapter-meta">Part I · ~45 min read · What this chapter assumes: high-school algebra and nothing else. · What you'll be able to do after: read the notation used everywhere on this site; compute dot products, gradients, and expectations by hand; state the supervised-learning framework (input/output space, loss, function class, ERM, risk); explain the optimization-vs-generalization split; and set up — but not yet solve — linear regression.</p>
+
+<p>This chapter is the foundation stone for everything else on this site. It has two halves. <strong>Part A</strong> is a compact refresher on the three pieces of math machine learning actually uses day to day: vectors and dot products, derivatives and gradients, and basic probability. <strong>Part B</strong> then builds the framework that every later chapter hangs on: what learning <em>is</em>, how we measure it, and why every supervised method decomposes into the same four design questions. By the end we will have set up linear regression — the first concrete learning algorithm — and <a href="02-linear-regression.html">Chapter 2</a> will solve it.</p>
+
+<p>One more thing before we start: this chapter <strong>fixes the notation for the whole site</strong>. When Chapter 7 writes \(\nabla F(w)\) or Chapter 13 writes \(\hat{R}_S(f)\), the symbols mean exactly what they mean here. There is a notation card near the end of this page you can come back to anytime.</p>
+
+<h2>Part A — The math you actually need</h2>
+
+<h3>1. Vectors, matrices, and dot products</h3>
+
+<p>Machine learning begins with a simple act of violence: we take a rich real-world object — a house, an email, a photograph — and flatten it into a list of numbers. That list is a <strong>vector</strong>. We write vectors in bold lowercase, \(\boldsymbol{x}\), and say \(\boldsymbol{x} \in \mathbb{R}^d\) to mean "\(\boldsymbol{x}\) is a list of \(d\) real numbers." The individual numbers are <strong>components</strong> (or <strong>features</strong>), written \(x_1, x_2, \ldots, x_d\). By convention, every vector on this site is a <em>column</em> — a vertical stack — and the superscript \(\mathsf{T}\) (<strong>transpose</strong>) flips it on its side into a row.</p>
+
+<p>Here is a real one. A concrete running example — an actual Zillow listing: a house at 2640 Monmouth Ave near USC, listed at $788,800, with 1,944 square feet, 5 bedrooms, and 2 bathrooms. Keep just those three measurements and the house becomes</p>
+
+$$ \boldsymbol{x} = \begin{pmatrix} 1944 \\ 5 \\ 2 \end{pmatrix} \in \mathbb{R}^3 . $$
+
+<p>The single most important operation on vectors — the one inside every linear model, every neuron, and every attention head you will ever meet — is the <strong>dot product</strong> (also called the inner product). For \(\boldsymbol{w}, \boldsymbol{x} \in \mathbb{R}^d\):</p>
+
+$$ \boldsymbol{w}^\mathsf{T}\boldsymbol{x} \;=\; \sum_{j=1}^{d} w_j\, x_j \;=\; w_1 x_1 + w_2 x_2 + \cdots + w_d x_d . $$
+
+<p>Read it as a <em>weighted sum</em>: each feature \(x_j\) gets multiplied by a weight \(w_j\) that says how much that feature matters, and the products are added up. The result is a single number (a <strong>scalar</strong>).</p>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>Suppose (made-up weights, real house) we believe each square foot adds $0.3K to the price, each bedroom adds $20K, and each bathroom adds $15K. Then \(\boldsymbol{w} = (0.3,\ 20,\ 15)^\mathsf{T}\) and the predicted price of the Monmouth Ave house, in thousands of dollars, is</p>
+$$ \boldsymbol{w}^\mathsf{T}\boldsymbol{x} = 0.3 \cdot 1944 + 20 \cdot 5 + 15 \cdot 2 = 583.2 + 100 + 30 = 713.2, $$
+<p>i.e. about $713K — not far from the $788.8K asking price. A dot product <em>is</em> a tiny pricing model.</p></div>
+
+<p>A <strong>matrix</strong> \(A \in \mathbb{R}^{n \times d}\) is a rectangular grid of numbers with \(n\) rows and \(d\) columns. The pattern to internalize: <strong>multiplying a matrix by a vector means taking \(n\) dot products at once</strong> — one per row. If we stack two houses as rows of a matrix \(X\) (a second listing, 3620 South Budlong, sold for $1,810,000 with 4,418 sqft, 14 beds, 6 baths, supplies the second row), then</p>
+
+$$ X\boldsymbol{w} = \begin{pmatrix} 1944 &amp; 5 &amp; 2 \\ 4418 &amp; 14 &amp; 6 \end{pmatrix} \begin{pmatrix} 0.3 \\ 20 \\ 15 \end{pmatrix} = \begin{pmatrix} 0.3\cdot 1944 + 20\cdot 5 + 15\cdot 2 \\ 0.3\cdot 4418 + 20\cdot 14 + 15\cdot 6 \end{pmatrix} = \begin{pmatrix} 713.2 \\ 1695.4 \end{pmatrix}. $$
+
+<p>One matrix–vector product priced both houses ($713.2K and $1,695.4K — the Budlong house actually went for $1,810K, so our toy weights underprice it). A matrix whose rows are your data points is called a <strong>design matrix</strong>, and this "predict everything in one multiplication" trick is exactly how <a href="02-linear-regression.html">Chapter 2</a> will write linear regression.</p>
+
+<p>Last definition: the <strong>Euclidean norm</strong> (length) of a vector is \(\|\boldsymbol{v}\|_2 = \sqrt{v_1^2 + \cdots + v_d^2}\), so for example \(\|(3,4)^\mathsf{T}\|_2 = \sqrt{9+16} = 5\). A fact worth filing away (it powers a derivation in Chapter 2): the <em>squared</em> norm is a dot product of a vector with itself, \(\|\boldsymbol{v}\|_2^2 = \boldsymbol{v}^\mathsf{T}\boldsymbol{v}\).</p>
+
+<div class="box intuition"><div class="box-title">Intuition</div>
+<p>Geometrically, \(\boldsymbol{w}^\mathsf{T}\boldsymbol{x}\) measures <em>alignment</em>: it is large and positive when the two vectors point the same way, near zero when they are perpendicular, and negative when they oppose. In ML terms: the weight vector \(\boldsymbol{w}\) is a direction in feature space, and the dot product scores how strongly an input agrees with that direction. Linear regression (Chapter 2) outputs this score directly; linear classifiers (<a href="03-linear-classification.html">Chapter 3</a>) just take its sign.</p></div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Compute \(\boldsymbol{w}^\mathsf{T}\boldsymbol{x}\) for \(\boldsymbol{w} = (1,\ 0.5,\ -2)^\mathsf{T}\) and \(\boldsymbol{x} = (2,\ -1,\ 3)^\mathsf{T}\).</summary><p>\(1\cdot 2 + 0.5\cdot(-1) + (-2)\cdot 3 = 2 - 0.5 - 6 = -4.5\).</p></details>
+<details><summary>If \(X \in \mathbb{R}^{100 \times 30}\) holds 100 data points with 30 features each, what is \(X\boldsymbol{w}\) for \(\boldsymbol{w} \in \mathbb{R}^{30}\), and what does it mean?</summary><p>A vector in \(\mathbb{R}^{100}\): one dot-product score per data point — the model's prediction for all 100 points computed at once.</p></details>
+</div>
+
+<h3>2. Derivatives, gradients, and the chain rule</h3>
+
+<p>Training a model will mean <em>minimizing</em> some measure of error, and the tool for minimizing things is calculus. Here is the entire conceptual content of the derivative: <strong>it measures sensitivity</strong>. For a function \(f\) of one variable, \(f'(x)\) answers: "if I nudge the input up by a tiny amount, how many times that amount does the output move?" For \(f(x) = x^2\), the derivative is \(f'(x) = 2x\), so at \(x = 3\) the sensitivity is 6: nudging \(x\) from \(3\) to \(3.01\) moves \(f\) from \(9\) to \(9.0601\) — about \(6 \times 0.01\), as promised. Positive derivative means "increasing the input increases the output"; the size says how steeply.</p>
+
+<p>Functions in ML take many inputs (a model can have billions of weights), so we need the multi-input version. The <strong>partial derivative</strong> of \(f(x, y)\) with respect to \(x\) is defined as</p>
+
+$$ \frac{\partial f(x,y)}{\partial x} \;=\; \lim_{h \to 0^+} \frac{f(x+h,\, y) - f(x,\, y)}{h} , $$
+
+<p>in words: <em>wiggle \(x\), hold everything else frozen, watch \(f\)</em>. That's it — a partial derivative is an ordinary derivative where the other variables are treated as constants.</p>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>Here is a worked exercise: let \(f(x,y) = x^3 y^2 + e^{x+y}\) and compute the two mixed second partials. Differentiate with respect to \(y\) first (treat \(x\) as a constant): \(\frac{\partial f}{\partial y} = 2x^3 y + e^{x+y}\). Now differentiate <em>that</em> with respect to \(x\): \(\frac{\partial^2 f}{\partial x \,\partial y} = 6x^2 y + e^{x+y}\). Going in the other order: \(\frac{\partial f}{\partial x} = 3x^2 y^2 + e^{x+y}\), then \(\frac{\partial^2 f}{\partial y\, \partial x} = 6x^2 y + e^{x+y}\). Identical. At \((x,y)=(1,1)\) both equal \(6 + e^2 \approx 13.39\). This is the general fact to take away (Clairaut/Schwarz symmetry): <strong>mixed partials are equal</strong> whenever both exist and are continuous — the order of differentiation doesn't matter.</p></div>
+
+<p>Now collect all \(d\) partial derivatives of a scalar-valued function \(f : \mathbb{R}^d \to \mathbb{R}\) into one column vector. That vector is the <strong>gradient</strong>:</p>
+
+$$ \nabla f(\boldsymbol{x}) \;=\; \left[ \frac{\partial f(\boldsymbol{x})}{\partial x_1},\; \ldots,\; \frac{\partial f(\boldsymbol{x})}{\partial x_d} \right]^{\mathsf{T}} \in \mathbb{R}^d . $$
+
+<p>(Note the word <em>scalar</em>: the gradient is defined for functions that output a single number; the input may be a vector, but the output must be one error value, one loss, one score.) The gradient inherits the sensitivity reading, coordinate by coordinate: component \(j\) says how much \(f\) responds to a nudge in \(x_j\). It also obeys two friendly rules — scaling, \(\nabla (t f) = t \nabla f\), and addition, \(\nabla (f + g) = \nabla f + \nabla g\). And it has one famous geometric property: \(\nabla f(\boldsymbol{x})\) points in the direction of <em>steepest increase</em> of \(f\) at \(\boldsymbol{x}\). So if you want to <em>decrease</em> \(f\) — and we will, constantly — step the other way. That single sentence is the whole idea of gradient descent, the optimizer treated properly in <a href="02-linear-regression.html">Chapter 2</a>.</p>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>A first gradient exercise: for fixed \(\boldsymbol{w} \in \mathbb{R}^d\) and \(b \in \mathbb{R}\), what is \(\nabla f(\boldsymbol{x})\) for the linear function \(f(\boldsymbol{x}) = \boldsymbol{w}^\mathsf{T}\boldsymbol{x} + b\)? Take \(d = 2\), \(\boldsymbol{w} = (2, -1)^\mathsf{T}\), \(b = 0.5\), so \(f(\boldsymbol{x}) = 2x_1 - x_2 + 0.5\). Then \(\partial f/\partial x_1 = 2\) and \(\partial f/\partial x_2 = -1\), giving \(\nabla f(\boldsymbol{x}) = (2, -1)^\mathsf{T} = \boldsymbol{w}\). In general: <strong>the gradient of \(\boldsymbol{w}^\mathsf{T}\boldsymbol{x} + b\) is just \(\boldsymbol{w}\)</strong>, everywhere. Memorize this one — it appears in nearly every derivation in Chapters 2–7.</p></div>
+
+<div class="box mathbox"><div class="box-title">The math: the quadratic, the Hessian, and a preview of convexity</div>
+<p>A second exercise is the other workhorse: for \(f(\boldsymbol{x}) = \tfrac{1}{2}\boldsymbol{x}^\mathsf{T} A \boldsymbol{x} + \boldsymbol{b}^\mathsf{T}\boldsymbol{x} + c\) with \(A \in \mathbb{R}^{d\times d}\), the gradient is \(\nabla f(\boldsymbol{x}) = \tfrac{1}{2}(A + A^\mathsf{T})\boldsymbol{x} + \boldsymbol{b}\), which simplifies to \(A\boldsymbol{x} + \boldsymbol{b}\) when \(A\) is symmetric. Linear function → constant gradient; quadratic function → linear gradient. Setting that linear gradient to zero gives a system of linear equations — which is precisely how least squares gets solved in closed form in <a href="02-linear-regression.html">Chapter 2</a>.</p>
+<p>One level up sits the <strong>Hessian</strong> \(\nabla^2 f(\boldsymbol{x})\): the \(d \times d\) matrix whose \((i,j)\) entry is \(\partial^2 f / \partial x_i \partial x_j\) — all the second partials, i.e. the sensitivities of the sensitivities. By the mixed-partials symmetry above, it is a symmetric matrix. The Hessian exercises worth doing (the quadratic and the logistic loss) exist for one reason: a function whose Hessian is <em>positive semi-definite</em> everywhere is <strong>convex</strong> — bowl-shaped — and for convex functions, any point where the gradient vanishes is a true global minimum. That test is the safety certificate behind Chapter 2's derivations; for gnarlier gradients, the <em>Matrix Cookbook</em> is the standard reference.</p></div>
+
+<p>The last calculus tool is the <strong>chain rule</strong>, which handles <em>compositions</em> — functions applied to the outputs of other functions. In one variable: if \(h(x) = f(g(x))\), then \(h'(x) = f'(g(x)) \cdot g'(x)\). Sensitivities multiply along the chain: a nudge in \(x\) perturbs \(g\), and that perturbation in turn perturbs \(f\). Almost every loss function in ML is a composition — a loss applied to a model output applied to features — so in practice you rarely compute gradients from the limit definition; you chain known pieces together.</p>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>A logistic-loss exercise asks for the gradient of \(f(\boldsymbol{x}) = \ln\!\left(1 + \exp(-\boldsymbol{w}^\mathsf{T}\boldsymbol{x})\right)\) two ways — by the raw definition, and by the chain rule — precisely to convince you the chain rule is the sane option. Chain three known derivatives: \(\ln(u)\) has derivative \(1/u\); \(\exp(v)\) is its own derivative; \(-\boldsymbol{w}^\mathsf{T}\boldsymbol{x}\) has gradient \(-\boldsymbol{w}\). Multiplying them:</p>
+$$ \nabla f(\boldsymbol{x}) = \frac{-\exp(-\boldsymbol{w}^\mathsf{T}\boldsymbol{x})}{1 + \exp(-\boldsymbol{w}^\mathsf{T}\boldsymbol{x})}\, \boldsymbol{w} = -\sigma(-\boldsymbol{w}^\mathsf{T}\boldsymbol{x})\,\boldsymbol{w}, \qquad \text{where } \sigma(z) = \frac{1}{1+e^{-z}} $$
+<p>is the <strong>sigmoid</strong> function you will meet again in <a href="03-linear-classification.html">Chapter 3</a>. Numbers: \(\boldsymbol{w} = (1, -2)^\mathsf{T}\), \(\boldsymbol{x} = (2, 1)^\mathsf{T}\) gives \(\boldsymbol{w}^\mathsf{T}\boldsymbol{x} = 2 - 2 = 0\), \(\sigma(0) = 0.5\), so \(\nabla f = -0.5 \cdot (1,-2)^\mathsf{T} = (-0.5,\ 1)^\mathsf{T}\).</p></div>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>The chain rule is not a warm-up — it is the algorithm. Backpropagation (<a href="07-neural-networks.html">Chapter 7</a>) is nothing but the chain rule organized efficiently over a network, and it pays to be able to do it by hand: hw3 P2 makes you chain-rule a mini CNN's logistic loss back through a ReLU and a convolution, and quiz2 Q3 walks the chain rule through a 152-layer network to expose vanishing gradients. Every optimizer that trains a modern LLM consumes gradients computed exactly this way, billions of parameters at a time. If you can do the logistic example above without notes, you are ready for both problems.</p></div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>For \(f(x,y) = x^3y^2 + e^{x+y}\), what is \(\partial f/\partial x\) at \((1, 2)\)?</summary><p>\(\partial f/\partial x = 3x^2y^2 + e^{x+y}\); at \((1,2)\) it is \(12 + e^3 \approx 32.09\).</p></details>
+<details><summary>If \(\nabla f(\boldsymbol{x}) = (4, 0, -1)^\mathsf{T}\) at some point, which coordinate should you nudge — and in which direction — to decrease \(f\) fastest with a single-coordinate move?</summary><p>Decrease \(x_1\): its partial is the largest in magnitude (4), and moving against its sign decreases \(f\). (Moving against the whole gradient at once is even better — that's gradient descent.)</p></details>
+<details><summary>Why compute the logistic gradient both from the definition and by chain rule?</summary><p>To show they agree — and that the chain rule turns a painful limit computation into three table lookups. From now on, every gradient on this site is computed by chaining known pieces.</p></details>
+<p>Practice: hw3 P2 (backprop by hand), quiz2 Q3 (chain rule through deep nets).</p>
+</div>
+
+<h3>3. Probability in five ideas</h3>
+
+<p>Learning is a statistical activity: data is noisy, and "doing well on unseen examples" is a statement about averages over randomness. You need five ideas.</p>
+
+<p><strong>Idea 1 — random variables.</strong> A <strong>random variable</strong> \(X\) is a quantity whose value is determined by chance, described by a <strong>distribution</strong>: the list of values it can take and their probabilities. A fair die roll takes values \(1,\ldots,6\), each with probability \(1/6\). Probabilities are non-negative and sum to 1.</p>
+
+<p><strong>Idea 2 — expectation.</strong> The <strong>expectation</strong> (mean) of \(X\) is its probability-weighted average:</p>
+
+$$ \mathbb{E}[X] \;=\; \sum_{x} x \cdot \mathrm{Prob}(X = x). $$
+
+<p>For the die: \(\mathbb{E}[X] = \tfrac{1}{6}(1+2+3+4+5+6) = 3.5\). Note that 3.5 is not a possible roll — the expectation is a long-run average, not a typical outcome. The same formula works for any function of \(X\): \(\mathbb{E}[g(X)] = \sum_x g(x)\,\mathrm{Prob}(X=x)\). Hold onto that: in Part B, the central object of the whole course — the <em>risk</em> — is exactly an expectation of a loss function over random data. Expectation is also <em>linear</em>: \(\mathbb{E}[aX + bY] = a\,\mathbb{E}[X] + b\,\mathbb{E}[Y]\), always, even when \(X\) and \(Y\) influence each other.</p>
+
+<p><strong>Idea 3 — conditional probability.</strong> The probability of \(A\) <em>given that</em> \(B\) happened is</p>
+
+$$ \mathrm{Prob}(A \mid B) \;=\; \frac{\mathrm{Prob}(A \text{ and } B)}{\mathrm{Prob}(B)} , $$
+
+<p>i.e. shrink your world to the outcomes where \(B\) holds, and re-measure \(A\) inside it. Die example: given the roll is at least 4 (\(B = \{4,5,6\}\)), the probability it is even is \(\mathrm{Prob}(\{4,6\})/\mathrm{Prob}(\{4,5,6\}) = \tfrac{2/6}{3/6} = \tfrac{2}{3}\) — conditioning changed the answer from \(1/2\) to \(2/3\). Two events are <strong>independent</strong> when conditioning changes nothing: \(\mathrm{Prob}(A \mid B) = \mathrm{Prob}(A)\), equivalently \(\mathrm{Prob}(A \text{ and } B) = \mathrm{Prob}(A)\,\mathrm{Prob}(B)\). The phrase "training and test data are drawn independently from the same distribution," coming shortly, leans on exactly this notion.</p>
+
+<p><strong>Idea 4 — Bayes' rule.</strong> Divide the definition of conditional probability by itself in the other order and you get the most useful single line in applied statistics:</p>
+
+$$ \mathrm{Prob}(A \mid B) \;=\; \frac{\mathrm{Prob}(B \mid A)\; \mathrm{Prob}(A)}{\mathrm{Prob}(B)} . $$
+
+<p>It converts "probability of evidence given hypothesis" — usually easy to measure — into "probability of hypothesis given evidence" — usually what you want.</p>
+
+<div class="box example"><div class="box-title">Worked example: Bayes' rule with a rare disease</div>
+<p>Consider a rare blood disorder affecting <strong>0.1%</strong> of the population, screened by an inexpensive lab test. Let's give the test concrete (illustrative) error rates: it catches the disorder 99% of the time when present, \(\mathrm{Prob}(+ \mid D) = 0.99\), but also fires falsely on 2% of healthy people, \(\mathrm{Prob}(+ \mid \text{no } D) = 0.02\). You test positive. How worried should you be?</p>
+<p>First, the total probability of testing positive (sum over the two ways it can happen):</p>
+$$ \mathrm{Prob}(+) = 0.99 \cdot 0.001 + 0.02 \cdot 0.999 = 0.00099 + 0.01998 = 0.02097 . $$
+<p>Now Bayes' rule:</p>
+$$ \mathrm{Prob}(D \mid +) = \frac{\mathrm{Prob}(+ \mid D)\,\mathrm{Prob}(D)}{\mathrm{Prob}(+)} = \frac{0.99 \cdot 0.001}{0.02097} \approx 0.047 . $$
+<p>About <strong>4.7%</strong> — despite a "99% accurate" test. The healthy population is so much larger that its 2% false-positive trickle swamps the true positives. The prior \(\mathrm{Prob}(D) = 0.001\) dominates everything.</p></div>
+
+<div class="box warning"><div class="box-title">Common confusion: base-rate neglect</div>
+<p>Confusing \(\mathrm{Prob}(+ \mid D)\) with \(\mathrm{Prob}(D \mid +)\) is the classic probability error, and it shows up directly in practice: quiz2 Q6.1 asks whether a model for that same 0.1%-prevalence disorder is "good" given 99.9% accuracy — and the trap is that <em>always predicting healthy</em> achieves 99.9% accuracy while catching nobody. Whenever classes are imbalanced, accuracy and raw conditional probabilities mislead; that is why precision and recall exist (<a href="17-evaluation.html">Chapter 17</a> treats evaluation properly).</p></div>
+
+<p><strong>Idea 5 — distributions over pairs.</strong> In Part B, data points will be pairs \((x, y)\) — an input and its label — drawn from a joint distribution \(D\). Everything above carries over: we can take expectations of functions of the pair, condition \(y\) on \(x\), and apply Bayes' rule across the pair. In fact one whole family of classifiers (Naive Bayes, in <a href="11-nlp-text-classification.html">Chapter 11</a>) is just Bayes' rule plus an independence assumption.</p>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>A loaded die rolls 6 with probability 1/2 and each of 1–5 with probability 1/10. What is \(\mathbb{E}[X]\)?</summary><p>\(\mathbb{E}[X] = \tfrac{1}{10}(1+2+3+4+5) + \tfrac{1}{2}\cdot 6 = 1.5 + 3 = 4.5\).</p></details>
+<details><summary>In the disease example, what happens to \(\mathrm{Prob}(D \mid +)\) if prevalence rises to 10% (same test)?</summary><p>\(\mathrm{Prob}(+) = 0.99\cdot 0.1 + 0.02 \cdot 0.9 = 0.117\), so \(\mathrm{Prob}(D \mid +) = 0.099/0.117 \approx 0.846\). Same test, wildly different conclusion — the prior matters that much.</p></details>
+<p>Practice: quiz2 Q6.1 (accuracy vs precision/recall under class imbalance), quiz2 Q7(10) and exam2-practice §3(a)–(b) (Naive Bayes parameter estimation and prediction).</p>
+</div>
+
+<h2>Part B — The learning problem</h2>
+
+<h3>4. What machine learning is</h3>
+
+<p>Two definitions are worth knowing verbatim. The first is from Leslie Valiant's 1984 paper <em>A Theory of the Learnable</em>:</p>
+
+<blockquote><p>"Humans appear to be able to learn new concepts without needing to be programmed explicitly in any conventional sense. In this paper we regard learning as <strong>the phenomenon of knowledge acquisition in the absence of explicit programming</strong>."</p></blockquote>
+
+<p>The second is Tom Mitchell's operational definition from his <em>Machine Learning</em> textbook (1998):</p>
+
+<blockquote><p>"A computer program is said to <strong>learn</strong> from experience <strong>E</strong> with respect to some class of tasks <strong>T</strong> and performance measure <strong>P</strong>, if its performance at tasks in T, as measured by P, improves with experience E."</p></blockquote>
+
+<p>Valiant gives the philosophy: behavior that improves without being hand-coded. Mitchell gives the checklist, and it is worth instantiating now because the rest of this chapter is precisely about making T, P, and E mathematical. For predicting house prices: the task <strong>T</strong> is "output a sale price given a house's features," the performance measure <strong>P</strong> is "average squared error of the predictions," and the experience <strong>E</strong> is "a dataset of past sales." If average squared error improves as we feed in more past sales, the program is learning.</p>
+
+<p>Next comes a frankly <em>simplistic taxonomy</em> of the field, three circles:</p>
+
+<ul>
+<li><strong>Supervised learning</strong> — aim to predict outputs of future datapoints. (Parts I and II of this site, starting now.)</li>
+<li><strong>Unsupervised learning</strong> — aim to discover hidden patterns and explore data. (<a href="09-unsupervised.html">Chapter 9</a>: clustering, EM, PCA.)</li>
+<li><strong>Reinforcement learning</strong> — aim to make sequential decisions. (<a href="10-bandits.html">Chapter 10</a> covers the bandit slice.)</li>
+</ul>
+
+<p>Redraw those three separate circles as <em>overlapping</em>, and you get a quiet but important warning: real systems blend all three. A modern LLM is pretrained by supervised-style next-token prediction, organizes latent structure no one labeled, and is then tuned with reinforcement learning. Hold the taxonomy loosely.</p>
+
+<p>The point worth pushing hard — complete with a meme of an astronaut discovering "WAIT… IT'S ALL SUPERVISED LEARNING / ALWAYS HAS BEEN" — is that <strong>most headline AI systems reduce to supervised prediction problems</strong>. Take five examples, each re-captioned as a prediction:</p>
+
+<ul>
+<li><strong>Language modelling</strong> (ChatGPT): given previous words → predict the next word. (<a href="14-language-models-rnns.html">Chapter 14</a> builds this from scratch.)</li>
+<li><strong>Game playing</strong> (AlphaGo vs. Lee Sedol): given the current board state → predict the probability of winning.</li>
+<li><strong>Generative modelling</strong> (DALL-E): given a noisy image → predict the denoised image — the diffusion-model framing.</li>
+<li><strong>Protein folding</strong>: given a protein chain → predict its 3D structure.</li>
+<li><strong>Medical imaging</strong>: given a scan → predict whether there is a tumor.</li>
+</ul>
+
+<p>"Everything is prediction" is this site's first big unification, and it is why one framework — the one in Section 6 — will serve for all 24 chapters of this site.</p>
+
+<div class="box intuition"><div class="box-title">Intuition: the blind men and the elephant</div>
+<p>The old parable tempers the hype: six blind men touch one elephant and confidently report a fan (ear), a wall (side), a rope (tail), a spear (tusk), a snake (trunk), a tree (leg). An ML model is in exactly their position: it only "sees" the slice of reality its training data covers, and from a partial view it will draw <em>confidently wrong global conclusions</em>. This is the one-image explanation of why ML can be brittle — and you should hear it echo every time this site discusses distribution shift, generalization (<a href="04-generalization.html">Chapter 4</a>), or LLM failure modes (<a href="22-risks-safety.html">Chapter 22</a>).</p></div>
+
+<h3>5. The running example: predicting the sale price of a house</h3>
+
+<p>The running example is wonderfully concrete. Zillow lists the Monmouth Ave house at $788,800 — and right next to the listing displays a <em>Zestimate</em> of $888,500: Zillow's own machine-learned estimate of the sale price. Price prediction is a real industrial supervised-learning product, and we'll build a simplistic version of it.</p>
+
+<p><strong>The experience E:</strong> historical sales records. Picture a map of the University Park neighborhood dotted with past sale prices — $950K, $2.95M, $1.50M, $800K, $1.40M, $1.15M, $875K, $315K, and one eye-watering $29.5M outlier. Each record pairs a house with the price it actually fetched: a labeled example.</p>
+
+<p><strong>The inputs:</strong> what do we measure about a house? Dissect a real listing sheet (the $1.81M Budlong house) and three kinds of features appear: <strong>numeric</strong> data (square footage: 4,418), <strong>free-form text</strong> (the kitchen description: "Remodeled, Oven, Range"), and <strong>categorical</strong> data (number of beds and baths, furnished or not). Deciding which measurements to use, and how to turn text and categories into numbers, is a craft with a name — choosing the input space is <strong>feature engineering</strong>. Part II of this site is largely about doing it for language.</p>
+
+<p><strong>The pattern:</strong> plot square footage against sale price for the historical sales and you get Figure 1 — a cloud of points drifting up and to the right. This suggests a possibly linear relationship:</p>
+
+$$ \text{Sale price} \;\approx\; \underbrace{\text{price per sqft}}_{\text{slope}} \times \text{square footage} \;+\; \underbrace{\text{fixed expense}}_{\text{intercept}} . $$
+
+<figure>
+<svg viewBox="0 0 560 320" role="img" aria-label="Scatter plot of square footage versus sale price with a dashed best-fit line">
+<defs><marker id="arr1" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<!-- axes -->
+<line x1="60" y1="270" x2="535" y2="270" stroke="#555" stroke-width="1.5" marker-end="url(#arr1)"/>
+<line x1="60" y1="270" x2="60" y2="25" stroke="#555" stroke-width="1.5" marker-end="url(#arr1)"/>
+<!-- x ticks -->
+<line x1="60" y1="270" x2="60" y2="275" stroke="#555"/><text x="60" y="290" font-size="13" fill="#555" text-anchor="middle">1000</text>
+<line x1="213" y1="270" x2="213" y2="275" stroke="#555"/><text x="213" y="290" font-size="13" fill="#555" text-anchor="middle">3000</text>
+<line x1="367" y1="270" x2="367" y2="275" stroke="#555"/><text x="367" y="290" font-size="13" fill="#555" text-anchor="middle">5000</text>
+<line x1="520" y1="270" x2="520" y2="275" stroke="#555"/><text x="520" y="290" font-size="13" fill="#555" text-anchor="middle">7000</text>
+<text x="300" y="312" font-size="14" fill="#333" text-anchor="middle">Square footage</text>
+<!-- y ticks -->
+<line x1="55" y1="224" x2="60" y2="224" stroke="#555"/><text x="48" y="228" font-size="13" fill="#555" text-anchor="end">$0.5M</text>
+<line x1="55" y1="132" x2="60" y2="132" stroke="#555"/><text x="48" y="136" font-size="13" fill="#555" text-anchor="end">$1.5M</text>
+<line x1="55" y1="40" x2="60" y2="40" stroke="#555"/><text x="48" y="44" font-size="13" fill="#555" text-anchor="end">$2.5M</text>
+<text x="20" y="160" font-size="14" fill="#333" text-anchor="middle" transform="rotate(-90 20 160)">Sale price</text>
+<!-- dense cluster 1000-3000 sqft -->
+<circle cx="68" cy="241" r="4" fill="#0f766e" opacity="0.75"/>
+<circle cx="91" cy="219" r="4" fill="#0f766e" opacity="0.75"/>
+<circle cx="106" cy="206" r="4" fill="#0f766e" opacity="0.75"/>
+<circle cx="121" cy="196" r="4" fill="#0f766e" opacity="0.75"/>
+<circle cx="129" cy="210" r="4" fill="#0f766e" opacity="0.75"/>
+<circle cx="137" cy="196" r="4" fill="#0f766e" opacity="0.75"/>
+<circle cx="144" cy="187" r="4" fill="#0f766e" opacity="0.75"/>
+<circle cx="152" cy="178" r="4" fill="#0f766e" opacity="0.75"/>
+<circle cx="167" cy="169" r="4" fill="#0f766e" opacity="0.75"/>
+<circle cx="175" cy="183" r="4" fill="#0f766e" opacity="0.75"/>
+<circle cx="190" cy="160" r="4" fill="#0f766e" opacity="0.75"/>
+<circle cx="206" cy="150" r="4" fill="#0f766e" opacity="0.75"/>
+<circle cx="221" cy="141" r="4" fill="#0f766e" opacity="0.75"/>
+<circle cx="259" cy="127" r="4" fill="#0f766e" opacity="0.75"/>
+<!-- sparser larger homes -->
+<circle cx="305" cy="114" r="4" fill="#999"/>
+<circle cx="351" cy="95" r="4" fill="#999"/>
+<circle cx="405" cy="86" r="4" fill="#999"/>
+<circle cx="482" cy="49" r="4" fill="#999"/>
+<!-- dashed fit line from (1000, 0.65M) to (7000, 2.4M) -->
+<line x1="60" y1="210" x2="520" y2="49" stroke="#0f766e" stroke-width="2" stroke-dasharray="7,5"/>
+<text x="395" y="135" font-size="13" fill="#0f766e">price ≈ slope × sqft + intercept</text>
+</svg>
+<figcaption>Figure 1 — Square footage vs. sale price for historical sales near USC (drawn schematically). The dashed line is one candidate linear predictor: slope = price per square foot, intercept = fixed expense.</figcaption>
+</figure>
+
+<p>Eyeballing a line through a scatter plot feels natural. The work of the next section is to say <em>precisely</em> what makes one line better than another, and what "better" should even mean when the houses we care about haven't sold yet.</p>
+
+<h3>6. The general framework for supervised learning</h3>
+
+<p>The framework below is the conceptual core of the chapter — learn it as vocabulary, because all 24 chapters of this site speak this language.</p>
+
+<p><strong>Input space.</strong> The set of possible inputs is \(\mathcal{X} \subseteq \mathbb{R}^d\): datapoints living in \(d\) dimensions. In the house example as first drawn, \(d = 1\) — square footage is the only feature. One side comment worth flagging: choosing \(\mathcal{X}\) — deciding what to measure and how to encode it — is <strong>feature engineering</strong>.</p>
+
+<p><strong>Output space.</strong> The set of possible outputs is \(\mathcal{Y}\). For sale-price prediction \(\mathcal{Y} = \mathbb{R}\) (any real number; this is called <strong>regression</strong>). When \(\mathcal{Y}\) is a finite set of categories — spam/not-spam, digit 0–9 — the problem is called <strong>classification</strong> (<a href="03-linear-classification.html">Chapter 3</a>).</p>
+
+<p><strong>The goal</strong>, stated plainly: <em>learn a predictor</em> \(f : \mathcal{X} \to \mathcal{Y}\) which predicts the output of \(x\). A predictor is just a function: feed in features, get out a guess.</p>
+
+<p><strong>Loss function.</strong> To compare predictors we need a number that says how wrong a single prediction is. A <strong>loss function</strong> \(\ell(f(x), y)\) takes the prediction \(f(x)\) and the true answer \(y\) and returns a penalty — small when they agree, large when they don't. The canonical example for \(\mathcal{Y} = \mathbb{R}\) is the <strong>squared loss</strong>:</p>
+
+$$ \ell(f(x),\, y) = \left( f(x) - y \right)^2 . $$
+
+<p>Miss the sale price by $10K and pay \(10^2 = 100\); miss by $100K and pay \(100^2 = 10{,}000\) — squaring makes big misses hurt disproportionately.</p>
+
+<p><strong>Training error (empirical risk).</strong> One point's loss is an anecdote. Given a set of labelled datapoints \(S = \{(x_1, y_1), (x_2, y_2), \ldots, (x_n, y_n)\}\) — the <strong>training set</strong>, with \(n\) examples — the <strong>training error</strong> (synonym: <strong>empirical risk</strong>) of a predictor \(f\) with respect to \(S\) is the average loss:</p>
+
+$$ \hat{R}_S(f) \;=\; \frac{1}{n} \sum_{i=1}^{n} \ell\!\left(f(x_i),\, y_i\right) . $$
+
+<p>Read the notation carefully, because it recurs on every page of this site: the hat on \(\hat{R}\) signals "estimated from data," and the subscript \(S\) reminds you the number depends on <em>which</em> training set you happened to collect.</p>
+
+<div class="box example"><div class="box-title">Worked example: a training error by hand</div>
+<p>Take three sold houses from the running example, keeping only their prices in $K: \(y_1 = 810\), \(y_2 = 907\), \(y_3 = 312\). Consider the laziest possible predictor — ignore the house entirely and always say 810: \(f(x) = 810\). Its squared losses are \((810-810)^2 = 0\), \((810-907)^2 = 97^2 = 9409\), and \((810-312)^2 = 498^2 = 248004\). So</p>
+$$ \hat{R}_S(f) = \tfrac{1}{3}(0 + 9409 + 248004) \approx 85{,}804 \ \ (\text{in } \$K^2). $$
+<p>Could a different constant do better? It can be shown that the best constant predictor under squared loss is exactly the <em>mean</em> of the labels — here \((810+907+312)/3 \approx 676.3\) — a small gem we derive properly at the start of <a href="02-linear-regression.html">Chapter 2</a>.</p></div>
+
+<p><strong>Function class.</strong> Minimize the training error — over <em>what</em>? If we allowed all conceivable functions, a lookup table that memorizes the training set would win with error zero (and learn nothing; more on this in the warning box below). So we fix in advance a <strong>function class</strong> (synonym: <strong>hypothesis class</strong>) \(\mathcal{F}\): a collection of candidate functions \(f : \mathcal{X} \to \mathcal{Y}\). A canonical example, with \(\mathcal{X} = \mathbb{R}\) and \(\mathcal{Y} = \mathbb{R}\):</p>
+
+$$ \mathcal{F} = \{ f : y = wx + c \} $$
+
+<p>— the class of all lines, one function per (slope, intercept) pair. Picture the house-price scatter overlaid with many dashed candidate lines of various slopes and intercepts. Each dashed line is one member of \(\mathcal{F}\); learning means picking among them.</p>
+
+<p><strong>Empirical risk minimization (ERM).</strong> Now the learning rule almost writes itself. Given a function class \(\mathcal{F}\) and training set \(S\), <strong>empirical risk minimization</strong> is the optimization problem</p>
+
+$$ \min_{f \in \mathcal{F}} \; \hat{R}_S(f) \;=\; \frac{1}{n} \sum_{i=1}^{n} \ell\!\left(f(x_i),\, y_i\right), $$
+
+<p>"find the member of the class with the smallest average training loss." That \(\min\) is the <strong>"Optimization"</strong> problem. How to actually solve it — calculus, linear algebra, gradient descent — is the business of <a href="02-linear-regression.html">Chapter 2</a> and <a href="08-training-in-practice.html">Chapter 8</a>.</p>
+
+<p><strong>Generalization.</strong> Here is the conceptual heart: <em>we want predictors which <strong>generalize</strong> to unseen datapoints.</em> Nobody pays you for re-predicting the prices of houses that already sold. Define the <strong>test error</strong> of \(f\) as its average loss on a <em>new</em> set \(S'\) of \(m\) points, \(S' = \{(x_i', y_i'),\ i \in [m]\}\):</p>
+
+$$ \frac{1}{m} \sum_{i=1}^{m} \ell\!\left(f(x_i'),\, y_i'\right) . $$
+
+<p>For this number to mean anything, the new points must be <em>like</em> the old ones, and the assumption is worth making explicit — call it the "Training/Test paradigm": training set \(S\) and test set \(S'\) are drawn from the same <strong>distribution</strong>. In practice you enact this by <strong>randomly dividing</strong> your data into a training set (used to fit the model) and a test set (used only to evaluate it) — random splitting is what makes the same-distribution assumption true by construction. The difference between test and training error gets its own name: the <strong>generalization gap</strong>.</p>
+
+<p><strong>Risk.</strong> Formally, what we truly want to minimize is the loss over the whole distribution \(D\) of instances. The <strong>risk</strong> (synonym: true risk, population risk) of a predictor \(f\) is the <em>expected</em> loss on a fresh draw — and here is where Part A's expectation pays off:</p>
+
+$$ R(f) \;=\; \mathbb{E}_{(x,y)\sim D}\!\left[ \ell\!\left(f(x),\, y\right) \right] \;=\; \sum_{x',\, y'} \mathrm{Prob}_D\!\left(x = x',\, y = y'\right)\, \ell\!\left(f(x'),\, y'\right) . $$
+
+<p>Every symbol: \((x,y) \sim D\) means "a random input–label pair drawn from the data distribution \(D\)"; the expectation averages the loss over all such pairs, weighted by how likely they are. The immediate question — "How do we empirically evaluate this?" — has a careful answer: you can't compute it exactly (you don't know \(D\)), but the test-set average above approximates it, \(R(f) \approx \frac{1}{m}\sum_{i=1}^m \ell(f(x_i'), y_i')\), because an average of independent samples estimates an expectation. Training error is the same kind of estimate gone subtly wrong: it evaluates \(f\) on the very data used to choose \(f\), so it is optimistically biased. That asymmetry is the entire subject of <a href="04-generalization.html">Chapter 4</a>.</p>
+
+<p><strong>The tautology.</strong> The single most load-bearing equation on this site splits the thing we want into the two things we can work on:</p>
+
+$$ R(f) \;=\; \hat{R}_S(f) \;+\; \left( R(f) - \hat{R}_S(f) \right) . $$
+
+<p>Algebraically this says nothing (add and subtract the same term — hence "a tautology"). Strategically it says everything. To make the risk \(R(f)\) small: <strong>first</strong>, minimize the training error \(\hat{R}_S(f)\) — that is <em>optimization</em>; <strong>second</strong>, what remains is \(R(f) - \hat{R}_S(f)\), the <em>generalization gap</em> — keeping it small is <em>statistics</em>. Machine learning = optimization + generalization. Every method on this site, from least squares to transformers, is an answer to those two sub-problems.</p>
+
+<figure>
+<svg viewBox="0 0 640 215" role="img" aria-label="Bar diagram decomposing risk into training error plus generalization gap">
+<defs><marker id="arr2" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<!-- top brace line for R(f) -->
+<line x1="50" y1="52" x2="590" y2="52" stroke="#555" stroke-width="1.5"/>
+<line x1="50" y1="52" x2="50" y2="60" stroke="#555" stroke-width="1.5"/>
+<line x1="590" y1="52" x2="590" y2="60" stroke="#555" stroke-width="1.5"/>
+<text x="320" y="40" font-size="14" fill="#333" text-anchor="middle">risk R(f) — expected loss on fresh data from D</text>
+<!-- bar -->
+<rect x="50" y="78" width="310" height="44" fill="#d9f2ee" stroke="#0f766e" stroke-width="1.5"/>
+<rect x="360" y="78" width="230" height="44" fill="#f4f1ea" stroke="#999" stroke-width="1.5"/>
+<text x="205" y="104" font-size="14" fill="#0f766e" text-anchor="middle">training error</text>
+<text x="475" y="104" font-size="14" fill="#555" text-anchor="middle">generalization gap</text>
+<!-- bottom labels with arrows -->
+<line x1="205" y1="160" x2="205" y2="126" stroke="#555" stroke-width="1.2" marker-end="url(#arr2)"/>
+<text x="205" y="178" font-size="13" fill="#333" text-anchor="middle">minimize it: optimization</text>
+<text x="205" y="196" font-size="13" fill="#777" text-anchor="middle">Chapters 2 &amp; 8</text>
+<line x1="475" y1="160" x2="475" y2="126" stroke="#555" stroke-width="1.2" marker-end="url(#arr2)"/>
+<text x="475" y="178" font-size="13" fill="#333" text-anchor="middle">control it: statistics</text>
+<text x="475" y="196" font-size="13" fill="#777" text-anchor="middle">Chapter 4</text>
+</svg>
+<figcaption>Figure 2 — The "tautology": \(R(f) = \hat{R}_S(f) + (R(f) - \hat{R}_S(f))\). Drive the first term down by optimization; keep the second term small by statistical care (enough data, a not-too-wild function class). ML = optimization + generalization.</figcaption>
+</figure>
+
+<div class="box warning"><div class="box-title">Common confusion: training error is not the goal</div>
+<p>It is easy to leave this section believing that small \(\hat{R}_S(f)\) means a good model. It does not. A lookup table that memorizes every training house achieves \(\hat{R}_S(f) = 0\) and is useless on the next listing — all of its risk hides in the generalization gap. You will see this with your own eyes in hw1 P3.4: as \(k\) shrinks in \(k\)-nearest-neighbors, training error falls toward zero while validation error turns back up — the gap opening in real time. Corollary: the test set buys its meaning by <em>never being touched during training</em>. Evaluate on it once, at the end; tune on a separate validation split (<a href="04-generalization.html">Chapter 4</a> covers the full protocol).</p></div>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>This section is the most directly examinable material in the chapter. hw1 P2 ("learning rectangles") is the framework made flesh: you prove the tightest-enclosing-rectangle learner is an ERM under 0-1 loss (P2.1), construct a distribution where a bad training set yields risk \(\ge 0.5\) (P2.2), and then show that \(n \ge 4\log(4/\delta)/\varepsilon\) samples force the gap small with high probability (P2.3) — exactly the tautology, quantified. And the train/test paradigm is the daily reality of modern LLM work: every benchmark score is a test-error estimate of risk, valid only insofar as the eval data stayed out of training — which is why data contamination is treated as a cardinal sin in <a href="17-evaluation.html">Chapter 17</a>.</p></div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>In one sentence each: what is \(\hat{R}_S(f)\), and what is \(R(f)\)?</summary><p>\(\hat{R}_S(f)\) is the average loss of \(f\) on the \(n\) training examples in \(S\) (computable); \(R(f)\) is the expected loss of \(f\) on a fresh random draw from the data distribution \(D\) (what you actually care about, only estimable).</p></details>
+<details><summary>Compute the training error of the constant predictor \(f(x) = 700\) on \(S = \{(x_1, 600), (x_2, 800)\}\) under squared loss.</summary><p>\(\tfrac{1}{2}\left((700-600)^2 + (700-800)^2\right) = \tfrac{1}{2}(10000 + 10000) = 10000\).</p></details>
+<details><summary>Why does the train/test paradigm insist both sets come from the same distribution \(D\)?</summary><p>Because the test average only estimates the risk \(R(f) = \mathbb{E}_{(x,y)\sim D}[\ell(f(x),y)]\) if the test points are themselves draws from \(D\). Evaluate a USC-area price model on Manhattan penthouses and you've estimated a different expectation — the blind men and the elephant again.</p></details>
+<p>Practice: hw1 P2 (2.1–2.4, ERM &amp; sample complexity), hw1 P3.4 (train vs. validation curves, overfitting).</p>
+</div>
+
+<h3>7. Supervised learning at a glance: the four pillars</h3>
+
+<p>Everything above compresses into one organizing scheme — reused for <em>every single method</em> that follows. Designing a supervised learner means answering four questions:</p>
+
+<figure>
+<svg viewBox="0 0 720 260" role="img" aria-label="Four pillars of supervised learning: loss, representation, optimization, generalization, fueled by data">
+<defs><marker id="arr3" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto-start-reverse"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<text x="360" y="28" font-size="14" fill="#333" text-anchor="middle" font-style="italic">"All related!"</text>
+<!-- pillar boxes -->
+<rect x="20" y="45" width="155" height="84" rx="6" fill="#d9f2ee" stroke="#0f766e" stroke-width="1.5"/>
+<text x="97" y="70" font-size="14" fill="#0f766e" text-anchor="middle" font-weight="bold">1 · Loss</text>
+<text x="97" y="92" font-size="13" fill="#333" text-anchor="middle">Which loss function</text>
+<text x="97" y="110" font-size="13" fill="#333" text-anchor="middle">fits the task?</text>
+<rect x="195" y="45" width="155" height="84" rx="6" fill="#d9f2ee" stroke="#0f766e" stroke-width="1.5"/>
+<text x="272" y="70" font-size="14" fill="#0f766e" text-anchor="middle" font-weight="bold">2 · Representation</text>
+<text x="272" y="92" font-size="13" fill="#333" text-anchor="middle">Which function class?</text>
+<text x="272" y="110" font-size="13" fill="#333" text-anchor="middle">(the inductive bias)</text>
+<rect x="370" y="45" width="155" height="84" rx="6" fill="#d9f2ee" stroke="#0f766e" stroke-width="1.5"/>
+<text x="447" y="70" font-size="14" fill="#0f766e" text-anchor="middle" font-weight="bold">3 · Optimization</text>
+<text x="447" y="92" font-size="13" fill="#333" text-anchor="middle">How to solve ERM</text>
+<text x="447" y="110" font-size="13" fill="#333" text-anchor="middle">efficiently?</text>
+<rect x="545" y="45" width="155" height="84" rx="6" fill="#d9f2ee" stroke="#0f766e" stroke-width="1.5"/>
+<text x="622" y="70" font-size="14" fill="#0f766e" text-anchor="middle" font-weight="bold">4 · Generalization</text>
+<text x="622" y="92" font-size="13" fill="#333" text-anchor="middle">Will it transfer to</text>
+<text x="622" y="110" font-size="13" fill="#333" text-anchor="middle">unseen examples?</text>
+<!-- connectors between pillars -->
+<line x1="175" y1="87" x2="195" y2="87" stroke="#555" stroke-width="1.2" marker-start="url(#arr3)" marker-end="url(#arr3)"/>
+<line x1="350" y1="87" x2="370" y2="87" stroke="#555" stroke-width="1.2" marker-start="url(#arr3)" marker-end="url(#arr3)"/>
+<line x1="525" y1="87" x2="545" y2="87" stroke="#555" stroke-width="1.2" marker-start="url(#arr3)" marker-end="url(#arr3)"/>
+<!-- data box -->
+<rect x="20" y="190" width="680" height="50" rx="6" fill="#f4f1ea" stroke="#999" stroke-width="1.5"/>
+<text x="360" y="220" font-size="14" fill="#333" text-anchor="middle" font-weight="bold">DATA — "the fuel which powers everything"</text>
+<!-- arrows from data to pillars -->
+<line x1="97" y1="186" x2="97" y2="135" stroke="#555" stroke-width="1.2" marker-end="url(#arr3)"/>
+<line x1="272" y1="186" x2="272" y2="135" stroke="#555" stroke-width="1.2" marker-end="url(#arr3)"/>
+<line x1="447" y1="186" x2="447" y2="135" stroke="#555" stroke-width="1.2" marker-end="url(#arr3)"/>
+<line x1="622" y1="186" x2="622" y2="135" stroke="#555" stroke-width="1.2" marker-end="url(#arr3)"/>
+</svg>
+<figcaption>Figure 3 — Supervised learning at a glance: the four design pillars, all interdependent, all fueled by data. This figure is the recurring map of this site — each method chapter answers these four questions for one algorithm.</figcaption>
+</figure>
+
+<ol>
+<li><p><strong>Loss function.</strong> <em>What is the right loss for the task?</em> It "depends on the problem one is trying to solve, and on the rest" — squared loss for prices, but classification, ranking, and language modeling each want their own (Chapters <a href="03-linear-classification.html">3</a> and <a href="11-nlp-text-classification.html">11</a>).</p></li>
+<li><p><strong>Representation.</strong> <em>What class of functions should we use?</em> This choice has a theory name: the <strong>inductive bias</strong> — what your model assumes about the world before seeing data. There is a sobering result from learning theory, the <strong>no-free-lunch theorem</strong>: <em>no model can do well on every task</em>. There is no universally best function class; a bias that helps on house prices hurts elsewhere. Hence George Box's famous line: <em>"All models are wrong, but some are useful."</em> Lines (Chapters 2–3), kernel machines (<a href="05-kernels-svm.html">Chapter 5</a>), trees (<a href="06-trees-ensembles.html">Chapter 6</a>), and neural networks (<a href="07-neural-networks.html">Chapter 7</a>) are this pillar's escalating answers.</p></li>
+<li><p><strong>Optimization.</strong> <em>How can we efficiently solve the empirical risk minimization problem?</em> ("Depends on all the above and also…" — that ellipsis is doing real work; loss and class jointly determine whether ERM is a one-line formula or a week on a GPU cluster.) Closed forms and gradient descent arrive in <a href="02-linear-regression.html">Chapter 2</a>; the deep-learning toolbox in <a href="08-training-in-practice.html">Chapter 8</a>.</p></li>
+<li><p><strong>Generalization.</strong> <em>Will the predictions of our model transfer gracefully to unseen examples?</em> The gap term of the tautology, given its own chapter (<a href="04-generalization.html">Chapter 4</a>).</p></li>
+</ol>
+
+<p>The punchline ties it off: <em>"All related! And the fuel which powers everything is <strong>data</strong>."</em> The four pillars are not a menu but a system: change the loss and the optimizer must change; enrich the representation and generalization gets harder. Whenever a later chapter introduces a method, look for its four-pillar summary — it is the fastest way to see what is actually new (spoiler: usually just one or two pillars).</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Reconciling Modern Machine-Learning Practice and the Classical Bias–Variance Trade-off</strong> (Belkin et al., 2018) — <a href="https://arxiv.org/abs/1812.11118">arXiv</a>. A preview of how alive pillar 4 still is: this paper shows that as models grow past the point of fitting the training data perfectly, test error can <em>descend a second time</em> ("double descent") — overparameterized models that memorize can still generalize. The classical story you'll learn in <a href="04-generalization.html">Chapter 4</a> is the right foundation, and this is its modern plot twist.</p></div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Name the four pillars from memory, with one question each.</summary><p>Loss (which loss fits the task?), Representation (which function class / inductive bias?), Optimization (how to solve ERM efficiently?), Generalization (will it transfer to unseen examples?).</p></details>
+<details><summary>Classify these design changes by pillar: (a) switching squared loss to absolute loss; (b) allowing quadratic as well as linear functions of sqft; (c) replacing the closed-form solver with gradient descent; (d) collecting 10× more sales records.</summary><p>(a) Loss. (b) Representation. (c) Optimization. (d) Data — the fuel under all four; its most direct effect is shrinking the generalization gap.</p></details>
+<details><summary>What does the no-free-lunch theorem say, and what design choice does it implicate?</summary><p>No model can do well on every task — so the representation/inductive-bias choice is unavoidable and task-dependent. "All models are wrong, but some are useful" (George Box).</p></details>
+</div>
+
+<h3>8. First instantiation: linear regression (setup only)</h3>
+
+<p>Close this chapter by running the house-price problem through the pillars. We will set up the problem completely and stop right at the brink of solving it; <a href="02-linear-regression.html">Chapter 2</a> finishes the job.</p>
+
+<p><strong>Pillar 1, the loss.</strong> Outputs are real numbers, and there are two popular choices: the <strong>squared loss</strong> \((\text{prediction} - \text{sale price})^2\) — "most common," and the one we'll use — and the <strong>absolute value loss</strong> \(|\text{prediction} - \text{sale price}|\). (Note the temperaments: squaring amplifies large errors — a 740 miss costs \(740^2 = 547{,}600\) versus absolute loss's 740 — so squared loss tries much harder to avoid catastrophic misses on points like that $29.5M outlier.)</p>
+
+<p><strong>Pillar 2, the representation.</strong> The linear functions of Figure 1: Sale price ≈ price per sqft × square footage + fixed expense.</p>
+
+<div class="box example"><div class="box-title">Worked example: scoring one candidate line</div>
+<p>Evaluate one specific model: price_per_sqft \(= 0.3\)K and fixed_expense \(= 210\)K, i.e. \(f(\text{sqft}) = 0.3 \cdot \text{sqft} + 210\), everything in $K:</p>
+<table>
+<thead><tr><th>sqft</th><th>sale price ($K)</th><th>prediction ($K)</th><th>squared error</th></tr></thead>
+<tbody>
+<tr><td>2000</td><td>810</td><td>\(0.3 \cdot 2000 + 210 = 810\)</td><td>\(0\)</td></tr>
+<tr><td>2100</td><td>907</td><td>\(0.3 \cdot 2100 + 210 = 840\)</td><td>\(67^2\)</td></tr>
+<tr><td>1100</td><td>312</td><td>\(0.3 \cdot 1100 + 210 = 540\)</td><td>\(228^2\)</td></tr>
+<tr><td>5500</td><td>2600</td><td>\(0.3 \cdot 5500 + 210 = 1860\)</td><td>\(740^2\)</td></tr>
+<tr><td>…</td><td>…</td><td>…</td><td>…</td></tr>
+<tr><td><strong>Total</strong></td><td></td><td></td><td>\(0 + 67^2 + 228^2 + 740^2 + \cdots\)</td></tr>
+</tbody>
+</table>
+<p>This line nails the first house, undershoots the second by 67, overshoots the third by 228, and badly underprices the big 5500-sqft house. The marching orders: <em>"Adjust price_per_sqft and fixed_expense such that the total squared error is minimized."</em> That sentence <em>is</em> ERM for this problem.</p></div>
+
+<p><strong>Putting things together, formally.</strong> Inputs \(\boldsymbol{x} \in \mathbb{R}^d\), outputs \(y \in \mathbb{R}\); loss of predictor \(f\) on \((\boldsymbol{x}, y)\) is \((f(\boldsymbol{x}) - y)^2\); training data \(S = \{(\boldsymbol{x}_i, y_i),\ i = 1, \ldots, n\}\). The function class is the <strong>linear model</strong>:</p>
+
+$$ \mathcal{F} \;=\; \Big\{ f \;:\; f(\boldsymbol{x}) = w_0 + \sum_{j=1}^{d} w_j x_j = w_0 + \boldsymbol{w}^\mathsf{T}\boldsymbol{x}, \;\; \boldsymbol{w} \in \mathbb{R}^d \Big\} , $$
+
+<p>where \(\boldsymbol{w} = [w_1, \ldots, w_d]^\mathsf{T}\) are the <strong>weights</strong> (one sensitivity per feature — there's Section 2's dot product earning its keep) and \(w_0\) is the <strong>bias</strong> (the prediction when every feature is zero). In the \(d=1\) house example, \(w_1\) is the price per square foot and \(w_0\) the fixed expense.</p>
+
+<p><strong>A notational convenience you'll see throughout this site.</strong> Carrying \(w_0\) separately clutters every equation, so: append a constant 1 to each input as a fake first feature, \(\tilde{\boldsymbol{x}} = [1,\ x_1,\ x_2,\ \ldots,\ x_d]^\mathsf{T}\), and collect all \(d+1\) parameters into \(\tilde{\boldsymbol{w}} = [w_0,\ w_1,\ \ldots,\ w_d]^\mathsf{T}\). Then the model collapses to a pure dot product:</p>
+
+$$ f(\boldsymbol{x}) \;=\; \tilde{\boldsymbol{w}}^\mathsf{T} \tilde{\boldsymbol{x}} . $$
+
+<p>(Check it: the 1 multiplies \(w_0\), reproducing the bias.) For the Monmouth Ave house, \(\tilde{\boldsymbol{x}} = [1,\ 1944,\ 5,\ 2]^\mathsf{T}\). One warning worth taping to your monitor: sometimes we'll use \(\boldsymbol{w}, \boldsymbol{x}, d\) for \(\tilde{\boldsymbol{w}}, \tilde{\boldsymbol{x}}, d+1\) — when a later chapter writes \(\boldsymbol{w}^\mathsf{T}\boldsymbol{x}\) with no visible bias, the bias is hiding inside via this trick.</p>
+
+<p><strong>Pillar 3 stated — the goal.</strong> The empirical risk of a weight vector is</p>
+
+$$ \hat{R}_S(\tilde{\boldsymbol{w}}) \;=\; \frac{1}{n}\sum_{i=1}^n \left( f(\boldsymbol{x}_i) - y_i \right)^2 \;=\; \frac{1}{n}\sum_{i=1}^n \left( \tilde{\boldsymbol{x}}_i^\mathsf{T} \tilde{\boldsymbol{w}} - y_i \right)^2 , $$
+
+<p>and since the \(1/n\) doesn't change which \(\tilde{\boldsymbol{w}}\) wins, we define the <strong>Residual Sum of Squares</strong> \(\mathrm{RSS}(\tilde{\boldsymbol{w}}) = n\,\hat{R}_S(\tilde{\boldsymbol{w}}) = \sum_{i=1}^n (\tilde{\boldsymbol{x}}_i^\mathsf{T}\tilde{\boldsymbol{w}} - y_i)^2\) and state ERM for linear regression:</p>
+
+$$ \tilde{\boldsymbol{w}}^* \;=\; \operatorname*{argmin}_{\tilde{\boldsymbol{w}} \in \mathbb{R}^{d+1}} \; \mathrm{RSS}(\tilde{\boldsymbol{w}}) , $$
+
+<p>"known as the <strong>least squares solution</strong>." And here we stop. <a href="02-linear-regression.html">Chapter 2</a> picks up precisely at this equation: the warm-ups (best constant = the mean; the \(d=1\) normal equations), the closed-form solution in matrix form derived three different ways, why convexity certifies the answer, why the closed form costs \(O(d^3)\) — and why that price tag motivates gradient descent and SGD, the optimizers that scale from this problem to GPT.</p>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>This exact setup is the first hands-on programming exercise: hw1 P4 has you compute the least-squares closed form \((X^\mathsf{T}X)^{-1}X^\mathsf{T}Y\) and compare train vs. test objective (4.1), then run gradient descent (4.2) and SGD (4.3) on the same data with several step sizes — all three of which Chapter 2 derives. The setup also recurs with one pillar swapped at a time: change the loss and you get logistic regression (hw2 P4, <a href="03-linear-classification.html">Chapter 3</a>); add a penalty term and you get ridge regression (hw2 P3, <a href="04-generalization.html">Chapter 4</a>). Internalize this template once and a third of everything that follows becomes variations on it.</p></div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Using the model above (price_per_sqft = 0.3K, fixed_expense = 210K), predict the price of a 3000-sqft house.</summary><p>\(0.3 \cdot 3000 + 210 = 1110\), i.e. $1.11M.</p></details>
+<details><summary>Why does minimizing RSS give the same \(\tilde{\boldsymbol{w}}^*\) as minimizing \(\hat{R}_S\)?</summary><p>\(\mathrm{RSS} = n\,\hat{R}_S\) and \(n \gt 0\) is a constant: scaling an objective by a positive constant changes its value but not its argmin.</p></details>
+<details><summary>Write \(\tilde{\boldsymbol{x}}\) and \(\tilde{\boldsymbol{w}}\) for a \(d=2\) model with bias 210, weights (0.3, 18), input (1500 sqft, 3 beds), and compute \(f(\boldsymbol{x})\).</summary><p>\(\tilde{\boldsymbol{x}} = [1, 1500, 3]^\mathsf{T}\), \(\tilde{\boldsymbol{w}} = [210, 0.3, 18]^\mathsf{T}\); \(f(\boldsymbol{x}) = 210 + 450 + 54 = 714\) ($714K).</p></details>
+<p>Practice: hw1 P4 (4.1–4.3, closed form / GD / SGD on least squares).</p>
+</div>
+
+<h3>9. The notation card</h3>
+
+<p>These symbols, fixed by this chapter, are used unchanged across all 24 chapters. Bookmark this table.</p>
+
+<table>
+<thead><tr><th>Symbol</th><th>Meaning</th><th>Defined in</th></tr></thead>
+<tbody>
+<tr><td>\(\boldsymbol{x} \in \mathbb{R}^d\)</td><td>input / feature vector with \(d\) features (bold = vector, column by default)</td><td>§1, §6</td></tr>
+<tr><td>\(\mathcal{X},\ \mathcal{Y}\)</td><td>input space and output space; choosing \(\mathcal{X}\) = feature engineering</td><td>§6</td></tr>
+<tr><td>\(y \in \mathcal{Y}\)</td><td>label / output; \(\mathcal{Y} = \mathbb{R}\) for regression, finite set for classification</td><td>§6</td></tr>
+<tr><td>\(S = \{(\boldsymbol{x}_i, y_i)\}_{i=1}^{n}\)</td><td>training set of \(n\) labelled examples</td><td>§6</td></tr>
+<tr><td>\(f : \mathcal{X} \to \mathcal{Y}\), \(\ \mathcal{F}\)</td><td>a predictor, and the function class (hypothesis class) it is chosen from</td><td>§6</td></tr>
+<tr><td>\(\ell(f(x), y)\)</td><td>loss function: penalty for predicting \(f(x)\) when the truth is \(y\)</td><td>§6</td></tr>
+<tr><td>\(\hat{R}_S(f)\)</td><td>training error / empirical risk: average loss over \(S\)</td><td>§6</td></tr>
+<tr><td>\(D\), \(\ R(f)\)</td><td>data distribution, and risk: \(R(f) = \mathbb{E}_{(x,y)\sim D}[\ell(f(x),y)]\)</td><td>§3, §6</td></tr>
+<tr><td>\(R(f) - \hat{R}_S(f)\)</td><td>generalization gap (estimated by test minus training error)</td><td>§6</td></tr>
+<tr><td>\(\boldsymbol{w},\ w_0\)</td><td>weights and bias of a linear model \(f(\boldsymbol{x}) = w_0 + \boldsymbol{w}^\mathsf{T}\boldsymbol{x}\)</td><td>§8</td></tr>
+<tr><td>\(\tilde{\boldsymbol{x}},\ \tilde{\boldsymbol{w}}\)</td><td>append-1 versions: \(\tilde{\boldsymbol{x}} = [1, x_1, \ldots, x_d]^\mathsf{T}\), \(\tilde{\boldsymbol{w}} = [w_0, \ldots, w_d]^\mathsf{T}\), so \(f(\boldsymbol{x}) = \tilde{\boldsymbol{w}}^\mathsf{T}\tilde{\boldsymbol{x}}\)</td><td>§8</td></tr>
+<tr><td>\(\nabla f(\boldsymbol{x})\), \(\ \nabla^2 f(\boldsymbol{x})\)</td><td>gradient (column vector of partials) and Hessian (matrix of second partials)</td><td>§2</td></tr>
+<tr><td>\(\mathbb{E}[\cdot]\), \(\ \mathrm{Prob}(A \mid B)\)</td><td>expectation; conditional probability</td><td>§3</td></tr>
+<tr><td>\(\|\boldsymbol{v}\|_2\)</td><td>Euclidean norm; \(\|\boldsymbol{v}\|_2^2 = \boldsymbol{v}^\mathsf{T}\boldsymbol{v}\)</td><td>§1</td></tr>
+</tbody>
+</table>
+
+<h2>Summary</h2>
+
+<ul>
+<li>Data points are <strong>vectors</strong> in \(\mathbb{R}^d\); the <strong>dot product</strong> \(\boldsymbol{w}^\mathsf{T}\boldsymbol{x}\) is a weighted sum of features and the basic scoring operation of all linear models; a matrix–vector product computes many such scores at once.</li>
+<li>The <strong>gradient</strong> stacks the partial sensitivities of a scalar function and points toward steepest increase; the <strong>chain rule</strong> computes gradients of compositions and is, verbatim, the backpropagation algorithm. Two results to memorize: \(\nabla(\boldsymbol{w}^\mathsf{T}\boldsymbol{x} + b) = \boldsymbol{w}\), and quadratics have linear gradients.</li>
+<li><strong>Expectation</strong> is a probability-weighted average; <strong>Bayes' rule</strong> inverts conditional probabilities, and base rates dominate when classes are imbalanced (a 99%-sensitive test for a 0.1%-prevalence disease yields only ≈4.7% posterior).</li>
+<li>Mitchell's definition makes learning measurable — improve at task <strong>T</strong> by measure <strong>P</strong> with experience <strong>E</strong> — and the five examples (next-word prediction, win probability, denoising, protein structure, tumor detection) show that <strong>"everything is prediction."</strong></li>
+<li>The supervised framework: a predictor \(f : \mathcal{X} \to \mathcal{Y}\) from a <strong>function class</strong> \(\mathcal{F}\), judged by a <strong>loss</strong> \(\ell\); <strong>ERM</strong> picks the \(f \in \mathcal{F}\) minimizing the <strong>training error</strong> \(\hat{R}_S(f)\), but what we want small is the <strong>risk</strong> \(R(f) = \mathbb{E}_{(x,y)\sim D}[\ell(f(x),y)]\), estimated by a held-out test set drawn from the same distribution.</li>
+<li>The <strong>tautology</strong> \(R(f) = \hat{R}_S(f) + (R(f) - \hat{R}_S(f))\) splits ML into <strong>optimization</strong> (minimize training error) plus <strong>generalization</strong> (control the gap) — this site's deepest organizing idea.</li>
+<li>Every supervised method answers <strong>four pillar questions</strong> — Loss / Representation / Optimization / Generalization — and "the fuel which powers everything is data."</li>
+<li><strong>Linear regression</strong> instantiates the pillars: squared loss, linear functions \(f(\boldsymbol{x}) = \tilde{\boldsymbol{w}}^\mathsf{T}\tilde{\boldsymbol{x}}\) (bias absorbed by the append-1 trick), and the least-squares goal \(\min_{\tilde{\boldsymbol{w}}} \mathrm{RSS}(\tilde{\boldsymbol{w}})\) — solved in <a href="02-linear-regression.html">Chapter 2</a>.</li>
+</ul>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Instantiate Mitchell's T, P, E for a spam filter.</summary><p>T: classify incoming emails as spam or not. P: e.g. average 0-1 loss (error rate) — or, mindful of §3, precision/recall if spam is rare. E: a corpus of emails labelled spam/not-spam. If error on fresh mail drops as the corpus grows, the filter is learning.</p></details>
+<details><summary>The decomposition \(R(f) = \hat{R}_S(f) + (R(f) - \hat{R}_S(f))\) is algebraically vacuous. Why call it the key equation anyway?</summary><p>Because it partitions an impossible problem (minimize an expectation over an unknown distribution) into two attackable ones: an optimization problem you can compute (minimize \(\hat{R}_S\)) and a statistical quantity you can bound and influence (the gap — via more data and a restrained function class). Every chapter of this site works on one side or the other.</p></details>
+<details><summary>Under the model above, the 1100-sqft house (sold: $312K) is predicted at $540K. Which single quantity in the framework does this error contribute to, and with what value?</summary><p>The training error \(\hat{R}_S\) (equivalently RSS): it contributes the squared loss \((540 - 312)^2 = 228^2 = 51{,}984\) to the sum.</p></details>
+<p>Practice: hw1 P2 (ERM &amp; generalization, proofs), hw1 P3 (train/val/test pipeline), hw1 P4 (least-squares setup, solved after Chapter 2).</p>
+</div>
+
+<h2>Going deeper</h2>
+
+<ul>
+<li><strong>Mathematics for Machine Learning</strong> (Deisenroth, Faisal &amp; Ong) — <a href="https://mml-book.github.io/">free PDF at mml-book.github.io</a>. Exactly the prerequisite math of Part A done properly: linear algebra, vector calculus, probability — each then applied to regression and friends. Read alongside Chapters 1–4 if anything here felt rushed.</li>
+<li><strong>3Blue1Brown, Essence of Linear Algebra</strong> — <a href="https://www.3blue1brown.com/lessons/eola-preview/">free video series</a>. The geometric mental model for vectors, matrices, and dot products that makes the symbol-pushing in §1 feel inevitable. The Essence of Calculus series does the same for §2.</li>
+<li><strong>Stanford CS229 lecture notes</strong> (Ng &amp; Ma) — <a href="https://cs229.stanford.edu/main_notes.pdf">free 200+ page PDF</a>. A rigorous second telling of this chapter's framework and of everything through Chapter 9, with all derivations worked.</li>
+<li><strong>An Introduction to Statistical Learning</strong> (James, Witten, Hastie &amp; Tibshirani) — <a href="https://www.statlearning.com/">free PDF, R and Python editions</a>. The gentlest full textbook treatment of supervised learning; its first chapters parallel this one with more examples and labs.</li>
+<li><strong>StatQuest</strong> (Josh Starmer) — <a href="https://statquest.org/">statquest.org</a>. Fifteen-minute visual explainers; watch the relevant one before each new topic on this site as a pre-read.</li>
+</ul>
+
+</div>
+</main>
+<script>window.ROOT='../';</script>
+<script src="../assets/nav.js"></script>
+</body>
+</html>

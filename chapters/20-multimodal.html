@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>20 · Multimodal Models — Zero to Hero: ML &amp; NLP</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+  onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'\\(',right:'\\)',display:false}]});"></script>
+</head>
+<body>
+<main>
+<div class="content">
+
+<h1>Multimodal Models</h1>
+<p class="chapter-meta">Part III · ~45 min read · What this chapter assumes: transformer blocks, [CLS] tokens, masked-LM pretraining, and the encoder/decoder split from <a href="16-transformers-pretraining.html">Chapter 16</a>; CNNs and their inductive biases from <a href="07-neural-networks.html">Chapter 7</a>; embeddings-as-geometry from <a href="12-word-vectors.html">Chapter 12</a>; cross-attention from <a href="15-seq2seq-attention.html">Chapter 15</a>; dual encoders and in-batch negatives from <a href="18-retrieval-rag.html">Chapter 18</a> · What you'll be able to do after: explain the three ways pixels become tokens (patch embeddings, learned-query bottlenecks, discrete codebooks), derive why ViT trades inductive bias for data, write down and compute CLIP's contrastive objective on a tiny batch, compare Flamingo / BLIP-2 / LLaVA as three price points for bolting vision onto an LLM, and say precisely what today's multimodal models still get wrong.</p>
+
+<p>This chapter opens with a parable, quoted straight from Wikipedia: a policeman finds a drunk man searching under a streetlight for his keys. After a while he asks whether the man is sure he lost them here. <em>No</em>, the man says, he lost them in the park — "but this is where the light is." Leave it unexplained for now; the payoff comes at the end of this chapter, and it reframes everything in between.</p>
+
+<p>Between the two tellings of the parable lies a series of questions that sound philosophical but turn out to be engineering specs: what communication counts as language? Do images carry meaning a caption can't? (Picture a photo of a skydiver mid-freefall, mouth open in exhilaration — try writing the caption that fully conveys it.) Does speech carry information its transcript loses? What about languages with no written form at all? Every "yes" is a modality your text-only stack from <a href="16-transformers-pretraining.html">Chapter 16</a> is deaf to.</p>
+
+<p>This chapter is the story of how the field answered: by reshaping everything else to look like text. There are exactly three ways pixels (or audio samples) get into a transformer's token stream, and they organize the whole chapter: <strong>continuous patch embeddings</strong> (ViT, and the LLaVA-style models built on it), <strong>learned-query bottlenecks</strong> (Flamingo's Perceiver Resampler, BLIP-2's Q-Former), and <strong>discrete tokens from a learned codebook</strong> (VQ-VAE, VQGAN, Chameleon). Audio gets the same menu. Keep this three-way design space in mind; every named model below is a point in it.</p>
+
+<h2>1. From pixels to tokens: why naive doesn't work</h2>
+
+<h3>1.1 An image is a tensor</h3>
+
+<p>Start with the notation used throughout: \(\phi\) is a featurization function that turns raw input into numbers, \(\mathcal{I}\) is the set of images, \(\mathcal{L}\) the set of captions. For an image file, the obvious featurization is the pixel grid itself:</p>
+
+$$
+\phi_x(\text{img}) = [0,1]^{(w \times h \times 3)},
+$$
+
+<p>a width-by-height-by-3 tensor of RGB intensities, each normalized into \([0,1]\). One warning will echo later: <em>"\(\phi\) here is going to have to either crop or resize image inputs!"</em> — a fixed tensor shape means every photo, whatever its aspect ratio, gets squashed into the same box. File that away; the most modern system in this chapter (Section 4.5) is built around refusing to do exactly that.</p>
+
+<h3>1.2 The fully-connected disaster</h3>
+
+<p>Can we classify this tensor with the machinery of <a href="03-linear-classification.html">Chapter 3</a>? Sure: flatten it into one long vector \(\mathbf{x}\) and apply a linear model with a normalizing output nonlinearity, \(f(\mathbf{x}) = \sigma(W\mathbf{x} + \mathbf{b})\), where \(W \in \mathbb{R}^{|C| \times hw3}\) maps the flattened pixels to one score per class in the label set \(C\), and \(\sigma\) squashes scores into probabilities. A representative output it produces: .01 car, .03 dog, <strong>.63 person</strong>, .11 airplane, .02 flower.</p>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>Work the size arithmetic. Take a modest \(300 \times 300\) image: the input tensor has \(300 \times 300 \times 3 = 270{,}000\) values. For 1000-way classification, \(W\) has \(|C| \times 270\text{k} = 1000 \times 270{,}000 = 2.7 \times 10^8\) entries — <strong>270 million parameters</strong> in a single layer, for one small image size, before the model has done anything interesting.</p>
+</div>
+
+<p>Two questions to ask at this figure. <em>"What's learnable here?"</em> (Answer: \(W\) and \(\mathbf{b}\).) And <em>"What are we asking the network to learn? Will the loss go down?"</em> The trap in the second question: yes, the loss <em>will</em> go down — a linear model can fit. But what it learns is per-pixel class evidence: "a person-ish value at pixel (114, 73)." Flattening assumes every pixel contributes <strong>independently</strong> to the class. Shift the image one pixel left and all the evidence lands on the wrong weights.</p>
+
+<h3>1.3 Structural bias: pixels have neighbors</h3>
+
+<p>A third question is the deepest: <em>"What structural bias are we failing to utilize?"</em> The answer is spatial locality. Pixels that are close together are statistically related — edges, textures, parts — so the right move is to learn functions of <em>neighborhoods</em> of spatially co-located pixels rather than of individual pixels. You already know one answer to this from <a href="07-neural-networks.html">Chapter 7</a>: convolution, which bakes in locality, weight sharing, and translation equivariance, and which is why a conv layer needs orders of magnitude fewer parameters than the 270M monster above. Interestingly, we can skip CNNs entirely and jump straight from "locality is the right bias" to the modern answer: in a transformer-based vision system, those neighborhoods are called <strong>patches</strong>.</p>
+
+<div class="box warning"><div class="box-title">Common confusion</div>
+<p>"Patches are just big pixels." No — the move is subtler. A patch is a neighborhood treated as an atomic unit, like a word: its pixels are flattened together and projected <em>jointly</em> through one learned matrix, so the model sees local structure intact. What's deliberately <em>not</em> baked in is everything else convolution gives you: no sliding window, no weight sharing across depth, no built-in translation equivariance beyond the patch grid. ViT keeps the "neighborhoods matter" bias and drops the rest — Section 2.3 is about why that gamble pays off only at scale.</p>
+</div>
+
+<h2>2. ViT: an image is worth 16×16 words</h2>
+
+<h3>2.1 The architecture</h3>
+
+<p>The Vision Transformer (Dosovitskiy et al., 2020 — the paper is literally titled "An Image is Worth 16x16 Words") does the simplest thing that could possibly work. Cut the image into a grid of fixed-size patches (16×16 pixels in the paper). Flatten each patch into a vector. Multiply each by one shared learned matrix — a <strong>linear projection of flattened patches</strong> — to get a \(d\)-dimensional embedding per patch. Add learned position embeddings so the model knows where each patch came from (attention is order-blind, as you proved in <a href="16-transformers-pretraining.html">Chapter 16</a>). Prepend an extra learnable <code>[class]</code> embedding, exactly like BERT's [CLS]. Then run a <strong>completely standard transformer encoder</strong> — pre-norm blocks, multi-head attention, MLP, residuals, repeated \(L\) times, nothing vision-specific — and read the classification out of an MLP head on the class position.</p>
+
+<p>The correspondence that is this chapter's master key: <strong>patches are to images what tokens are to sentences.</strong> The patch projection plays the role of the token-embedding lookup table. Once that mapping exists, the entire transformer toolchain — architectures, pretraining recipes, scaling laws, the LLM stack of Part III — transfers to vision unchanged.</p>
+
+<figure>
+<svg viewBox="0 0 720 320" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="arr1" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<!-- row 1: image -> patches -> projection -->
+<rect x="20" y="40" width="84" height="84" fill="#f4f1ea" stroke="#999"/>
+<line x1="48" y1="40" x2="48" y2="124" stroke="#999"/>
+<line x1="76" y1="40" x2="76" y2="124" stroke="#999"/>
+<line x1="20" y1="68" x2="104" y2="68" stroke="#999"/>
+<line x1="20" y1="96" x2="104" y2="96" stroke="#999"/>
+<text x="62" y="142" font-size="13" fill="#333" text-anchor="middle">image w×h×3</text>
+<line x1="112" y1="82" x2="148" y2="82" stroke="#555" stroke-width="1.5" marker-end="url(#arr1)"/>
+<!-- patch row -->
+<g>
+<rect x="156" y="68" width="22" height="22" fill="#f4f1ea" stroke="#999"/>
+<rect x="182" y="68" width="22" height="22" fill="#f4f1ea" stroke="#999"/>
+<rect x="208" y="68" width="22" height="22" fill="#f4f1ea" stroke="#999"/>
+<rect x="234" y="68" width="22" height="22" fill="#f4f1ea" stroke="#999"/>
+<text x="268" y="84" font-size="13" fill="#333">…</text>
+</g>
+<text x="220" y="112" font-size="13" fill="#333" text-anchor="middle">k flattened patches (w′h′3 each)</text>
+<line x1="290" y1="82" x2="326" y2="82" stroke="#555" stroke-width="1.5" marker-end="url(#arr1)"/>
+<rect x="334" y="56" width="160" height="52" rx="6" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="414" y="78" font-size="13" fill="#0f766e" text-anchor="middle">linear projection E</text>
+<text x="414" y="96" font-size="12" fill="#333" text-anchor="middle">one d × w′h′3 matrix, shared</text>
+<!-- elbow down to row 2 -->
+<line x1="502" y1="82" x2="540" y2="82" stroke="#555" stroke-width="1.5"/>
+<line x1="540" y1="82" x2="540" y2="160" stroke="#555" stroke-width="1.5"/>
+<line x1="540" y1="160" x2="296" y2="160" stroke="#555" stroke-width="1.5"/>
+<line x1="296" y1="160" x2="296" y2="190" stroke="#555" stroke-width="1.5" marker-end="url(#arr1)"/>
+<!-- row 2: token row -> encoder -> head -> classes -->
+<g>
+<rect x="20" y="198" width="34" height="28" rx="5" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="37" y="217" font-size="12" fill="#0f766e" text-anchor="middle">0*</text>
+<rect x="58" y="198" width="34" height="28" rx="5" fill="#f4f1ea" stroke="#999"/>
+<text x="75" y="217" font-size="12" fill="#333" text-anchor="middle">1</text>
+<rect x="96" y="198" width="34" height="28" rx="5" fill="#f4f1ea" stroke="#999"/>
+<text x="113" y="217" font-size="12" fill="#333" text-anchor="middle">2</text>
+<rect x="134" y="198" width="34" height="28" rx="5" fill="#f4f1ea" stroke="#999"/>
+<text x="151" y="217" font-size="12" fill="#333" text-anchor="middle">3</text>
+<text x="184" y="217" font-size="13" fill="#333">…</text>
+<rect x="204" y="198" width="34" height="28" rx="5" fill="#f4f1ea" stroke="#999"/>
+<text x="221" y="217" font-size="12" fill="#333" text-anchor="middle">k</text>
+</g>
+<text x="130" y="248" font-size="13" fill="#333" text-anchor="middle">patch + position embeddings, with [class] token 0*</text>
+<line x1="246" y1="212" x2="282" y2="212" stroke="#555" stroke-width="1.5" marker-end="url(#arr1)"/>
+<rect x="290" y="188" width="170" height="48" rx="6" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="375" y="208" font-size="13" fill="#0f766e" text-anchor="middle">transformer encoder × L</text>
+<text x="375" y="226" font-size="12" fill="#333" text-anchor="middle">(standard, from Ch. 16)</text>
+<line x1="468" y1="212" x2="504" y2="212" stroke="#555" stroke-width="1.5" marker-end="url(#arr1)"/>
+<rect x="512" y="188" width="86" height="48" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="555" y="208" font-size="13" fill="#333" text-anchor="middle">MLP head</text>
+<text x="555" y="226" font-size="12" fill="#333" text-anchor="middle">on 0* only</text>
+<line x1="606" y1="212" x2="636" y2="212" stroke="#555" stroke-width="1.5" marker-end="url(#arr1)"/>
+<g font-size="12">
+<text x="644" y="186" fill="#333">.01 car</text>
+<text x="644" y="204" fill="#333">.03 dog</text>
+<text x="644" y="222" fill="#0f766e" font-weight="bold">.63 person</text>
+<text x="644" y="240" fill="#333">.11 airplane</text>
+<text x="644" y="258" fill="#333">.02 flower</text>
+</g>
+</svg>
+<figcaption>Figure 1 — ViT: cut the image into k patches, project each flattened patch with one shared matrix (the image's "embedding lookup"), prepend a learnable [class] token, run a standard transformer encoder, classify from the class position. The output probabilities are the worked numbers below.</figcaption>
+</figure>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>Let's count parameters for this pipeline, on the same \(300\times300\) image. First, a wrinkle: 300 isn't divisible by 16, so true 16×16 patching would force a resize — the crop-or-resize warning from Section 1.1 striking already. Use \(30\times30\) patches instead: a \(10\times10\) grid, so \(k=100\) patches. Each flattened patch has \(30 \cdot 30 \cdot 3 = 2700\) values; projecting to \(d = 768\) (BERT-base width, from <a href="16-transformers-pretraining.html">Chapter 16</a>) costs one shared matrix of \(768 \times 2700 \approx 2.07\text{M}\) parameters, and the 1000-way classifier head \(W^{(|C| \times d)}\) costs \(1000 \times 768 = 768\text{k}\) more. Total modality-specific machinery: about <strong>2.8M parameters, versus 270M</strong> for the fully-connected approach — roughly 96× fewer — and everything in between is a generic transformer you can pretrain once and reuse. The image went from "270,000 independent features" to "a 100-token sentence."</p>
+</div>
+
+<h3>2.2 Pretraining a ViT</h3>
+
+<p>Now the question you should ask reflexively: <em>"But transformers are data hungry!"</em> Do we train BERT-class encoders from scratch per task? No — we pretrain with a self-supervised objective, then fine-tune (<a href="16-transformers-pretraining.html">Chapter 16</a>'s central recipe). So what's the masked-LM analogue for patches? The ViT paper's self-supervision experiment answers it: <strong>corrupt input patches</strong> — mask them, or swap in a distractor patch, just like BERT's [MASK]-or-replace — and train the model to predict each corrupted patch's <strong>mean color, quantized to 3 bits per channel</strong>. Three bits per channel × 3 channels = 9 bits = \(2^9 = 512\) color classes, so the target is one prediction out of 512: masked language modeling where the vocabulary is a color cube.</p>
+
+<h3>2.3 The inductive-bias bargain</h3>
+
+<p>Here is the conceptual heart of ViT, and the cleanest scale lesson in this whole site. By dropping convolution, ViT throws away locality and translation equivariance as <em>built-in</em> assumptions — the structural bias of Section 1.3 demoted from architecture to suggestion (the patch grid is all that remains). The paper's empirical finding is striking: <strong>with modest training data, ViT loses to CNNs</strong> — it has to spend data learning what convolution gets for free — but <strong>pretrained on large data (ImageNet-21k, JFT-300M) it matches or beats state-of-the-art CNNs with less training compute</strong>. This is precisely the bias–variance bargain of <a href="04-generalization.html">Chapter 4</a> playing out at architecture scale: an inductive bias is prior knowledge that substitutes for data; when data is scarce the bias wins, and when data is abundant the bias becomes a ceiling, because the unbiased model can learn the regularity itself <em>plus</em> whatever the bias missed.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale</strong> (Dosovitskiy et al., 2020) — <a href="https://arxiv.org/abs/2010.11929">arXiv</a>. Images become sequences of linearly-projected 16×16 patch tokens fed to a completely standard transformer encoder; with large-scale pretraining this matches or beats the best CNNs despite lacking their inductive biases. The enabling result for all of multimodal NLP: once images are token sequences, the entire transformer/LLM toolchain applies to vision.</p>
+</div>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>Two payoffs. <em>Exam-side:</em> the CNN shape-and-parameter arithmetic that exam2-practice §1 Q3–Q5 drills (filter configs, parameter counts, output volumes) has a transformer-era twin — the patch arithmetic worked above (grid size → token count → projection size). Being fluent in both is exactly the kind of counting question that shows up on quizzes and in interviews. <em>Practice-side:</em> every system in the rest of this chapter — CLIP, Flamingo, BLIP-2, LLaVA, Qwen3-VL — consumes ViT tokens. When a model card says "vision encoder," it means a ViT; when you see "visual tokens," it means Figure 1's patch row.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>The question "What structural bias are we failing to utilize?" arises when classifying flattened pixels with one FC layer. Answer it, and name two architectures that exploit the bias in different ways.</summary><p>Spatial locality: nearby pixels are statistically related, but flattening treats each pixel as an independent feature. CNNs (<a href="07-neural-networks.html">Chapter 7</a>) exploit it with sliding local filters, weight sharing, and translation equivariance; ViT exploits it more weakly by grouping pixels into patches treated as atomic tokens, leaving the rest for attention to learn from data.</p></details>
+<details><summary>Where does the 512 in ViT's masked-patch pretraining objective come from, and what is the BERT analogy?</summary><p>The target is the masked patch's mean color quantized to 3 bits per channel over 3 RGB channels: \(2^{3\times3} = 2^9 = 512\) classes. It's masked language modeling with a 512-"word" color vocabulary: corrupt a patch (mask or distractor-replace), predict its identity from bidirectional context.</p></details>
+<details><summary>Why does ViT need ImageNet-21k/JFT-300M-scale pretraining to beat CNNs, when a CNN does fine on much less?</summary><p>The CNN's convolutional structure hard-codes locality and translation equivariance, so it doesn't need to learn them from data. ViT discards those biases and must rediscover them (and better, image-specific variants) from examples — expensive in the small-data regime, but at large scale the weaker-bias model catches up and then wins, with less training compute, because it isn't constrained by assumptions that are only approximately true.</p></details>
+<p>Practice: exam2-practice §1 Q1 (conv vs FC layer), Q3–Q5 (CNN shape and parameter counting). No solutions are provided with the PDFs, so this section's two worked counting examples are your reference for the arithmetic style.</p>
+</div>
+
+<h2>3. CLIP: a shared space for pictures and words</h2>
+
+<h3>3.1 The task: image–text retrieval</h3>
+
+<p>ViT gives you vision; the next question is connecting it to language. A retrieval pair motivates it. Text query: <em>"A tropical bird perches in the jungle"</em> — find the right image among six candidates (a rabbit in a palm, a toucan on a branch, basketball players, kids playing soccer, staged sports gear, a white fox). Then the mirror task: given the soccer photo, find the right caption among six. The two directions are symmetric, which foreshadows the loss to come. Formally:</p>
+
+$$
+\text{Images: } \mathcal{I} \qquad \text{Captions: } \mathcal{L} \qquad \text{Scoring function: } F : \mathcal{I} \times \mathcal{L} \to \mathbb{R}.
+$$
+
+<p>\(F\) maps an (image, caption) pair to a real-valued compatibility score; retrieval in either direction is just an argmax of \(F\) over the candidates. All the learning questions reduce to: where does a good \(F\) come from?</p>
+
+<h3>3.2 What do we actually need to learn?</h3>
+
+<p>The answer builds from parts you already own. Suppose you have a <strong>pretrained text embedder</strong> \(\omega(\mathcal{L})\) (omega for language) and a <strong>pretrained image embedder</strong> \(\psi(\mathcal{I})\) (psi for images). Here is the case that pretraining buys you generalization for free, in the geometry sense of <a href="12-word-vectors.html">Chapter 12</a>. On the language side: train your multimodal system only on the caption "A white bunny rabbit held in a green field," and at inference hand it "A black rabbit watches a red sunset" — the words "black" and "red" never appeared in your image–text training pairs, but a pretrained \(\omega\) already places color words in a sensible neighborhood, so the system can still score the caption. On the image side, symmetrically: a pretrained \(\psi\) puts a never-seen toucan near the other birds it has seen. Then define</p>
+
+$$
+F_{(\psi,\omega)} : \psi(\mathcal{I}) \times \omega(\mathcal{L}) \to \mathbb{R}, \qquad F = \text{cosine similarity},
+$$
+
+<p>and here is the point worth internalizing: the <strong>minimum</strong> trainable component of such a system is just <strong>a pair of projection heads</strong> mapping image embeddings and caption embeddings into the same space, so that cosine similarity is meaningful between them. Training the feature extractors \(\psi\) and \(\omega\) themselves is a bonus, not a requirement. (CLIP does train its encoders end-to-end; linear-probe-style systems don't.) If this two-tower shape feels familiar, it should: it is exactly the dual-encoder architecture of DPR from <a href="18-retrieval-rag.html">Chapter 18</a>, with one tower swapped from "passages" to "pixels."</p>
+
+<h3>3.3 The contrastive objective</h3>
+
+<p>How do you train the projections? Two imperatives say it: <strong>pull matching image and language embeddings together; push distractor image and language embeddings apart.</strong> Four (image, caption) pairs go through their embedders and projections into one shared space; the matched pairs get pulled into the same neighborhood, the mismatches get pushed apart. CLIP (Radford et al., 2021) industrializes this picture: train an image encoder (ResNet or ViT) and a text encoder jointly on <strong>400 million web image–text pairs</strong>. Within each batch of \(N\) pairs, compute all \(N \times N\) pairwise similarities; the \(N\) diagonal cells are positives, and the \(N^2 - N\) off-diagonal cells are negatives — every other caption in the batch is a free distractor for your image and vice versa, the same in-batch-negatives trick DPR uses (<a href="18-retrieval-rag.html">Chapter 18</a>), here at web scale and across modalities.</p>
+
+<figure>
+<svg viewBox="0 0 520 330" xmlns="http://www.w3.org/2000/svg">
+<rect x="190" y="14" width="240" height="34" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="310" y="36" font-size="13" fill="#333" text-anchor="middle">text encoder ω + projection</text>
+<rect x="16" y="120" width="120" height="34" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="76" y="138" font-size="13" fill="#333" text-anchor="middle">image encoder ψ</text>
+<text x="76" y="150" font-size="12" fill="#333" text-anchor="middle">+ projection</text>
+<!-- column headers -->
+<text x="230" y="76" font-size="13" fill="#333" text-anchor="middle">T₁</text>
+<text x="310" y="76" font-size="13" fill="#333" text-anchor="middle">T₂</text>
+<text x="390" y="76" font-size="13" fill="#333" text-anchor="middle">T₃</text>
+<!-- row headers -->
+<text x="168" y="116" font-size="13" fill="#333" text-anchor="middle">I₁</text>
+<text x="168" y="186" font-size="13" fill="#333" text-anchor="middle">I₂</text>
+<text x="168" y="256" font-size="13" fill="#333" text-anchor="middle">I₃</text>
+<!-- grid: 3x3, cells 80x70 starting (190,88) -->
+<rect x="190" y="88" width="80" height="70" fill="#d9f2ee" stroke="#0f766e"/>
+<rect x="270" y="88" width="80" height="70" fill="#f4f1ea" stroke="#999"/>
+<rect x="350" y="88" width="80" height="70" fill="#f4f1ea" stroke="#999"/>
+<rect x="190" y="158" width="80" height="70" fill="#f4f1ea" stroke="#999"/>
+<rect x="270" y="158" width="80" height="70" fill="#d9f2ee" stroke="#0f766e"/>
+<rect x="350" y="158" width="80" height="70" fill="#f4f1ea" stroke="#999"/>
+<rect x="190" y="228" width="80" height="70" fill="#f4f1ea" stroke="#999"/>
+<rect x="270" y="228" width="80" height="70" fill="#f4f1ea" stroke="#999"/>
+<rect x="350" y="228" width="80" height="70" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="230" y="128" font-size="13" fill="#0f766e" text-anchor="middle">I₁·T₁</text>
+<text x="310" y="128" font-size="13" fill="#777" text-anchor="middle">I₁·T₂</text>
+<text x="390" y="128" font-size="13" fill="#777" text-anchor="middle">I₁·T₃</text>
+<text x="230" y="198" font-size="13" fill="#777" text-anchor="middle">I₂·T₁</text>
+<text x="310" y="198" font-size="13" fill="#0f766e" text-anchor="middle">I₂·T₂</text>
+<text x="390" y="198" font-size="13" fill="#777" text-anchor="middle">I₂·T₃</text>
+<text x="230" y="268" font-size="13" fill="#777" text-anchor="middle">I₃·T₁</text>
+<text x="310" y="268" font-size="13" fill="#777" text-anchor="middle">I₃·T₂</text>
+<text x="390" y="268" font-size="13" fill="#0f766e" text-anchor="middle">I₃·T₃</text>
+<text x="448" y="128" font-size="12" fill="#0f766e">↑ pull diagonal</text>
+<text x="448" y="146" font-size="12" fill="#0f766e">(matched pairs)</text>
+<text x="448" y="216" font-size="12" fill="#777">↓ push the</text>
+<text x="448" y="234" font-size="12" fill="#777">N²−N others</text>
+<text x="76" y="310" font-size="12" fill="#333">batch of N = 3 image–caption pairs</text>
+</svg>
+<figcaption>Figure 2 — CLIP's batch-level objective: an N×N matrix of all image–text similarities; maximize the diagonal (true pairs), minimize everything else. In-batch negatives mean N pairs yield N²−N labeled mismatches for free.</figcaption>
+</figure>
+
+<div class="box mathbox"><div class="box-title">The math</div>
+<p>One honest flag first: the matrix picture above conveys the idea, but the equation below makes it precise — it comes from the CLIP paper itself (a symmetric contrastive loss of the InfoNCE family). Let \(s_{ij}\) be the cosine similarity between the projected embedding of image \(i\) and caption \(j\), and \(\tau\) a temperature (a learned scalar that sharpens or softens the softmax). Each image must "classify" which of the \(N\) captions is its partner, and each caption must classify its image:</p>
+$$
+\mathcal{L}_{I\to T} = -\frac{1}{N}\sum_{i=1}^{N} \log \frac{\exp(s_{ii}/\tau)}{\sum_{j=1}^{N} \exp(s_{ij}/\tau)},
+\qquad
+\mathcal{L}_{T\to I} = -\frac{1}{N}\sum_{j=1}^{N} \log \frac{\exp(s_{jj}/\tau)}{\sum_{i=1}^{N} \exp(s_{ij}/\tau)},
+$$
+$$
+\mathcal{L}_{\text{CLIP}} = \tfrac{1}{2}\left(\mathcal{L}_{I\to T} + \mathcal{L}_{T\to I}\right).
+$$
+<p>Read it as two cross-entropies over the same matrix: \(\mathcal{L}_{I\to T}\) softmaxes each <em>row</em> of Figure 2 (image picks its caption), \(\mathcal{L}_{T\to I}\) softmaxes each <em>column</em> (caption picks its image), and the diagonal is always the correct class. This is the same cross-entropy machinery as <a href="03-linear-classification.html">Chapter 3</a>'s softmax classifier — the "classes" are just the other items in the batch.</p>
+</div>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>Take a batch of \(N=2\) pairs with cosine similarities \(s_{11} = 0.9\), \(s_{12} = 0.2\), \(s_{21} = 0.1\), \(s_{22} = 0.8\), and temperature \(\tau = 0.5\), so logits are doubled: row 1 is \([1.8, 0.4]\), row 2 is \([0.2, 1.6]\). Softmax only cares about <em>gaps</em>: row 1's gap is \(1.8-0.4=1.4\), so \(p(T_1 \mid I_1) = 1/(1+e^{-1.4}) \approx 0.802\) and the loss is \(-\ln 0.802 \approx 0.220\); row 2's gap is also \(1.4\), so its loss is the same \(0.220\). Columns: \(T_1\)'s gap is \(1.8-0.2=1.6 \Rightarrow p \approx 0.832\), loss \(0.184\); \(T_2\)'s gap is \(1.6-0.4=1.2 \Rightarrow p \approx 0.769\), loss \(0.263\). Total: \(\mathcal{L} = \tfrac{1}{2}(\tfrac{0.220+0.220}{2} + \tfrac{0.184+0.263}{2}) \approx 0.22\). Note what the gradient will do: to shrink this, push \(s_{11}, s_{22}\) up and \(s_{12}, s_{21}\) down — Figure 2's pull/push, now as arithmetic. A smaller \(\tau\) would multiply all gaps up and make the model focus on its hardest negatives.</p>
+</div>
+
+<h3>3.4 Zero-shot classification, and why CLIP is everywhere</h3>
+
+<p>The shared space buys something remarkable: <strong>classification without classifier training</strong>. To recognize \(|C|\) classes, write each as a sentence — "a photo of a dog," "a photo of a toucan" — embed the prompts with the text tower, embed the image with the image tower, and predict the class whose prompt is nearest in cosine. Classification has become retrieval over a candidate set you invented at test time. The headline result: zero-shot CLIP <strong>matched a supervised ResNet-50 on ImageNet with zero ImageNet training examples</strong>, and was far more robust to distribution shift than models fit to one benchmark's quirks (remember <a href="17-evaluation.html">Chapter 17</a>'s warnings about benchmark-specific fitting).</p>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>Return to the toucan, now as a zero-shot 3-way problem. Prompts: "a photo of a toucan," "a photo of a rabbit," "a photo of a soccer ball." Suppose the image embedding's cosine similarities to the three prompt embeddings come out \(0.31\), \(0.21\), \(0.08\). Argmax → toucan. Nothing about toucans was ever a "class" with trained weights — the label set lives entirely in the prompts, which is why you can swap in new classes, in plain English, at inference time. (And per Section 3.2, it works even for classes absent from training pairs, because the pretrained towers place novel words and novel birds in sensible neighborhoods.)</p>
+</div>
+
+<p>One taxonomy word before moving on, because Section 4 is organized around it. Borrowing a figure from the ViLT paper, we can call CLIP a <strong>late fusion</strong> architecture: two tall unimodal towers do almost all the work, and the modalities only "interact" at the very top, through a single dot product. Heavy unimodal computation, trivial cross-modal computation. That's perfect for retrieval — you can precompute every image embedding offline, exactly like DPR's passage index — but a dot product can't <em>reason</em> across modalities. It cannot answer "what is the man in this photo holding?"; it can only say how much the whole image resembles the whole sentence.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Learning Transferable Visual Models From Natural Language Supervision</strong> (Radford et al., 2021) — <a href="https://arxiv.org/abs/2103.00020">arXiv</a>. Contrastive pretraining on 400M web image–text pairs yields a shared embedding space where zero-shot classification via prompts matches a supervised ResNet-50 on ImageNet, with far better robustness to distribution shift. CLIP's encoders became the standard vision backbone for multimodal LLMs, the standard tool for image–text retrieval, and a core component of text-to-image systems.</p>
+</div>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>CLIP is the single most load-bearing model in this chapter for working practice. Image search and multimodal retrieval are CLIP-style two-tower systems (even late-interaction retrievers like ColBERT, from <a href="18-retrieval-rag.html">Chapter 18</a>, now have multimodal ColPali-style descendants). The open VLMs of Section 4 (LLaVA, BLIP-2 variants) literally bolt their language models onto CLIP's vision encoder. And text-to-image generators use CLIP-style embeddings to tie prompts to pictures. When something goes wrong in any of these systems — Section 7's counting and compositionality failures — the root cause is very often a property of this one contrastive objective: it only ever had to match <em>whole images</em> to <em>whole captions</em>, so bag-of-words shortcuts were never penalized.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Why are in-batch negatives "free," and how big is the negative set for a batch of N pairs?</summary><p>Because the batch already contains \(N\) matched pairs, every (image \(i\), caption \(j\)) combination with \(i \neq j\) is a known mismatch — no extra labeling or data collection needed. That's \(N^2 - N\) negatives per batch. It's the same trick DPR uses for passage retrieval in <a href="18-retrieval-rag.html">Chapter 18</a>, applied across modalities.</p></details>
+<details><summary>What is the minimum you must train to build a CLIP-style retrieval system from pretrained unimodal encoders, and what's optional?</summary><p>Minimum: a pair of projection heads mapping the frozen image embeddings and text embeddings into one shared space where cosine similarity is meaningful. Optional bonuses: fine-tuning the image extractor \(\psi\) and/or the language extractor \(\omega\) end-to-end (CLIP trains both; linear-probe systems train neither).</p></details>
+<details><summary>How does zero-shot classification turn a classification problem into a retrieval problem?</summary><p>Each class label is rewritten as a natural-language prompt ("a photo of a {class}"), embedded by the text tower, and treated as a retrieval candidate; the image's predicted class is the nearest prompt by cosine similarity. The "classifier weights" are just text embeddings, so the label set can be changed at inference time without any training.</p></details>
+<details><summary>In the worked InfoNCE example, why did rows 1 and 2 give the identical loss 0.220 despite different similarities?</summary><p>Softmax is invariant to adding a constant to all logits — only gaps matter. Row 1's logits \([1.8, 0.4]\) and row 2's \([0.2, 1.6]\) both have a positive-minus-negative gap of \(1.4\), so both give \(p = 1/(1+e^{-1.4}) = 0.802\). Training cares about the margin between the true pair and the distractors, not the absolute similarity values.</p></details>
+</div>
+
+<h2>4. Bolting vision onto a language model</h2>
+
+<h3>4.1 The fusion design space: late, early, asymmetric</h3>
+
+<p>After CLIP, pause for a recap that doubles as a pivot: BERT, ViT, and ViLT are all <em>encoder-only pretraining</em> — self-supervised objectives over large data, then fine-tune or plug in as embedding models. <em>"How does the picture change if we consider autoregressive, decoder architectures?"</em> Because the tasks people actually want — <strong>visual question answering</strong> (ask questions about an image) and <strong>captioning</strong> (describe one) — are <em>generation</em> tasks, and a dot product can't generate. A three-way taxonomy of where cross-modal computation happens organizes the answers:</p>
+
+<figure>
+<svg viewBox="0 0 700 280" xmlns="http://www.w3.org/2000/svg">
+<!-- panel a: late fusion -->
+<rect x="30" y="40" width="160" height="24" rx="5" fill="#f4f1ea" stroke="#999"/>
+<text x="110" y="56" font-size="12" fill="#333" text-anchor="middle">dot product (tiny)</text>
+<rect x="30" y="72" width="72" height="130" rx="5" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="66" y="130" font-size="12" fill="#0f766e" text-anchor="middle">text</text>
+<text x="66" y="146" font-size="12" fill="#0f766e" text-anchor="middle">tower ω</text>
+<rect x="118" y="72" width="72" height="130" rx="5" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="154" y="130" font-size="12" fill="#0f766e" text-anchor="middle">image</text>
+<text x="154" y="146" font-size="12" fill="#0f766e" text-anchor="middle">tower ψ</text>
+<text x="110" y="228" font-size="13" fill="#333" text-anchor="middle" font-weight="bold">late fusion (CLIP)</text>
+<text x="110" y="246" font-size="12" fill="#777" text-anchor="middle">deep towers, trivial interaction</text>
+<!-- panel b: early fusion -->
+<rect x="262" y="40" width="160" height="130" rx="5" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="342" y="98" font-size="12" fill="#0f766e" text-anchor="middle">one joint transformer</text>
+<text x="342" y="114" font-size="12" fill="#0f766e" text-anchor="middle">(big interaction block)</text>
+<rect x="262" y="178" width="72" height="24" rx="5" fill="#f4f1ea" stroke="#999"/>
+<text x="298" y="194" font-size="11" fill="#333" text-anchor="middle">text embed</text>
+<rect x="350" y="178" width="72" height="24" rx="5" fill="#f4f1ea" stroke="#999"/>
+<text x="386" y="194" font-size="11" fill="#333" text-anchor="middle">patch embed</text>
+<text x="342" y="228" font-size="13" fill="#333" text-anchor="middle" font-weight="bold">early fusion (ViLT)</text>
+<text x="342" y="246" font-size="12" fill="#777" text-anchor="middle">shallow embedders, deep interaction</text>
+<!-- panel c: asymmetric modern -->
+<rect x="494" y="40" width="176" height="96" rx="5" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="582" y="80" font-size="12" fill="#0f766e" text-anchor="middle">LLM decoder</text>
+<text x="582" y="96" font-size="12" fill="#0f766e" text-anchor="middle">(deep interaction)</text>
+<rect x="494" y="144" width="80" height="24" rx="5" fill="#f4f1ea" stroke="#999"/>
+<text x="534" y="160" font-size="11" fill="#333" text-anchor="middle">text embed</text>
+<rect x="590" y="144" width="80" height="58" rx="5" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="630" y="168" font-size="12" fill="#0f766e" text-anchor="middle">full ViT</text>
+<text x="630" y="184" font-size="11" fill="#333" text-anchor="middle">(deep, too)</text>
+<text x="582" y="228" font-size="13" fill="#333" text-anchor="middle" font-weight="bold">modern VLM (Qwen3-VL)</text>
+<text x="582" y="246" font-size="12" fill="#777" text-anchor="middle">deep vision encoder AND deep decoder</text>
+</svg>
+<figcaption>Figure 3 — The fusion taxonomy (block height ≈ computation share, after the ViLT paper's figure). Late fusion buys precomputable embeddings; early fusion buys cross-modal reasoning; the modern recipe is asymmetric and takes both: a deep dedicated vision encoder feeding a deep multimodal LLM decoder.</figcaption>
+</figure>
+
+<p><strong>ViLT</strong>, the early-fusion exemplar, is worth one paragraph because of two details worth circling. Text tokens ("a stone statue near an [MASK]") and image patches each get shallow embeddings, then are <em>concatenated into one sequence</em> and fed to a single transformer encoder. The key features are the seam in the sequence and two legend entries: each modality gets its own <code>[class]</code> token and its own position indices, and — the crucial bit — every token carries a <strong>modal-type embedding</strong> (0 for text, 1 for image). The emphasized idea: <em>one shared transformer can consume both modalities as one sequence, as long as you tell it which tokens are which and give each modality its own positions.</em> ViLT pretrains with three heads at once: <strong>image–text matching</strong> (does this caption match this image — a binary head on the pooled output), <strong>masked language modeling</strong> (predict "office" from text <em>and image</em> context, BERT-style), and <strong>word–patch alignment</strong> (an optimal-transport coupling between word and patch representations).</p>
+
+<p>But notice what early fusion costs: ViLT's transformer must <em>learn vision from scratch</em> inside a joint model, with no deep pretrained vision tower. The modern recipe — Figure 3's third panel — refuses that trade: keep a <strong>dedicated deep image encoder</strong> (a full ViT, pretrained), keep a <strong>deep LLM decoder</strong>, and splice the ViT's visual tokens in among the text-token embeddings of the decoder's input. The question that defines 2022–2024 multimodal research is the one the next three models answer at three price points: <em>how much do you have to train to make that splice work?</em></p>
+
+<h3>4.2 Flamingo: change nothing, gate everything</h3>
+
+<p>Flamingo (Alayrac et al., 2022, DeepMind) is the maximalist's answer: change <em>neither</em> pretrained model. The vision encoder is frozen. The language model (Chinchilla) is frozen. Two new trainable parts form the bridge. First, a <strong>Perceiver Resampler</strong>: a fixed set of learned latent query vectors cross-attends (the mechanism from <a href="15-seq2seq-attention.html">Chapter 15</a>) to the variable-length image or video features and emits a fixed, small number of visual tokens — however large the image, the LM-facing summary has constant size. Second, <strong>gated cross-attention dense layers</strong> interleaved <em>between</em> the frozen LM blocks, where text representations attend to the visual tokens. Each gate is a tanh of a scalar \(\alpha\) <strong>initialized to zero</strong>.</p>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>The zero-init gate is a one-line trick worth doing by hand. The inserted layer computes \(\;y = x + \tanh(\alpha)\cdot \text{XAttn}(x, \text{visual tokens})\). At initialization \(\alpha = 0\), so \(\tanh(0) = 0\) and \(y = x\) <em>exactly</em>: the brand-new, randomly-initialized cross-attention contributes nothing, and the network is precisely the intact pretrained LM on day one. As training proceeds, \(\alpha\) grows where vision helps — at \(\alpha = 0.5\), \(\tanh(0.5) \approx 0.46\), so about half the cross-attention signal flows in. Compare <a href="16-transformers-pretraining.html">Chapter 16</a>'s residual logic ("output = input + change"): this is a residual whose <em>change term is learnably throttled</em>, so vision is phased in without ever wrecking the language abilities the LM was chosen for.</p>
+</div>
+
+<p>Trained on interleaved web sequences of images and text, Flamingo handles arbitrarily interleaved inputs — which makes it the first VLM with real <strong>few-shot in-context learning</strong> for vision: show it (image, caption) demonstrations in the prompt, then a new image. With 32 in-context examples, Flamingo-80B beat <em>fine-tuned</em> state of the art on 6 of 16 benchmarks. The catch: it was proprietary and never released (open reproductions like IDEFICS followed), and its bridge is heavy — those gated cross-attention layers add billions of trainable parameters.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Flamingo: a Visual Language Model for Few-Shot Learning</strong> (Alayrac et al., 2022) — <a href="https://arxiv.org/abs/2204.14198">arXiv</a>. A frozen vision encoder and frozen Chinchilla LM are bridged by a Perceiver Resampler and zero-initialized, tanh-gated cross-attention layers, so training starts at the intact LM and lets vision in gradually. Established few-shot in-context learning for vision tasks and became the design template for a generation of successors.</p>
+</div>
+
+<h3>4.3 BLIP-2: multimodality as an adapter</h3>
+
+<p>BLIP-2 (Li et al., 2023, Salesforce) asks how small the bridge can get. Both the image encoder and the LLM stay frozen; the only trained component is a lightweight <strong>Querying Transformer (Q-Former)</strong>: roughly <strong>32 learned query vectors</strong> that cross-attend to the frozen encoder's image features and distill them into exactly 32 soft tokens, which are handed to the frozen LLM (OPT or Flan-T5) as if they were word embeddings. Pretraining runs in two stages: stage 1 aligns the queries to text with contrastive, matching, and captioning objectives (notice: CLIP's and ViLT's objectives, reused as a curriculum); stage 2 plugs the queries into the frozen LLM and trains for generation. The headline: BLIP-2 <strong>beat Flamingo-80B on zero-shot VQAv2 with 54× fewer trainable parameters</strong> — the canonical demonstration that bolting vision onto an LLM can be an <em>inexpensive adapter problem</em>, not a frontier-scale training run.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>BLIP-2: Bootstrapping Language-Image Pre-training with Frozen Image Encoders and Large Language Models</strong> (Li et al., 2023) — <a href="https://arxiv.org/abs/2301.12597">arXiv</a>. Freeze both the vision encoder and the LLM; train only a Q-Former whose ~32 learned queries compress image features into 32 soft tokens for the LLM. Outperformed Flamingo-80B on zero-shot VQAv2 with 54× fewer trainable parameters, making multimodality an adapter-sized problem.</p>
+</div>
+
+<h3>4.4 LLaVA: simple wins (if the data is right)</h3>
+
+<p>LLaVA (Liu et al., 2023) is the open-source recipe everyone copies, and its architecture is almost embarrassingly simple: CLIP's ViT-L vision encoder → <strong>a single linear projection</strong> (upgraded to a small MLP in LLaVA-1.5) mapping patch features straight into the LLM's token-embedding space → the Vicuna LLM, with the projected image tokens simply prepended to the text. No resampler, no Q-Former, no gates. The actual contribution is <strong>data</strong>: the authors fed image captions and bounding-box coordinates to <em>text-only</em> GPT-4 and had it synthesize <strong>158K multimodal instruction-following conversations</strong> — dialogues, detailed descriptions, complex reasoning — then trained in two stages (projector alone on caption pairs; projector + LLM on the instruction data). This is <strong>visual instruction tuning</strong>: the same instruction-tuning move from <a href="16-transformers-pretraining.html">Chapter 16</a>, ported to vision, with the instruction data itself manufactured by a stronger model. Results: about 85% of GPT-4(V)'s relative score on a synthetic instruction benchmark, state of the art on Science-QA, and — through LLaVA-1.5/1.6 and countless derivatives — the default open VLM blueprint. The arc across these three systems is the lesson: Flamingo's billions of bridge parameters → BLIP-2's adapter → LLaVA's <em>single linear layer plus better data</em>. Architecture got cheaper because data got smarter.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Visual Instruction Tuning</strong> (Liu et al., 2023) — <a href="https://arxiv.org/abs/2304.08485">arXiv</a>. A CLIP vision encoder, one linear projection, and a Vicuna LLM — plus 158K GPT-4-synthesized multimodal instruction conversations — produced the open VLM blueprint. The simple-wins story: with good instruction data, a plain projection rivals elaborate bridging architectures.</p>
+</div>
+
+<h3>4.5 Native multimodal systems: GPT-4V-class and Qwen3-VL</h3>
+
+<p>At the frontier sit the natively multimodal assistants. About GPT-4, the technical report says it is "a large-scale, multimodal model which can accept image and text inputs and produce text outputs" — and discloses essentially nothing else: no architecture, no data, no training details, citing competitive and safety considerations. The GPT-4V system card documents deployment risks (image-based jailbreaks, person identification, CAPTCHA solving, medical advice from images), not methods. A deadpan way to put it, built around the famous VGA-charger demo (GPT-4 explaining panel-by-panel why a VGA connector plugged into a phone's charging port is funny): <em>"Algorithm details?" — "No one will ever know,"</em> the editorial being that since CLIP, OpenAI has committed to making "deeply scientifically uninteresting AI artifacts." The serious point under the joke: closed systems can't be studied, so the open literature — LLaVA, Qwen-VL, and friends — is where the mechanisms of "GPT-4V-class" capability are actually documented.</p>
+
+<p>A well-documented modern exemplar is <strong>Qwen3-VL</strong>: a native-resolution vision encoder feeding a Qwen3 LM decoder (dense or mixture-of-experts), with visual tokens spliced inline between text tokens. Remember the Section 1.1 warning that \(\phi\) must crop or resize? Qwen3-VL's answer is: don't. Feed images at native resolution and let the token count grow with the pixels.</p>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>Consider three input images with their resolutions and resulting token counts — do the division yourself. A tall blog screenshot at \(9376 \times 1248\) pixels → 11,427 visual tokens; check: \(9376 \times 1248 = 11{,}701{,}248\) pixels, and \(11{,}701{,}248 / 11{,}427 = 1024\) exactly. A tiny \(32 \times 256\) image → 8 tokens: \(8192/8 = 1024\) again. An \(800 \times 1440\) banner → 1125 tokens: \(1{,}152{,}000/1125 = 1024\) once more. Every example works out to exactly <strong>1024 pixels — one 32×32 region — per visual token</strong>: the patch economics of Section 2, but with the image's own size deciding how many tokens it deserves, from 8 to eleven thousand. Video gets the same treatment, frame embeddings interleaved with <em>plain-text timestamp tokens</em> (<code>&lt;0.0 seconds&gt;</code> …), so time literally becomes text.</p>
+</div>
+
+<p>One more Qwen3-VL idea worth knowing by name: <strong>DeepStack</strong>, in which vision tokens are injected not only at the input layer but into multiple LLM blocks along the depth of the decoder — a reminder that "where do the visual tokens enter?" is itself a design axis (Flamingo answered "between every few blocks, gated"; LLaVA answered "at the bottom, once").</p>
+
+<p>And the story doesn't stop at description: one last move before audio swaps the output side too. If visual tokens can go <em>in</em>, action tokens can come <em>out</em> — vision-language-action models like OpenVLA fine-tune a base VLM (a Llama-2-7B with a ViT) on 970k robot episodes so that the "vocabulary" it generates is discretized end-effector deltas \([\Delta x, \Delta\theta, \Delta\text{Grip}]\) rather than words, tracing a lineage from Google's 2020 language-conditioned imitation learning through RT-2, Octo, π0, and MolmoAct. The formal shift, written for vision-and-language navigation: the learned object becomes a <em>policy</em> \(\pi : \mathcal{I} \times \mathcal{L} \times \mathcal{H} \to \mathcal{A}\) over observations, instructions, and history — which is exactly an embodied version of the agent loop from <a href="19-agents.html">Chapter 19</a>, so we leave it there.</p>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Why does Flamingo initialize its cross-attention gates at zero, and what would go wrong without that?</summary><p>With \(\tanh(\alpha)\big|_{\alpha=0} = 0\), the inserted layers are exact identities at the start, so training begins from the intact frozen LM. Without gating, randomly-initialized cross-attention layers would inject noise into every block, scrambling the pretrained language behavior the whole design exists to preserve, and training would have to first undo that damage.</p></details>
+<details><summary>BLIP-2's Q-Former always outputs 32 tokens; LLaVA's projection outputs one token per patch; Qwen3-VL outputs one token per 32×32 pixels. Give one advantage of each choice.</summary><p>Q-Former: constant cost to the LLM regardless of image size, and the queries learn to extract only text-relevant content (a compression bottleneck). LLaVA-style per-patch projection: maximal simplicity and no information bottleneck — with good instruction data it rivals fancier bridges. Native-resolution scaling: detail-rich inputs (a 9376-pixel-tall screenshot) get the token budget they need instead of being crushed to a fixed grid — at the price of very long sequences.</p></details>
+<details><summary>Place CLIP, ViLT, and Qwen3-VL in Figure 3's taxonomy, and say which task each shape is right for.</summary><p>CLIP: late fusion — deep separate towers, interaction is one dot product; right for retrieval/search, where embeddings must be precomputable. ViLT: early fusion — shallow embedders, one joint transformer; right for tasks needing token-level cross-modal interaction (VQA-style matching) on a budget. Qwen3-VL: asymmetric — a deep dedicated ViT <em>and</em> a deep joint decoder; the modern generative recipe for open-ended multimodal dialogue.</p></details>
+<details><summary>What are the two details worth circling on the ViLT architecture, and why are they the key to single-transformer fusion?</summary><p>The seam where text tokens end and image tokens begin: the modal-type embedding flips from 0 to 1, and the image stream gets its own [class] token and its own position indices. That bookkeeping is what lets one shared transformer consume two modalities as a single sequence — tell it which tokens are which, and give each modality its own coordinate system.</p></details>
+</div>
+
+<h2>5. Discrete image tokens: when the model must draw</h2>
+
+<p>Everything so far feeds the LM <em>continuous</em> visual features — "soft tokens" it can read but not produce. An autoregressive LM generates by sampling from a finite vocabulary (<a href="14-language-models-rnns.html">Chapter 14</a>); to make it <em>output</em> images, you need a finite vocabulary for pixels. That is what a learned codebook provides.</p>
+
+<p><strong>VQ-VAE</strong> (van den Oord et al., 2017) trains an autoencoder whose bottleneck is quantized: the encoder's output vector at each spatial position is <em>snapped to the nearest entry</em> in a learned codebook, and the decoder must reconstruct the image from those snapped vectors. Gradients pass through the non-differentiable snap with a straight-through estimator, and a commitment loss keeps encoder outputs close to the codebook entries they map to. The result: an image becomes a small grid of integer code indices — a vocabulary for pixels. <strong>VQGAN</strong> (Esser et al., 2020) supercharges the codes by adding adversarial and perceptual losses to the reconstruction, so each code carries rich, realistic detail; a transformer can then compose high-resolution images autoregressively from short code sequences.</p>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>A toy codebook with \(K = 4\) entries in \(d = 2\) dimensions: \(e_1 = (1.0,\, 0.0)\), \(e_2 = (0.0,\, 1.0)\), \(e_3 = (0.7,\, -0.4)\), \(e_4 = (-0.5,\, -0.5)\). The encoder emits \(z = (0.8,\, -0.3)\) at some spatial position. Squared distances: to \(e_1\): \((0.2)^2 + (0.3)^2 = 0.13\); to \(e_2\): \(0.64 + 1.69 = 2.33\); to \(e_3\): \((0.1)^2 + (0.1)^2 = 0.02\); to \(e_4\): \(1.69 + 0.04 = 1.73\). Nearest is \(e_3\), so this position becomes the discrete token "3," and the decoder sees \(e_3\), not \(z\). Do this over a \(32 \times 32\) latent grid and the whole image is 1024 integers — a "sentence" an ordinary LM can model with plain next-token prediction, and crucially, <em>sample from</em> to generate new images.</p>
+</div>
+
+<p><strong>Chameleon</strong> (Chameleon Team, Meta, 2024) takes this to its logical conclusion: <strong>early fusion from scratch</strong>. Images are VQ-tokenized into the <em>same vocabulary and the same sequence</em> as text from the first step of pretraining — one transformer, one next-token objective, any interleaving of modalities in and out, text and images generated alike. It matched or exceeded much larger models (Gemini-Pro, and GPT-4V on some evaluations) — but the cost was real: mixed-modal training was notoriously unstable, requiring fixes like QK-norm and reordered normalization layers to train at all. The trade against the late-fusion designs of Section 4 is now sharp on both sides. Early fusion: one unified model, native generation, free interleaving — but you give up frozen pretrained parts, fight instability, and discrete tokens lose information that continuous features preserve. Late/bridged fusion: cheap, stable, leverages the best frozen encoder and the best frozen LM — but the model can only ever describe pictures, never draw them.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Chameleon: Mixed-Modal Early-Fusion Foundation Models</strong> (Chameleon Team, 2024) — <a href="https://arxiv.org/abs/2405.09818">arXiv</a>. Images become discrete VQ tokens in the same vocabulary and sequence as text from the start of pretraining: one transformer, one next-token objective, arbitrary interleaved input <em>and output</em>. Competitive with much larger models, at the cost of novel training-stability fixes (QK-norm, reordered norms) — the clearest statement of the early-fusion bargain. (Codebook lineage: VQ-VAE, <a href="https://arxiv.org/abs/1711.00937">arXiv:1711.00937</a>; VQGAN, <a href="https://arxiv.org/abs/2012.09841">arXiv:2012.09841</a>.)</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Why can't a LLaVA-style model generate images, no matter how well it's trained?</summary><p>Its visual tokens are continuous projections of encoder features — inputs only. Generation requires sampling from a finite output vocabulary, and LLaVA's vocabulary contains only text tokens. To draw, a model needs discrete image tokens (VQ-VAE/VQGAN codes) in its output vocabulary, as in Chameleon — or an attached external image decoder.</p></details>
+<details><summary>In the toy VQ example, the decoder receives \(e_3 = (0.7, -0.4)\) instead of the encoder's \(z = (0.8, -0.3)\). What is gained and what is lost by that substitution?</summary><p>Gained: discreteness — the position is now the integer "3," so images become token sequences an autoregressive LM can model and sample. Lost: the quantization residual \(z - e_3 = (0.1, 0.1)\) — information the continuous feature carried. That loss is the core criticism of discrete tokenization for understanding tasks, and part of why bridged continuous-feature VLMs dominate there.</p></details>
+</div>
+
+<h2>6. Audio in brief: tokenizing sound</h2>
+
+<p>Turn now to speech, with a self-aware jab: <em>"This, right now! Me talking! How did we get to thinking text is language?"</em> Can transformers process speech audio? The honest answer: <strong>"no, but kind of."</strong> A raw waveform is not a token sequence — tens of thousands of samples per second, no vocabulary — so just as images needed patches or codebooks, audio needs a <strong>discretization layer</strong> first. There are two flavors of audio "tokenizer": <strong>HuBERT</strong> (2021) discovers <em>semantic</em> units — a CNN encodes the waveform into frames, some frames are masked, and a transformer is trained BERT-style to predict cluster IDs produced by k-means on acoustic features, with the clusters iteratively refreshed — masked language modeling where the "words" are discovered acoustic categories. <strong>EnCodec</strong> (2022) instead learns <em>compression</em> units: a convolutional encoder, residual vector quantization through stacked codebooks (VQ again!), and a decoder trained with reconstruction plus adversarial losses, so audio becomes a small set of discrete codes and back. Once audio is codes, LMs follow: Llama-Mimi (2025) is a transformer decoder autoregressing over interleaved semantic and acoustic tokens \(y^q_t\) (quantizer level \(q\), frame \(t\)), and VoiceCraft (2024), which edits recorded speech by regenerating token spans — in human preference tests on naturalness, edited speech scored <strong>48% versus 52%</strong> for real recordings, nearly indistinguishable.</p>
+
+<p>The model you'll actually use, though, is <strong>Whisper</strong> (Radford et al., 2022, OpenAI) — and it makes a different bet on every axis. No discrete input tokens: audio is cut into 30-second windows and rendered as a log-Mel spectrogram (a time–frequency image) fed to a plain <strong>encoder–decoder transformer</strong>, the architecture of <a href="15-seq2seq-attention.html">Chapter 15</a>. No curated data: <strong>680,000 hours</strong> of weakly supervised web audio–transcript pairs, about a third non-English. And no per-task heads: one decoder serves transcription, translation-to-English, language identification, and voice-activity detection, steered entirely by <strong>special task tokens</strong> in the decoder's prefix.</p>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>Whisper's multitasking is literally prompt construction. The decoder prefix is a sequence of control tokens: a language-ID token, then <code>&lt;|transcribe|&gt;</code> or <code>&lt;|translate|&gt;</code>, then a flag for timestamps on/off. Given French audio: prefix (French, <code>&lt;|transcribe|&gt;</code>) → French text out; swap one token to (French, <code>&lt;|translate|&gt;</code>) → English text out, same weights, same audio. Conditioning the decoder on task tokens is the same move as Qwen3-VL's text timestamps and OpenVLA's action tokens: when in doubt, make it a token.</p>
+</div>
+
+<p>Whisper's headline is <strong>zero-shot robustness</strong>: without fine-tuning, it approaches human-level error rates across diverse benchmarks where models fit to a single dataset (LibriSpeech) fall apart — the speech counterpart of CLIP's distribution-shift result, and one more instance of the "scale + weak supervision beats curated supervision" lesson. The documented flaw is characteristic of weak supervision too: Whisper <em>hallucinates transcript segments</em> on silence or non-speech audio — a real risk in high-stakes uses like medical transcription. And one result ties the whole speech discussion together: a multimodal ASR system for embodied agents that, when the last word of "put the egg in the <em>microwave</em>" is inaudible, uses the <em>visual scene</em> (a microwave on the counter) to transcribe correctly where audio-only ASR guesses "fridge" — modality fusion helping even on a nominally unimodal task.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Robust Speech Recognition via Large-Scale Weak Supervision</strong> (Radford et al., 2022) — <a href="https://arxiv.org/abs/2212.04356">arXiv</a>. A plain encoder–decoder transformer over log-Mel spectrograms, trained on 680,000 hours of weakly supervised web audio, multitasks via special decoder tokens (language ID, transcribe/translate, timestamps). Near-human zero-shot robustness across benchmarks — audio's clearest "scale beats curation" result — with hallucination on non-speech audio as the known cost.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Transformers can process speech "no, but kind of." Unpack the joke.</summary><p>"No": a raw waveform isn't a token sequence — there's no vocabulary, and sample rates are far too high for direct attention. "Kind of": add a discretization layer — HuBERT-style discovered semantic units or EnCodec-style codec codes — and audio becomes tokens, after which standard LM machinery (masked prediction, autoregression) applies unchanged.</p></details>
+<details><summary>How does one Whisper checkpoint perform four tasks without any task-specific heads?</summary><p>The decoder is conditioned on special control tokens in its prefix — language ID, <code>&lt;|transcribe|&gt;</code> vs <code>&lt;|translate|&gt;</code>, timestamp flags — so the "task head" is just the prompt. Multitasking by token is the same design move as ViLT's modal-type embeddings and OpenVLA's action vocabulary.</p></details>
+<details><summary>HuBERT and EnCodec both produce discrete audio tokens. What's the difference in what the tokens mean?</summary><p>HuBERT's units are <em>semantic</em>: cluster IDs from k-means over acoustic features, discovered so that masked prediction of them teaches phonetic/linguistic structure. EnCodec's are <em>acoustic</em>: residual-VQ compression codes optimized (with adversarial losses) to reconstruct the waveform faithfully. Speech LMs like Llama-Mimi interleave both — semantic tokens for content, acoustic tokens for fidelity.</p></details>
+</div>
+
+<h2>7. What's still hard — and the streetlight, revisited</h2>
+
+<p>Survey complete; now the audit. The failure modes mostly trace back to design decisions you can now name.</p>
+
+<p><strong>Compositionality, counting, space.</strong> CLIP-style encoders have well-documented blind spots: bag-of-words-like compositionality failures (one documented example: an image of "the horse is riding the astronaut" embeds about the same as its sensible reversal), poor counting, weak OCR, and weak spatial reasoning. The cause is visible in Figure 2: the contrastive objective only ever matched whole images to whole captions, so word order and object relations were never load-bearing. And because the VLMs of Section 4 build on CLIP backbones, <strong>these blind spots propagate up</strong> into systems that look far more capable than their eyes are.</p>
+
+<p><strong>Hallucination on images.</strong> VLMs confidently assert objects that aren't in the image — measured by POPE-style evaluations — the visual sibling of the text hallucination you met in <a href="18-retrieval-rag.html">Chapter 18</a>. Relatedly, many VQA scores can be inflated by <em>language priors</em> alone: a model that answers "what color is the banana?" with "yellow" needs no eyesight. <a href="17-evaluation.html">Chapter 17</a>'s lesson recurs: a benchmark score is evidence about a capability only if the benchmark can't be gamed without it.</p>
+
+<p><strong>Resolution and information loss.</strong> Fixed low-resolution patching loses fine detail (small text, distant objects), which drove the tiling and any-resolution schemes in LLaVA-1.6 and Qwen-VL — Section 4.5's native-resolution design is the current endpoint of that pressure. On the generation side, discrete tokenization discards information relative to continuous features, and Chameleon-style early fusion remains hard to train stably.</p>
+
+<p><strong>Opacity and bias.</strong> Frontier multimodal systems are scientifically opaque — system cards document risks, not methods ("no one will ever know") — and web-scale image–text training data embeds demographic and cultural biases that surface directly in zero-shot use; <a href="22-risks-safety.html">Chapter 22</a> takes that thread up properly. Add Whisper's silence-hallucinations and you have the pattern: every "scale + weak supervision" triumph in this chapter purchased robustness at some cost in fidelity that the original benchmarks didn't measure.</p>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>If your work ever involves <em>building</em> an evaluation — as it does for anyone doing benchmark research — this section is the cautionary catalog. VQA's language-prior inflation, POPE's existence as a dedicated hallucination probe, and SWE-bench-style audits from <a href="19-agents.html">Chapter 19</a> all teach the same design rule: before trusting a score, ask what a model could do to earn it <em>without</em> the capability you mean to measure. For multimodal models the answer is, embarrassingly often, "ignore the image."</p>
+</div>
+
+<p>And one more thing worth noticing: whole modalities still sit outside the streetlight. A final substantive example is signed languages — no text at all. Isolated sign recognition from video uses pose extraction and a graph neural network (SL-GCN) over skeleton keypoints, and the baseline fails in revealing ways (predicting <em>problem</em> for <em>sign</em>, <em>lettuce</em> for <em>computer</em> — visually plausible confusions). The fix, from Kezar et al. (EACL 2023): add auxiliary prediction heads for <strong>sign phonemes</strong> — handshape, location — alongside the sign label, because some phonology is visible in speech but <em>all</em> of it is visible in signs. With phonological supervision the model gets both test signs right. Note what this is: progress from <em>linguistic structure as auxiliary supervision</em>, not from reshaping the data into tokens for a bigger transformer.</p>
+
+<p>Which brings back the drunk under the streetlight. Replay the parable now with the labels filled in: the cone of light is marked <strong>"Transformers,"</strong> and the searcher is marked <strong>"NLP Researchers."</strong> In the cartoon version, the policeman now asks "This is the model whose structure fits your data?" and the researcher answers, "No, I… haven't looked at it… was on HuggingFace." Every move in this chapter — images forced into 16×16 "words," audio into codec tokens, robot actions into a token vocabulary, video time into literal text timestamps — is the streetlight effect in action: we keep reshaping other modalities to look like text, because text is where the transformer light is. This is a discussion question worth settling for yourself, so take a position: is this a <em>feature</em> (one architecture, one toolchain, compounding scale — and it demonstrably works) or a <em>bug</em> (modality-inappropriate inductive biases, with Section 7's blind spots as the bill)? The honest answer is "both, and the ratio is an empirical question per modality" — but you should be able to argue each side with three examples from this chapter.</p>
+
+<h2>Summary</h2>
+
+<ul>
+<li><strong>Naive image classification fails by parameter count and by assumption:</strong> flattening a \(300\times300\times3\) image into an FC layer costs 270M parameters for 1000 classes and treats every pixel as independent evidence. The missing structural bias is spatial locality — CNNs (<a href="07-neural-networks.html">Chapter 7</a>) bake it in; transformers keep only its skeleton, as <strong>patches</strong>.</li>
+<li><strong>ViT</strong> (arXiv:2010.11929): flatten 16×16 patches, project with one shared matrix, add positions and a [class] token, run a standard transformer encoder. Patches : images :: tokens : sentences. It drops convolution's inductive biases and loses with modest data, but with ImageNet-21k/JFT-300M-scale pretraining beats CNNs — bias is prior knowledge, and enough data substitutes for it. Self-supervised variant: masked patches → 512-way mean-color prediction.</li>
+<li><strong>CLIP</strong> (arXiv:2103.00020): two towers + projections into one space, trained on 400M pairs with a symmetric contrastive loss — pull the \(N\) diagonal pairs together, push the \(N^2-N\) in-batch negatives apart (DPR's trick across modalities). Zero-shot classification = retrieval over "a photo of a {class}" prompts; matched supervised ResNet-50 on ImageNet. Late fusion: perfect for search, incapable of cross-modal reasoning.</li>
+<li><strong>Bolting vision onto LLMs got monotonically cheaper:</strong> Flamingo (arXiv:2204.14198) bridges two frozen models with a Perceiver Resampler and zero-init tanh-gated cross-attention (\(y = x + \tanh(\alpha)\,\text{XAttn}(x)\), identity at init); BLIP-2 (arXiv:2301.12597) trains only a 32-query Q-Former and beats Flamingo-80B with 54× fewer trainable parameters; LLaVA (arXiv:2304.08485) needs just a linear projection plus 158K GPT-4-synthesized instruction conversations — data quality replaced bridge complexity.</li>
+<li><strong>Modern native systems</strong> interleave visual tokens in the decoder stream at native resolution — Qwen3-VL spends exactly one token per 32×32-pixel region (8 tokens for a thumbnail, 11,427 for a tall screenshot), injects vision at multiple depths (DeepStack), and renders video time as text timestamps. GPT-4V-class frontier systems do something similar — but "no one will ever know."</li>
+<li><strong>To generate images, discretize them:</strong> VQ-VAE snaps encoder outputs to a learned codebook (images → integer grids), VQGAN makes the codes perceptually rich, and Chameleon (arXiv:2405.09818) trains one transformer over text and image tokens in a single vocabulary — native generation and interleaving, bought with training instability and quantization loss.</li>
+<li><strong>Audio follows the same playbook:</strong> codecs are audio's tokenizers (HuBERT's semantic units, EnCodec's acoustic codes; speech LMs autoregress over them), while Whisper (arXiv:2212.04356) skips discretization — encoder–decoder over spectrograms, 680k weakly-supervised hours, multitasking via decoder control tokens — and wins on zero-shot robustness, hallucinating on silence as the price.</li>
+<li><strong>The open problems are inherited, not incidental:</strong> CLIP's whole-image-whole-caption objective begat compositionality/counting/spatial blind spots that propagate into VLMs; object hallucination and language-prior-inflated VQA scores demand adversarial evaluation; and the streetlight thesis names the meta-risk — we study what tokenizes easily, not necessarily where the keys are.</li>
+</ul>
+
+<div class="checkpoint"><div class="box-title">Check your understanding — chapter capstone</div>
+<details><summary>Trace the design space: how do pixels become tokens in ViT, Flamingo, BLIP-2, LLaVA, Qwen3-VL, and Chameleon?</summary><p>ViT: flatten fixed patches, one shared linear projection, continuous patch tokens. Flamingo: frozen encoder features are resampled by a Perceiver's fixed latent queries into a constant-size set of visual tokens, consumed via gated cross-attention between frozen LM blocks. BLIP-2: 32 learned Q-Former queries cross-attend to frozen encoder features → 32 soft tokens prepended to a frozen LLM. LLaVA: per-patch CLIP features through a single linear/MLP projection, straight into the token stream. Qwen3-VL: native-resolution encoding, one token per 32×32-pixel region, spliced inline (and re-injected at depth via DeepStack). Chameleon: VQ codebook quantization to <em>discrete</em> tokens in the text vocabulary itself — the only one that can also generate images.</p></details>
+<details><summary>Design call: pick an architecture family for (a) similarity search over 10M product photos, (b) a chatbot answering questions about screenshots, (c) a model that outputs interleaved illustrated stories — and justify with this chapter's evidence.</summary><p>(a) CLIP-style late-fusion two-tower: image embeddings precompute offline into an index, query-time cost is one text-encoder pass plus nearest-neighbor lookup (the DPR economics of <a href="18-retrieval-rag.html">Chapter 18</a>); zero-shot prompts even let you filter by novel categories. (b) LLaVA/Qwen3-VL-style bridged VLM: QA needs deep cross-modal reasoning a dot product can't do, and screenshots specifically need native-resolution tokenization — fixed low-res patching destroys small text. (c) Chameleon-style early fusion with discrete image tokens (or an external image decoder): output interleaving requires images in the <em>output</em> vocabulary, which continuous-feature VLMs cannot provide.</p></details>
+<details><summary>The capability and the cost arrive together in this chapter. Give three examples of a headline result and its documented price.</summary><p>CLIP's zero-shot robustness ↔ bag-of-words compositionality, counting, and spatial blind spots (inherited by its VLM descendants). Whisper's near-human zero-shot ASR from 680k weak hours ↔ hallucinated transcripts on silence. Chameleon's unified any-to-any generation ↔ quantization information loss and notorious training instability (QK-norm and reordered norms required). Honorable mention: BLIP-2's 54×-cheaper training ↔ a frozen LLM that can't adapt its language behavior to vision at all.</p></details>
+<details><summary>Make the streetlight argument both ways, with evidence.</summary><p>Feature: one architecture means every advance compounds — ViT inherited the transformer toolchain whole; BLIP-2 reused CLIP's and ViLT's objectives as a curriculum; action tokens turned a VLM into a robot policy with no new machinery. Bug: token-reshaping imports inappropriate biases — contrastive whole-image matching never penalized compositional errors, fixed patching crushed fine detail until native-resolution fixes, discrete audio/image codes lose information — and the one clear win outside the light (sign recognition improved by phonological supervision, not by more tokens) suggests structure-aware modeling still matters where data doesn't fit the text mold.</p></details>
+<p>Practice: exam2-practice §1 Q1, Q3–Q5 (conv vs FC, CNN shapes and parameter counts) are the closest problems in the practice sets to this chapter; the patch-counting and Qwen3-VL token-arithmetic worked examples above are your reference for that style. The CLIP loss computation in Section 3.3 is the exam-style derivation to be able to reproduce cold.</p>
+</div>
+
+<h2>Going deeper</h2>
+
+<ul>
+<li><strong><a href="https://arxiv.org/abs/2103.00020">CLIP — Radford et al., 2021</a></strong> (with <a href="https://openai.com/blog/clip/">OpenAI's blog walkthrough</a>, the source for the CLIP figure above) — the #1 read for entering multimodality in 2026: the conceptual core of the field and a masterclass in large-scale empirical method.</li>
+<li><strong><a href="https://arxiv.org/abs/2010.11929">ViT — Dosovitskiy et al., 2020</a></strong> — short, clean, and doubly valuable: the patch-tokenization move itself plus the sharpest published lesson on inductive bias versus data scale.</li>
+<li><strong>The "multimodality gets cheaper" arc:</strong> <a href="https://arxiv.org/abs/2204.14198">Flamingo</a> → <a href="https://arxiv.org/abs/2301.12597">BLIP-2</a> → <a href="https://arxiv.org/abs/2304.08485">LLaVA</a> — read in order, as one story: billions of bridge parameters, then an adapter, then a linear layer plus better data.</li>
+<li><strong><a href="https://arxiv.org/abs/2405.09818">Chameleon — Chameleon Team, 2024</a></strong> — the early-fusion bargain in full: discrete tokens, one objective, any-to-any generation, and an unusually frank account of the stability engineering it took.</li>
+<li><strong><a href="https://arxiv.org/abs/2212.04356">Whisper — Radford et al., 2022</a></strong> — the clearest writeup of the weak-supervision-at-scale recipe and of robustness versus benchmark-fitting; pair it with the <a href="https://cdn.openai.com/papers/GPTV_System_Card.pdf">GPT-4V system card</a> to see what frontier labs do and don't disclose.</li>
+</ul>
+
+<p>You can now follow tokens of every species — words, patches, codec frames, even robot actions — through one architecture. The next question is what's happening <em>inside</em> it: <a href="21-interpretability.html">Chapter 21</a> opens the model up.</p>
+
+</div>
+</main>
+<script>window.ROOT='../';</script>
+<script src="../assets/nav.js"></script>
+</body>
+</html>

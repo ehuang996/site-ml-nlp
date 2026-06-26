@@ -1,0 +1,311 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>24 · Study Plan &amp; Practice Index — Zero to Hero: ML &amp; NLP</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+  onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'\\(',right:'\\)',display:false}]});"></script>
+</head>
+<body>
+<main>
+<div class="content">
+
+<h1>Study Plan &amp; Practice Index</h1>
+<p class="chapter-meta">Reference · ~40 min read · What this chapter assumes: nothing technical — this is the control room for the whole site, usable from day one and most useful before an exam · What you'll be able to do after: say exactly what is (and isn't) in the practice set; look up, for any problem in it, the chapter that teaches the skill and the worked example that serves as its reference solution; run a four-week full-time or eight-week part-time plan over all 24 chapters, or an NLP fast path, or a targeted exam cram; and self-test productively even though none of the practice PDFs ship with answer keys.</p>
+
+<p>Every other chapter on this site teaches you something. This one organizes everything you now own: the four homeworks and two exam documents in the practice set, the 24 chapters of this site, and the hours you actually have. It has four jobs. First, an honest inventory of the practice material — what each PDF really is, including one labeling gotcha worth knowing about. Second, the <strong>practice index</strong>: a problem-by-problem map from every item in the catalog to the chapter that teaches it, which matters more than usual here because <em>none of the practice PDFs include solutions</em>. Third, study plans — zero-to-hero pacing, an NLP fast path, and two exam-cram schedules with their scopes derived from the administrivia notes accompanying the problems. Fourth, a short protocol for self-testing when there is no answer key, plus an honest list of what this site does not cover.</p>
+
+<p>Keep this page open in a tab. It is meant to be revisited, not read once.</p>
+
+<h2>1. What's actually in the practice set</h2>
+
+<p>The practice material is a folder of six PDFs: homeworks 1–4, a set of exam-2 practice problems, and one real past quiz. Here is the honest inventory:</p>
+
+<table>
+<tr><th>Document</th><th>Actual provenance</th><th>Size &amp; points</th><th>What it covers</th><th>Solutions?</th></tr>
+<tr><td><strong>hw1.pdf</strong></td><td>Spring 2024, due Feb 7</td><td>7 pages; P1 = 20, P2 = 16 + 8 bonus, P3 = 25, P4 = 20</td><td>Perceptron convergence proof; PAC learning of rectangles; k-NN + the full ML pipeline; linear regression by closed form, GD, SGD</td><td>None</td></tr>
+<tr><td><strong>hw2.pdf</strong></td><td>Spring 2024, due Feb 21</td><td>6 pages; 70 pts + 5 bonus</td><td>SVM primal/dual on a 3-point dataset; kernel composition proof; ridge &amp; the implicit regularization of SGD; logistic regression; classifier comparison</td><td>None</td></tr>
+<tr><td><strong>hw3.pdf</strong></td><td>Spring 2024, due Mar 27</td><td>13 pages; 99 pts + bonus</td><td>Multiclass perceptron (+ kernelized); backprop through a mini CNN by hand; full Fashion-MNIST MLP build (batch sizes, early stopping, momentum, CNNs, OOD); bonus: a tiny decoder-only Transformer</td><td>None</td></tr>
+<tr><td><strong>hw4.pdf</strong></td><td>Spring 2024, due Apr 11</td><td>9 pages; P1 = 12, P2 = 10 + 5 bonus, P3 = 12, P4 = 30 + 5 bonus</td><td>Decision-tree split metrics; GMM/EM M-step derivation; random-forest hyperparameters; PCA word embeddings, embedding bias, analogies</td><td>None</td></tr>
+<tr><td><strong>exam2_practice_problems.pdf</strong></td><td>Spring 2024 — titled "Practice Problems for Part II of class"</td><td>7 pages; 12 MCQs + 3 derivation/computation problems</td><td>NNs, mini-batch SGD, CNN arithmetic, trees, PCA, k-means, GMM, UCB; EM for a zero-inflated Poisson mixture; Naive Bayes + AdaBoost on a 5-mushroom table; boosting for regression</td><td>None</td></tr>
+<tr><td><strong>quiz2_fall22.pdf</strong></td><td><strong>Fall 2022</strong> — the only document that actually matches the folder's name</td><td>24 pages (20 exam + 4 scratch); 100 points; 2h40m; closed book; P1 = 8, P2 = 8, P3 = 15, P4 = 12, P5 = 17, P6 = 10, P7 = 30</td><td>A complete real exam: k-means, 1-D LDA, backprop &amp; vanishing gradients, the PCA reconstruction proof, trees/boosting/n-grams/neural LMs, evaluation metrics &amp; system design, and a 30-point select-all MCQ section</td><td>None — blank exam paper</td></tr>
+</table>
+
+<div class="box warning"><div class="box-title">Common confusion</div>
+<p>Two traps in this folder. <strong>First, the dating:</strong> the folder is named <code>fall22</code>, but hw1–hw4 and the exam-2 practice set are all labeled <strong>Spring 2024</strong>; only <code>quiz2_fall22.pdf</code> is genuinely from Fall 2022. If you're cross-referencing against a different semester's syllabus, the Spring 2024 due dates above (Feb 7, Feb 21, Mar 27, Apr 11) are the calendar that the homework rhythm actually follows. <strong>Second, the solutions:</strong> there are none. No answer keys, no grader annotations, nothing — the quiz is a blank exam paper with four scratch pages at the back. That sounds like bad news; the next paragraph explains why it mostly isn't.</p>
+</div>
+
+<p>The no-solutions situation has a practical consequence that shapes this whole chapter: <strong>the worked examples across this site are your de-facto solution manual.</strong> This is by construction, from two directions. From one side, the chapters of Part I work through the same solutions that carry the exam emphasis — so when <a href="09-unsupervised.html">Chapter 9</a> walks the PCA reconstruction-error proof, it is walking the proof that is exactly quiz2 Q4. From the other side, several chapters deliberately work the practice problems' own setups: <a href="05-kernels-svm.html">Chapter 5</a> solves hw2 P1's three-point SVM end to end, <a href="06-trees-ensembles.html">Chapter 6</a> computes the entropy/Gini/AdaBoost numbers that hw4 P1 and exam2-practice §3(c) ask for, and <a href="10-bandits.html">Chapter 10</a> works the UCB computation from exam2-practice §1 Q12. The index in Section 2 tells you, for every problem, where its reference solution or template lives.</p>
+
+<h2>2. The practice index</h2>
+
+<p>How to read these tables: the <strong>Chapter</strong> column points to where the skill is taught <em>and</em> where the worked example you should check yourself against lives. When a problem is explicitly worked or templated in a chapter (not merely covered), the entry says so. The <strong>Style</strong> column is the label from the catalog — it tells you whether to budget proof time, arithmetic time, or coding time. Points are listed where the PDF states them, because points are the problems' own difficulty/importance signal.</p>
+
+<h3>2.1 hw1 — proofs and the pipeline (Spring 2024)</h3>
+
+<table>
+<tr><th>Problem</th><th>Topic</th><th>Style</th><th>Chapter</th></tr>
+<tr><td>P1.1–1.4 (20 pts) — perceptron makes at most \(R^2/\gamma^2\) mistakes, in 4 guided steps</td><td>Perceptron convergence, mistake bounds, Cauchy–Schwarz</td><td>Guided proof</td><td><a href="03-linear-classification.html">Ch 3</a> — the mistake-bound argument is developed there; <a href="01-learning-problem.html">Ch 1</a> supplies the norm/inner-product tools</td></tr>
+<tr><td>P2.1–2.4 (16 + 8 bonus) — PAC learning axis-aligned rectangles; show \(n \geq 4\log(4/\delta)/\epsilon\) suffices</td><td>ERM, generalization, sample complexity, union bound</td><td>Proof (PAC-style)</td><td><a href="04-generalization.html">Ch 4</a> — the ERM-and-sample-complexity story; <a href="01-learning-problem.html">Ch 1</a> defines ERM and realizability</td></tr>
+<tr><td>P3.1–3.4 (25 pts) — k-NN on Breast Cancer Wisconsin: distances, scaling, tune \(k\), train-vs-validation curves</td><td>k-NN, train/val/test, feature scaling, overfitting</td><td>Programming + analysis</td><td><a href="01-learning-problem.html">Ch 1</a> (pipeline, k-NN, distances); <a href="04-generalization.html">Ch 4</a> for interpreting the P3.4 curves</td></tr>
+<tr><td>P4.1–4.3 (20 pts) — least squares: closed form \((X^\top X)^{-1}X^\top Y\), GD with three step sizes, SGD vs GD</td><td>Linear regression, GD, SGD, step sizes</td><td>Programming + analysis</td><td><a href="02-linear-regression.html">Ch 2</a> — its worked examples cover exactly this closed-form/GD/SGD trio</td></tr>
+</table>
+
+<h3>2.2 hw2 — SVMs, kernels, regularization (Spring 2024)</h3>
+
+<table>
+<tr><th>Problem</th><th>Topic</th><th>Style</th><th>Chapter</th></tr>
+<tr><td>P1.1–1.6 (19 pts) — three points \((-1,-1), (1,-1), (0,+1)\): separability, feature map \(\phi(x) = [x, x^2]^\top\), Gram matrix, primal &amp; dual with \(C = +\infty\), solve the dual exactly, support vectors, boundary back in 1-D</td><td>SVM primal/dual, kernels, support vectors</td><td>Derivation + computation — the canonical worked-example problem</td><td><a href="05-kernels-svm.html">Ch 5</a> — <strong>worked end to end there</strong>; treat the chapter's solution as your answer key</td></tr>
+<tr><td>P2 (6 pts) — prove \(k_1 \cdot k_2\) is a kernel by constructing \(\phi\) from \(\phi_1, \phi_2\)</td><td>Kernel composition</td><td>Proof</td><td><a href="05-kernels-svm.html">Ch 5</a></td></tr>
+<tr><td>P3.1–3.5 (26 + 5 bonus) — \(d = n\) baseline \(w = X^{-1}y\); ridge closed form with a \(\lambda\) sweep; SGD on the <em>unregularized</em> objective for \(10^6\) iterations; norm-vs-iteration plots</td><td>Ridge regression, implicit regularization of SGD</td><td>Programming + analysis</td><td><a href="04-generalization.html">Ch 4</a> (ridge, implicit regularization); <a href="02-linear-regression.html">Ch 2</a> for the closed forms</td></tr>
+<tr><td>P4.1–4.3 (11 pts) — SGD on logistic loss; 0-1 loss vs iteration; logistic as a surrogate</td><td>Logistic regression, surrogate losses</td><td>Programming + analysis</td><td><a href="03-linear-classification.html">Ch 3</a>; <a href="11-nlp-text-classification.html">Ch 11</a> revisits logistic regression for text</td></tr>
+<tr><td>P5.1–5.4 (8 pts) — logistic vs linear/RBF SVM on MOON / CIRCLES / LINEARLY_SEPARABLE; effect of \(C\)</td><td>Classifier comparison, regularization strength</td><td>Programming + conceptual</td><td><a href="05-kernels-svm.html">Ch 5</a> (kernels, \(C\)); <a href="04-generalization.html">Ch 4</a> for the regularization reading</td></tr>
+</table>
+
+<h3>2.3 hw3 — neural networks (Spring 2024)</h3>
+
+<table>
+<tr><th>Problem</th><th>Topic</th><th>Style</th><th>Chapter</th></tr>
+<tr><td>P1.1–1.3 (16 pts) — multiclass perceptron loss \(F_i = \max\{0, \max_{y \neq y_i}(w_y^\top x_i - w_{y_i}^\top x_i)\}\): derive \(\partial F_i/\partial w_c\), fill in the SGD pseudocode, kernelize via \(\alpha_{c,i}\)</td><td>Multiclass linear models, subgradients, kernelization</td><td>Derivation + algorithm completion</td><td><a href="03-linear-classification.html">Ch 3</a> (P1.1–1.2); <a href="05-kernels-svm.html">Ch 5</a> for the P1.3 "stay in the span" trick</td></tr>
+<tr><td>P2.1–2.3 (18 pts) — mini CNN (inputs \(x_1, x_2, x_3\), shared filter \((w_1, w_2)\), ReLU, FC layer \((v_1, v_2)\), logistic loss): \(\partial\ell/\partial v\), \(\partial\ell/\partial w\), forward/backward pseudocode</td><td>Backprop by hand, chain rule, weight sharing</td><td>Derivation + algorithm completion</td><td><a href="07-neural-networks.html">Ch 7</a> — <strong>the mini-CNN backprop is worked there</strong>; <a href="01-learning-problem.html">Ch 1</a> refreshes the chain rule</td></tr>
+<tr><td>P3.1 (38 pts) — implement linear layer, ReLU, mini-batch SGD, backward pass, finite-difference gradient checker on Fashion-MNIST</td><td>MLP from scratch, gradient checking</td><td>Programming</td><td><a href="07-neural-networks.html">Ch 7</a> (the math you're implementing); <a href="08-training-in-practice.html">Ch 8</a> (the training loop)</td></tr>
+<tr><td>P3.2 — batch sizes \(\{1, 5, 50, 500, 5000\}\): accuracy/time, epochs vs gradient updates, the three "does bigger batch mean…" questions</td><td>Batch size, epochs vs updates</td><td>Programming + analysis</td><td><a href="08-training-in-practice.html">Ch 8</a></td></tr>
+<tr><td>P3.3–3.4 — early stopping (patience risk); momentum \(\alpha \in \{0.1, \dots, 0.9\}\)</td><td>Early stopping, momentum</td><td>Programming + analysis</td><td><a href="08-training-in-practice.html">Ch 8</a></td></tr>
+<tr><td>P3.5 (15 pts) — translated/rotated test sets; MLP vs 2- and 3-layer CNNs; parameter counting; in-domain vs OOD accuracy</td><td>CNNs, invariance, OOD generalization</td><td>Programming + analysis</td><td><a href="07-neural-networks.html">Ch 7</a> (CNN architecture &amp; parameter counts); <a href="08-training-in-practice.html">Ch 8</a></td></tr>
+<tr><td>P4 (10 pts bonus) — tiny-Shakespeare char LM: generations before/after training, block size \(\{2, 16, 64\}\), heads \(\{2, 4, 8\}\)</td><td>Decoder-only Transformer, self-attention, language modeling</td><td>Programming + analysis</td><td><a href="16-transformers-pretraining.html">Ch 16</a> — its attention/LM worked examples are the reference; <a href="14-language-models-rnns.html">Ch 14</a> for the LM framing</td></tr>
+</table>
+
+<h3>2.4 hw4 — trees, EM, PCA embeddings (Spring 2024)</h3>
+
+<table>
+<tr><th>Problem</th><th>Topic</th><th>Style</th><th>Chapter</th></tr>
+<tr><td>P1.1–1.2 (12 pts) — stumps \(T_1\) (left child 150A/50B) vs \(T_2\) (left child 0A/100B): entropy, Gini, classification error per leaf; compare splits; which metric is best for splitting</td><td>Entropy, Gini, split selection</td><td>Computation + discussion</td><td><a href="06-trees-ensembles.html">Ch 6</a> — <strong>the worked split-metric numbers there are your answer key</strong></td></tr>
+<tr><td>P2.1–2.2 (10 + 5 bonus) — derive the M-step for an isotropic GMM (\(\Sigma_j = \sigma_j^2 I\)); bonus: the limit where GMM soft assignments become k-means</td><td>EM M-step, GMM ↔ k-means</td><td>Derivation/proof</td><td><a href="09-unsupervised.html">Ch 9</a> — the E-step-by-Bayes / M-step-decouples playbook</td></tr>
+<tr><td>P3.1–3.6 (12 pts) — random forests on binary MNIST: explain accuracy and generalization-gap trends for max_depth, n_estimators, min_samples_leaf, max_samples, max_features; pixel feature importances</td><td>RF hyperparameters, interpretability</td><td>Programming + conceptual (2 pts each)</td><td><a href="06-trees-ensembles.html">Ch 6</a>; <a href="04-generalization.html">Ch 4</a> for the gap reasoning</td></tr>
+<tr><td>P4.1–4.3 (18 of 30 pts) — \(10000 \times 10000\) co-occurrence matrix: \(\log(1 + M_{ij})\), center, top-100 PCs, eigenvalue decay, nearest words by cosine, interpret eigenvectors</td><td>PCA, eigenvalue spectra, embeddings, cosine similarity</td><td>Programming + analysis</td><td><a href="12-word-vectors.html">Ch 12</a> — worked there; <a href="09-unsupervised.html">Ch 9</a> supplies the PCA machinery</td></tr>
+<tr><td>P4.4.1–4.4.2 (12 pts) — project words onto \(\hat w = (w_{\text{woman}} - w_{\text{man}})/\lVert\cdot\rVert\); discuss embedding bias and the LinkedIn job-matching harm scenario</td><td>Embedding bias</td><td>Programming + analysis</td><td><a href="12-word-vectors.html">Ch 12</a> — <strong>the gender-direction projection is worked there</strong>; <a href="22-risks-safety.html">Ch 22</a> for the harms framing</td></tr>
+<tr><td>P4.5 (5 pts bonus) — analogies via \(w_{\text{woman}} - w_{\text{man}} + w_{\text{king}}\); accuracy on analogy_task.txt</td><td>Word analogies</td><td>Programming + analysis</td><td><a href="12-word-vectors.html">Ch 12</a></td></tr>
+</table>
+
+<h3>2.5 exam2_practice_problems — "Practice Problems for Part II of class" (Spring 2024)</h3>
+
+<table>
+<tr><th>Problem</th><th>Topic</th><th>Style</th><th>Chapter</th></tr>
+<tr><td>§1 Q1 — which NN statement is correct (universal approximation caveat, dropout, convexity, conv vs FC)</td><td>Neural-net concepts</td><td>MC conceptual</td><td><a href="07-neural-networks.html">Ch 7</a>; dropout in <a href="08-training-in-practice.html">Ch 8</a></td></tr>
+<tr><td>§1 Q2 — gradient updates: batch 50, 50,000 samples, 5 epochs</td><td>Mini-batch SGD accounting</td><td>MC computation</td><td><a href="08-training-in-practice.html">Ch 8</a> (also <a href="02-linear-regression.html">Ch 2</a>)</td></tr>
+<tr><td>§1 Q3–Q5 — filter config mapping \(4 \times 6 \times 3 \to 3 \times 4 \times 8\); count parameters of a 2-conv + max-pool net (options 48/144/156/168); its output shape</td><td>CNN architecture arithmetic</td><td>MC computation</td><td><a href="07-neural-networks.html">Ch 7</a> — convolution arithmetic worked there</td></tr>
+<tr><td>§1 Q6–Q7 — decision-tree facts; stump entropy comparison on a 50/50 dataset</td><td>Trees, conditional entropy</td><td>MC conceptual + computation</td><td><a href="06-trees-ensembles.html">Ch 6</a></td></tr>
+<tr><td>§1 Q8–Q9 — PCA facts (compression, scree, do you need all eigenvectors?); k-means facts (local minima, k-means++)</td><td>PCA &amp; k-means concepts</td><td>MC conceptual</td><td><a href="09-unsupervised.html">Ch 9</a></td></tr>
+<tr><td>§1 Q10–Q11 — GMM facts; the sum of all \(n \times k\) soft-assignment entries \(\gamma\)</td><td>GMM, EM posteriors</td><td>MC conceptual + computation</td><td><a href="09-unsupervised.html">Ch 9</a></td></tr>
+<tr><td>§1 Q12 — arm 1: 6 pulls, 3 rewards; arm 2: 3 pulls, 2 rewards; which UCB decision follows</td><td>Multi-armed bandits, UCB</td><td>MC computation</td><td><a href="10-bandits.html">Ch 10</a> — <strong>worked there</strong></td></tr>
+<tr><td>§2 (2.1–2.4) — EM for a zero-inflated Poisson mixture: posteriors \(\gamma_0', \gamma_1', \gamma_0, \gamma_1\); expected complete likelihood \(Q(\pi, \lambda)\); M-step maximizers; final update formulas</td><td>EM on a fresh model — the practice set's only long derivation</td><td>Derivation (multi-part)</td><td><a href="09-unsupervised.html">Ch 9</a> — flagged there as the playbook test, with section-by-section guidance</td></tr>
+<tr><td>§3 (a–c) — 5-mushroom table: all 10 Naive Bayes parameters; joint \(p(x, L)\) for the 4 feature combos + predictions; AdaBoost round 1 (\(\beta_1\), \(D_2\)) with NB as base learner</td><td>Naive Bayes estimation/prediction; AdaBoost round 1</td><td>Computation (table fill-in + derivation)</td><td><a href="11-nlp-text-classification.html">Ch 11</a> (NB counting, worked); <a href="06-trees-ensembles.html">Ch 6</a> (the \(\beta\)-and-reweight steps, worked)</td></tr>
+<tr><td>§4 (a–b) — \(f = \sum \beta_\tau h_\tau\), residuals \(r_i\): optimal \(\beta_t\) for fixed \(h_t\); show the base learner solves a normalized least-squares fit to the residuals</td><td>Gradient-boosting-style derivation, square loss</td><td>Derivation/proof</td><td><a href="06-trees-ensembles.html">Ch 6</a></td></tr>
+</table>
+
+<h3>2.6 quiz2_fall22 — the real Fall 2022 Quiz 2 (your one true mock exam)</h3>
+
+<table>
+<tr><th>Problem</th><th>Topic</th><th>Style</th><th>Chapter</th></tr>
+<tr><td>Q1 (8 pts) — k-means on \((0,3), (0,0), (4,0)\): run it, prove the initialization reaches the global minimum by enumeration, probability of success under random init</td><td>k-means convergence &amp; initialization</td><td>Computation + proof</td><td><a href="09-unsupervised.html">Ch 9</a></td></tr>
+<tr><td>Q2 (8 pts) — 1-D LDA: MLE of class means; show the predictor reduces to the nearest-mean rule</td><td>Generative models, Gaussian class conditionals, MLE</td><td>Derivation</td><td><a href="13-sequence-labeling.html">Ch 13</a> rehearses the generative-MLE skill; <a href="11-nlp-text-classification.html">Ch 11</a> for the generative-classifier framing</td></tr>
+<tr><td>Q3 (15 pts) — 152-layer two-chain network: \(\partial L/\partial o^{(152)}\), recursive layer-\(l\) expressions, sigmoid ⇒ vanishing gradients, ReLU zero-gradient case</td><td>Backprop recursion, vanishing gradients</td><td>Derivation + conceptual</td><td><a href="07-neural-networks.html">Ch 7</a> (the recursion); <a href="08-training-in-practice.html">Ch 8</a> (vanishing gradients &amp; activations)</td></tr>
+<tr><td>Q4 (12 pts) — with \(X^\top X = QDQ^\top\): show \(\alpha_{i,j} = x_i^\top v_j\) minimizes reconstruction error; prove \(E = \sum_{j=k+1}^{d} \lambda_j\) in 3 guided steps</td><td>PCA reconstruction error</td><td>Guided proof</td><td><a href="09-unsupervised.html">Ch 9</a> — <strong>Ch 9 works this exact proof out step by step</strong></td></tr>
+<tr><td>Q5.1 (3 pts) — draw the decision boundary of a depth-2 tree on the unit square</td><td>Tree decision boundaries</td><td>Computation/drawing</td><td><a href="06-trees-ensembles.html">Ch 6</a> — its Figure 1 is the skill</td></tr>
+<tr><td>Q5.2 (6 pts) — AdaBoost with stumps on 5 points: whose weights rise after round 1; can \(T = 2\) classify everything?</td><td>AdaBoost reasoning</td><td>Computation + reasoning</td><td><a href="06-trees-ensembles.html">Ch 6</a></td></tr>
+<tr><td>Q5.3 (4 pts) — train a 3-gram model on a "Hey Jude" lyrics corpus; distribution of the word after "Hey Jude, ___"</td><td>n-gram language models</td><td>Computation</td><td><a href="14-language-models-rnns.html">Ch 14</a> — <strong>worked there</strong>; <a href="13-sequence-labeling.html">Ch 13</a>'s count-and-normalize template is the method</td></tr>
+<tr><td>Q5.4 (4 pts) — turn next-word prediction into supervised learning; name + formula of the loss (cross-entropy \(-\log \hat y^{(t)}_{w_t}\))</td><td>Neural language modeling</td><td>Conceptual/short answer</td><td><a href="14-language-models-rnns.html">Ch 14</a>; reused in <a href="15-seq2seq-attention.html">Ch 15</a> and <a href="16-transformers-pretraining.html">Ch 16</a></td></tr>
+<tr><td>Q6.1 (4 pts) — 0.1%-prevalence blood disorder: is the model good at accuracy 99.9%? precision 0.1% / recall 100%? precision 10% / recall 90%?</td><td>Accuracy vs precision/recall under class imbalance</td><td>Conceptual short answer</td><td><a href="11-nlp-text-classification.html">Ch 11</a> — <strong>worked there</strong>; <a href="17-evaluation.html">Ch 17</a> deepens the metric-choice reasoning</td></tr>
+<tr><td>Q6.2 (6 pts) — recommend a model for interpretable loan prediction; recommend an approach for a self-improving retail-placement system</td><td>ML system design</td><td>Conceptual short answer</td><td>(a) <a href="06-trees-ensembles.html">Ch 6</a> (interpretable trees) and <a href="21-interpretability.html">Ch 21</a>; (b) <a href="10-bandits.html">Ch 10</a> — bandits/online learning, with the regret-based justification</td></tr>
+<tr><td>Q7 (30 pts, 10 select-all MCQs) — responsible ML (1); NN training behavior (2); conv arithmetic (3); which classifiers make a ring boundary (4); stump entropy (5); error curves vs hyperparameters (6); GMM (7); EM convergence figures (8); PCA (9); NB spam table (10)</td><td>Everything in Part II</td><td>Select-all MC; scored 0.5 pt per option decision, +1 for a clean sweep</td><td>(1) <a href="22-risks-safety.html">Ch 22</a> · (2) <a href="08-training-in-practice.html">Ch 8</a> · (3)–(4) <a href="07-neural-networks.html">Ch 7</a> · (5)–(6) <a href="06-trees-ensembles.html">Ch 6</a> + <a href="04-generalization.html">Ch 4</a> · (7)–(9) <a href="09-unsupervised.html">Ch 9</a> · (10) <a href="11-nlp-text-classification.html">Ch 11</a></td></tr>
+</table>
+
+<p>If you are short on time, eight problems give you most of the catalog's value, because each one is the purest version of a skill the others remix: the perceptron proof (hw1 P1), the rectangle sample-complexity proof (hw1 P2.3), the three-point SVM dual (hw2 P1), the mini-CNN backprop (hw3 P2), the split-metric computation (hw4 P1), the zero-inflated-Poisson EM derivation (exam2-practice §2), the Naive-Bayes-plus-AdaBoost table (exam2-practice §3), and the PCA reconstruction proof (quiz2 Q4). All eight are pencil-and-paper problems — which is exactly what exams test.</p>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>It's the night before exam 1 and you want one rehearsal of SVM duality. Which problem, and where is the reference solution?</summary><p>hw2 P1.4–1.5 — write the primal and dual for the three-point dataset with \(C = +\infty\), solve the dual exactly, and recover the primal solution. <a href="05-kernels-svm.html">Chapter 5</a> works this exact problem end to end; since no solutions ship with hw2, the chapter's solution is your answer key.</p></details>
+<details><summary>hw3 P2 asks for \(\partial\ell/\partial w_1\) of the mini CNN with shared weights. What's the one subtlety, and which chapter checks your work?</summary><p>The filter weights are shared: \(w_1\) feeds both \(a_1 = x_1 w_1 + x_2 w_2\) and \(a_2 = x_2 w_1 + x_3 w_2\), so the chain rule sums two paths, each gated by the ReLU derivative \(H(a) = \mathbb{1}[a \gt 0]\). <a href="07-neural-networks.html">Chapter 7</a> works the mini-CNN backprop with these exact symbols.</p></details>
+<details><summary>Which single document is closest to a real exam, and what should you do with it?</summary><p>quiz2_fall22.pdf: a complete, blank, closed-book exam — 100 points, 2 hours 40 minutes, with the point distribution printed (P7 alone is 30 points of select-all MCQs). Save it for a full-length timed mock near the end of your plan (Section 4 shows how to budget it), not for casual browsing early on.</p></details>
+<p>Practice: all six documents — this section <em>is</em> the index.</p>
+</div>
+
+<h2>3. Study plans</h2>
+
+<p>Three plans follow, in decreasing order of ambition: the full zero-to-hero pass, the NLP fast path, and two exam crams. All of them obey the same pacing logic — read first, then immediately do the matching catalog problems while the chapter's worked examples are fresh, because the worked examples are the only solutions you have.</p>
+
+<div class="box example"><div class="box-title">Worked example — the pacing arithmetic behind the plans</div>
+<p>The full-time plan assumes <strong>6 focused hours a day, 5 days a week, for 4 weeks</strong>: \(6 \times 5 \times 4 = 120\) hours. Where does it go? Reading: 24 chapters at roughly an hour of metered reading each \(\approx 24\) h. Pencil-and-paper practice: the eight "greatest hits" problems at 1–2 h each plus the rest of the written catalog \(\approx 25\) h. Coding labs: hw1 P3–P4, hw2 P3–P5, hw3 P3 (the 65-point Fashion-MNIST build is the single longest item — budget a full day), hw4 P3–P4, hw3 P4 bonus \(\approx 35\) h. Mocks and error-log review \(\approx 10\) h. Total \(\approx 94\) h, leaving \(\approx 26\) h of slack — about 20% — for re-reading, rabbit holes, and the days when backprop refuses to click. A plan without slack is a plan you'll abandon in week 2. The part-time plan keeps the same 120-hour budget at <strong>2.5 h/day, 6 days a week, for 8 weeks</strong> (\(2.5 \times 6 \times 8 = 120\)); same itinerary, half the daily dose, twice the calendar.</p>
+</div>
+
+<h3>3.1 Zero to hero: 4 weeks full-time</h3>
+
+<table>
+<tr><th>Day</th><th>Read</th><th>Practice (from the catalog)</th></tr>
+<tr><td>1</td><td><a href="01-learning-problem.html">Ch 1</a> — Math &amp; the Learning Problem</td><td>hw1 P3.1–3.3 (k-NN, distances, scaling)</td></tr>
+<tr><td>2</td><td><a href="02-linear-regression.html">Ch 2</a> — Linear Regression &amp; Optimization</td><td>hw1 P4.1–4.3 (closed form, GD, SGD)</td></tr>
+<tr><td>3</td><td><a href="03-linear-classification.html">Ch 3</a> — Linear Classification</td><td>hw1 P1.1–1.4 cold (perceptron proof); hw2 P4 (logistic)</td></tr>
+<tr><td>4</td><td><a href="04-generalization.html">Ch 4</a> — Generalization &amp; Regularization</td><td>hw1 P2.1–2.4 (PAC rectangles); hw1 P3.4 (tuning \(k\)); hw2 P3.1–3.2</td></tr>
+<tr><td>5</td><td><a href="05-kernels-svm.html">Ch 5</a> — Kernels &amp; SVMs</td><td>hw2 P1.1–1.6 cold, then check against the chapter; hw2 P2</td></tr>
+<tr><td>6</td><td><a href="06-trees-ensembles.html">Ch 6</a> — Trees, Forests &amp; Boosting</td><td>hw4 P1; exam2-practice §1 Q6–Q7, §4; quiz2 Q5.1–5.2</td></tr>
+<tr><td>7</td><td><a href="07-neural-networks.html">Ch 7</a> — Neural Networks &amp; Backprop</td><td>hw3 P2 cold; exam2-practice §1 Q1, Q3–Q5</td></tr>
+<tr><td>8</td><td><a href="08-training-in-practice.html">Ch 8</a> — Training Deep Nets in Practice</td><td>hw3 P3.2–3.4 (conceptual parts); exam2-practice §1 Q2; quiz2 Q3</td></tr>
+<tr><td>9</td><td><a href="09-unsupervised.html">Ch 9</a> — Clustering, EM &amp; PCA</td><td>hw4 P2; quiz2 Q1, Q4; exam2-practice §1 Q8–Q11</td></tr>
+<tr><td>10</td><td><a href="10-bandits.html">Ch 10</a> — Bandits; Part I review</td><td>exam2-practice §1 Q12, §2 (zero-inflated EM, the week's capstone); quiz2 Q6.2(b)</td></tr>
+<tr><td>11</td><td><a href="11-nlp-text-classification.html">Ch 11</a> — NLP &amp; Text Classification</td><td>exam2-practice §3(a)–(c) (NB + AdaBoost — loops back to Ch 6); quiz2 Q6.1, Q7(10)</td></tr>
+<tr><td>12</td><td><a href="12-word-vectors.html">Ch 12</a> — Word Vectors</td><td>hw4 P4.1–4.5 (the PCA-embeddings lab; budget the afternoon)</td></tr>
+<tr><td>13</td><td><a href="13-sequence-labeling.html">Ch 13</a> — HMMs &amp; CRFs</td><td>quiz2 Q2 (1-D LDA, generative MLE); build the count-and-normalize template for Q5.3</td></tr>
+<tr><td>14</td><td><a href="14-language-models-rnns.html">Ch 14</a> — Language Models &amp; RNNs</td><td>quiz2 Q5.3 (Hey Jude n-grams), Q5.4; revisit Q3(c)–(d) on vanishing gradients</td></tr>
+<tr><td>15</td><td><a href="15-seq2seq-attention.html">Ch 15</a> — Seq2seq, Attention &amp; MT</td><td>Re-derive the attention shapes by hand; redo quiz2 Q5.4(b) (name the loss) from memory</td></tr>
+<tr><td>16</td><td><a href="16-transformers-pretraining.html">Ch 16</a> — Transformers &amp; Pretraining</td><td>hw3 P4 (tiny-Shakespeare Transformer bonus lab)</td></tr>
+<tr><td>17</td><td><a href="17-evaluation.html">Ch 17</a> + <a href="18-retrieval-rag.html">Ch 18</a> — Evaluation; Retrieval &amp; RAG</td><td>Redo quiz2 Q6.1 through Ch 17's metric-choice lens</td></tr>
+<tr><td>18</td><td><a href="19-agents.html">Ch 19</a> + <a href="20-multimodal.html">Ch 20</a> — Agents; Multimodal</td><td>—</td></tr>
+<tr><td>19</td><td><a href="21-interpretability.html">Ch 21</a> + <a href="22-risks-safety.html">Ch 22</a> — Interpretability; Risks &amp; Safety</td><td>quiz2 Q7(1) (responsible ML); revisit hw4 P4.4 (embedding bias) with Ch 22's framing</td></tr>
+<tr><td>20</td><td><a href="23-papers.html">Ch 23</a> — skim the reading map</td><td><strong>Timed mock:</strong> full quiz2 under exam conditions (2 h 40 m, closed book), then exam2-practice §1 as a 30-minute speed round; error-log review</td></tr>
+</table>
+
+<p>Weekends are deliberately unscheduled — use the first for the hw1/hw2 coding parts you didn't finish, the second for the hw3 P3 Fashion-MNIST build (it is worth doing properly: implementing <code>backward_pass</code> and a finite-difference gradient checker teaches more backprop than any amount of reading), and the third for hw4 P4's embedding lab.</p>
+
+<h3>3.2 Zero to hero: 8 weeks part-time</h3>
+
+<table>
+<tr><th>Week</th><th>Read</th><th>Practice</th></tr>
+<tr><td>1</td><td><a href="01-learning-problem.html">Ch 1</a>–<a href="02-linear-regression.html">2</a></td><td>hw1 P3, P4</td></tr>
+<tr><td>2</td><td><a href="03-linear-classification.html">Ch 3</a>–<a href="04-generalization.html">4</a></td><td>hw1 P1, P2; hw2 P3–P4</td></tr>
+<tr><td>3</td><td><a href="05-kernels-svm.html">Ch 5</a>–<a href="06-trees-ensembles.html">6</a></td><td>hw2 P1–P2, P5; hw4 P1; exam2-practice §1 Q6–Q7, §4; quiz2 Q5.1–5.2</td></tr>
+<tr><td>4</td><td><a href="07-neural-networks.html">Ch 7</a>–<a href="08-training-in-practice.html">8</a></td><td>hw3 P1–P2; exam2-practice §1 Q1–Q5; quiz2 Q3, Q7(2)–(4); weekend: start hw3 P3</td></tr>
+<tr><td>5</td><td><a href="09-unsupervised.html">Ch 9</a>–<a href="10-bandits.html">10</a></td><td>hw4 P2; exam2-practice §1 Q8–Q12, §2; quiz2 Q1, Q4, Q7(7)–(9)</td></tr>
+<tr><td>6</td><td><a href="11-nlp-text-classification.html">Ch 11</a>–<a href="13-sequence-labeling.html">13</a></td><td>exam2-practice §3; quiz2 Q2, Q6.1, Q7(10); hw4 P4</td></tr>
+<tr><td>7</td><td><a href="14-language-models-rnns.html">Ch 14</a>–<a href="16-transformers-pretraining.html">16</a></td><td>quiz2 Q5.3–5.4; hw3 P4 bonus</td></tr>
+<tr><td>8</td><td><a href="17-evaluation.html">Ch 17</a>–<a href="22-risks-safety.html">22</a> (17–18 fully, 19–22 to taste), <a href="23-papers.html">Ch 23</a> skim</td><td>Full timed quiz2 mock + exam2-practice speed round; error-log review</td></tr>
+</table>
+
+<h3>3.3 The NLP fast path (~2 weeks full-time)</h3>
+
+<p>If your goal is the language side and you're willing to defer the classical model zoo: read <a href="01-learning-problem.html">Chapters 1</a>–<a href="04-generalization.html">4</a> (the foundations everything cites — 3–4 days), then <a href="07-neural-networks.html">Chapter 7</a> and <a href="08-training-in-practice.html">Chapter 8</a> (2 days), then <a href="11-nlp-text-classification.html">Chapters 11</a>–<a href="16-transformers-pretraining.html">16</a> in order (5–6 days), then <a href="17-evaluation.html">Chapter 17</a> and <a href="18-retrieval-rag.html">Chapter 18</a> fully and <a href="19-agents.html">19</a>–<a href="22-risks-safety.html">22</a> selectively. One patch is mandatory: <strong>read Chapter 9's PCA sections before Chapter 12</strong>, because Chapter 12's count-based embeddings — and hw4 P4, the path's best lab — run entirely on PCA machinery. Practice subset: hw1 P1 and P4, hw3 P2–P3, hw4 P4, hw3 P4 bonus, and quiz2 Q3, Q5.3–5.4, Q6.1. What you give up: SVM duality (<a href="05-kernels-svm.html">Ch 5</a>), trees and boosting (<a href="06-trees-ensembles.html">Ch 6</a>), clustering/EM (most of <a href="09-unsupervised.html">Ch 9</a>), and bandits (<a href="10-bandits.html">Ch 10</a>) — which means most of exam 2's scope, so this path is for building NLP capability, not for passing a broad ML exam.</p>
+
+<h3>3.4 Exam crams</h3>
+
+<div class="box warning"><div class="box-title">Common confusion — where the exam scopes come from</div>
+<p>The scopes below are <em>inferred</em>, not copied from an official syllabus, so treat them as well-evidenced defaults and verify against your own semester's announcements. The evidence: the administrivia notes accompanying the problems place "HW2 due in less than a week, Exam 1 in two weeks" alongside the kernels-and-SVMs material — putting kernels and SVMs inside exam 1's scope — and date exam 2 to May 1. For exam 2's content, the practice set's own title ("Practice Problems for <em>Part II</em> of class") plus what the two exam-2 documents actually test (neural nets through bandits, with language-model, evaluation, and responsible-ML questions on the real Fall 2022 quiz) define the scope empirically. If your semester moves the boundary — say, multiclass landing on exam 1 instead — shift the Chapter 3 material accordingly.</p>
+</div>
+
+<p><strong>Exam 1 — scope: <a href="01-learning-problem.html">Chapters 1</a>–<a href="05-kernels-svm.html">5</a></strong> (the learning problem, regression, linear classification, generalization, kernels/SVMs). Note that no exam-1 practice document ships in the folder: hw1 and hw2 <em>are</em> your exam-1 practice set. A three-day cram at ~6 h/day:</p>
+
+<table>
+<tr><th>Day</th><th>Plan</th></tr>
+<tr><td>1</td><td>Re-read the Summary sections of Ch 1–3; redo hw1 P1 (perceptron proof) cold; redo hw1 P4.1's closed form from memory; drill Ch 3's surrogate-loss story with hw2 P4.3</td></tr>
+<tr><td>2</td><td>Summaries of Ch 4–5; redo hw1 P2.3 (sample-complexity proof) cold; redo hw2 P1 (the full SVM worked example) cold — this is the single highest-yield exam-1 rehearsal — plus hw2 P2</td></tr>
+<tr><td>3</td><td>Error-log day: re-attempt everything that stalled, against the chapters' worked examples; finish with hw1 P3.4-style curve-reading (train vs validation) and hw2 P5's conceptual comparisons</td></tr>
+</table>
+
+<p><strong>Exam 2 — scope: multiclass onward.</strong> That means the multiclass tail of <a href="03-linear-classification.html">Chapter 3</a>, then <a href="06-trees-ensembles.html">Chapters 6</a>–<a href="10-bandits.html">10</a> in full, plus three satellites the Fall 2022 quiz proves are fair game: n-gram and neural language models (<a href="14-language-models-rnns.html">Chapter 14</a>, Sections on counting and the cross-entropy loss), precision/recall under imbalance (<a href="11-nlp-text-classification.html">Chapter 11</a>), and responsible-ML practice (<a href="22-risks-safety.html">Chapter 22</a>). A five-day cram:</p>
+
+<table>
+<tr><th>Day</th><th>Plan</th></tr>
+<tr><td>1</td><td><a href="06-trees-ensembles.html">Ch 6</a>: hw4 P1 cold; exam2-practice §1 Q6–Q7, §3(c), §4; quiz2 Q5.1–5.2, Q7(5)–(6)</td></tr>
+<tr><td>2</td><td><a href="07-neural-networks.html">Ch 7</a> + <a href="08-training-in-practice.html">Ch 8</a>: hw3 P1–P2 cold; exam2-practice §1 Q1–Q5; quiz2 Q3, Q7(2)–(4)</td></tr>
+<tr><td>3</td><td><a href="09-unsupervised.html">Ch 9</a>: exam2-practice §2 cold (the canonical derivation rehearsal — if you can run EM on a model you've never seen, you're ready); hw4 P2; exam2-practice §1 Q8–Q11; quiz2 Q1, Q4, Q7(7)–(9)</td></tr>
+<tr><td>4</td><td><a href="10-bandits.html">Ch 10</a> + satellites: exam2-practice §1 Q12; quiz2 Q6.2; Naive Bayes via exam2-practice §3(a)–(b) and quiz2 Q7(10); quiz2 Q5.3–5.4 (LMs), Q6.1 (metrics), Q7(1) (responsible ML)</td></tr>
+<tr><td>5</td><td><strong>Full timed quiz2 mock</strong> (2 h 40 m, closed book, scratch paper only), then error-log review against the chapters' worked examples</td></tr>
+</table>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>What is the evidence that SVMs are inside exam 1's scope, and how confident should you be?</summary><p>An administrivia note placed alongside the SVM/kernels material reads "HW2 due in less than a week, Exam 1 in two weeks" — so SVMs were taught comfortably before exam 1, and hw2 (SVM duality, kernels) was due before it. It's an inference from one semester's announcements, not a syllabus quote: high confidence for Spring 2024, verify for any other term.</p></details>
+<details><summary>You take the NLP fast path and reach hw4 P4. What breaks, and what's the patch?</summary><p>hw4 P4 builds word embeddings by running PCA on a log-transformed co-occurrence matrix — eigenvalue decay, variance explained, projections. The fast path skipped <a href="09-unsupervised.html">Chapter 9</a>, where PCA lives. Patch: read Chapter 9's PCA sections (including the reconstruction-error proof that doubles as quiz2 Q4) before starting <a href="12-word-vectors.html">Chapter 12</a>.</p></details>
+<details><summary>Why does the exam-2 cram spend a whole day on Chapter 9?</summary><p>Count the points: of quiz2's 100 points, Q1 (8, k-means) + Q4 (12, PCA proof) + Q7(7)–(9) (~9, GMM/EM/PCA MCQs) come from Chapter 9's material, and the exam-2 practice set adds four MCQs plus its only long derivation (§2, zero-inflated Poisson EM). No other single chapter carries that much exam-2 weight.</p></details>
+<p>Practice: the cram tables above are themselves the assignment — each row pairs a chapter with its catalog problems.</p>
+</div>
+
+<h2>4. How to self-test with no answer keys</h2>
+
+<p>Re-reading a chapter feels productive and mostly isn't; what moves the needle is <em>retrieval</em> — forcing your brain to produce the answer before it sees one. With no official solutions, the protocol below is how you make blank problem sets work for you instead of against you:</p>
+
+<ol>
+<li><strong>Go in cold.</strong> Close the chapter. Set a timer. Attempt the problem with only the same cheat-sheet you'd have in the exam (for quiz2: nothing — it's closed book).</li>
+<li><strong>Apply the ten-minute rule.</strong> If after 10 minutes you cannot even <em>start</em> — can't write the setup, can't name the first step — stop. That's not a "think harder" situation; it's a signal you haven't internalized the section. Go re-read the relevant chapter section (the index in Section 2 tells you which), then return tomorrow, not in five minutes. Struggling productively on a problem you've started is learning; staring at a problem you can't begin is not.</li>
+<li><strong>Check against the chapter's worked example.</strong> This is where the de-facto-solution-manual design pays off: hw2 P1 checks against <a href="05-kernels-svm.html">Chapter 5</a>'s solution, hw3 P2 against <a href="07-neural-networks.html">Chapter 7</a>'s, hw4 P1 against <a href="06-trees-ensembles.html">Chapter 6</a>'s numbers, quiz2 Q4 against the proof worked in <a href="09-unsupervised.html">Chapter 9</a>, and the rest per the index. For problems with guidance rather than full solutions (exam2-practice §2), check the <em>shape</em> of your derivation against the playbook: posteriors by Bayes in the E-step, decoupled maximizations in the M-step, and a sanity check that your final updates use only data and old parameters.</li>
+<li><strong>Keep an error log.</strong> One line per failure: problem, what went wrong (couldn't start / wrong setup / algebra slip / concept gap), and the chapter section that fixes it. Cram days 3 and 5 above are built around this log.</li>
+<li><strong>Re-test after 48 hours.</strong> A problem isn't "done" when you've understood the solution; it's done when you've reproduced it cold two days later. MCQ sections (exam2-practice §1, quiz2 Q7) are cheap to re-run — recycle them as warm-ups.</li>
+</ol>
+
+<div class="box intuition"><div class="box-title">Intuition</div>
+<p>Why insist on cold attempts when checking the chapter first would feel so much smoother? Because recognition and recall are different skills, and exams test the second. Reading a worked SVM dual, every step looks inevitable — <em>of course</em> the constraint \(\sum_i \alpha_i y_i = 0\) appears; <em>of course</em> stationarity gives \(w = \sum_i \alpha_i y_i \phi(x_i)\). Producing those steps on a blank page with a clock running is a different act, and the gap between the two is precisely what a blank problem set measures and a solutions PDF would let you paper over. The catalog having no answer keys forces the honest workflow; this site's worked examples exist so that honesty doesn't leave you stranded.</p>
+</div>
+
+<div class="box example"><div class="box-title">Worked example — budgeting the quiz2 mock</div>
+<p>Quiz2 is 100 points in 2 h 40 m = 160 minutes, so the raw rate is</p>
+$$ \frac{160 \text{ min}}{100 \text{ pts}} = 1.6 \text{ min/pt}. $$
+<p>Reserve 15 minutes for a final check pass and the working rate becomes \(145/100 = 1.45\) min/pt. Multiply through the printed point distribution:</p>
+<ul>
+<li>P7 (select-all MCQs, 30 pts): \(30 \times 1.45 \approx 43\) min — that's ~4 minutes per select-all question, which is why you drill them beforehand;</li>
+<li>P5 (trees/boosting/LMs, 17 pts): \(\approx 25\) min;</li>
+<li>P3 (backprop, 15 pts): \(\approx 22\) min;</li>
+<li>P4 (PCA proof, 12 pts): \(\approx 17\) min;</li>
+<li>P1, P2 (8 pts each): \(\approx 12\) min each;</li>
+<li>P6 (10 pts): \(\approx 15\) min.</li>
+</ul>
+<p>Sum: \(\approx 146\) minutes, plus the 15-minute buffer. The actionable rule from the arithmetic: if the PCA proof has eaten 25 minutes, move on — its remaining points cost more time than they're worth relative to P7's.</p>
+</div>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>This protocol is not just exam hygiene — it's the same loop as modern model evaluation, which <a href="17-evaluation.html">Chapter 17</a> frames as choosing a <em>metric</em> plus a <em>dataset</em> and never trusting a single aggregate number. Here you are the model: the catalog is the dataset, cold-solve accuracy is the metric, and the error log is your per-example error analysis — the step Chapter 17 shows even professional eval pipelines skip at their peril. The habit transfers directly to research practice: when you build or run a benchmark, the instinct to ask "what exactly counts as correct, who checked it, and where is the answer key's authority coming from?" is the same instinct this folder trains, since for these six PDFs <em>you</em> had to construct the answer key's authority yourself, worked example by worked example.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>State the ten-minute rule and what it is a signal of.</summary><p>If you can't <em>start</em> a problem within 10 minutes — no setup, no first step — stop and re-read the relevant chapter section, then re-attempt later. Failure to start signals a missing concept (re-reading territory); struggling <em>after</em> starting signals productive difficulty (keep going).</p></details>
+<details><summary>At the 1.45 min/pt working rate, how long do you give quiz2's P5, and what do you do at the deadline?</summary><p>\(17 \times 1.45 \approx 25\) minutes. At the deadline, write down your best partial answer and move on — under a points-per-minute budget, the marginal minutes are worth more on the 30-point P7 than on squeezing P5's last points.</p></details>
+<p>Practice: run the full protocol once on exam2-practice §2 (zero-inflated Poisson EM) — cold attempt, ten-minute rule, check the derivation's shape against <a href="09-unsupervised.html">Chapter 9</a>'s playbook, log errors, re-test in 48 hours.</p>
+</div>
+
+<h2>5. What this site doesn't cover</h2>
+
+<div class="box warning"><div class="box-title">Honesty box — known gaps, with free pointers</div>
+<p>This site has a deliberate scope, which means it has some omissions. The big ones:</p>
+<ul>
+<li><strong>Reinforcement learning and MDPs.</strong> The ML track here stops at bandits (<a href="10-bandits.html">Chapter 10</a>) — no Markov decision processes, value iteration, Q-learning, or policy gradients, even though RLHF makes RL vocabulary unavoidable in modern LLM work. Free pointer: the <a href="https://cs229.stanford.edu/main_notes.pdf">Stanford CS229 lecture notes</a> include an RL chapter alongside derivations of nearly everything in Part I.</li>
+<li><strong>Graphical models in depth.</strong> You've seen exactly two latent-variable models (GMMs in <a href="09-unsupervised.html">Chapter 9</a>, HMMs in <a href="13-sequence-labeling.html">Chapter 13</a>) and one undirected model (CRFs), but not the general machinery — Bayesian networks, message passing, variational inference. Free pointer: Bishop's <a href="https://www.microsoft.com/en-us/research/publication/pattern-recognition-machine-learning/"><em>Pattern Recognition and Machine Learning</em></a> (full PDF free) is the standard treatment, and its EM chapter is the gentler companion to the Dempster–Laird–Rubin paper.</li>
+<li><strong>Fairness algorithms in depth.</strong> hw4 P4.4 and <a href="12-word-vectors.html">Chapter 12</a> show you embedding bias empirically, and <a href="22-risks-safety.html">Chapter 22</a> surveys harms — but formal fairness criteria and debiasing algorithms get no chapter. The literature trail starts with Bolukbasi et al. 2016 (the "man : computer programmer :: woman : homemaker" paper) and the Stochastic Parrots critique (Bender, Gebru et al. 2021), both discussed where Chapter 22 picks up the thread.</li>
+<li><strong>Syntax, parsing, and speech.</strong> The NLP coverage here is an applied-NLP selection: no constituency/dependency parsing, no ASR/TTS. Free pointer: <a href="https://web.stanford.edu/~jurafsky/slp3/">Jurafsky &amp; Martin's <em>Speech and Language Processing</em> (3rd ed. draft)</a> covers all of it — parsing in Volume II, speech in Volume I's later chapters, free online.</li>
+</ul>
+</div>
+
+<h2>Summary</h2>
+
+<ul>
+<li>The practice set holds six solution-free PDFs: hw1–hw4 and the exam-2 practice problems are <strong>Spring 2024</strong>; only quiz2 is genuinely <strong>Fall 2022</strong>, despite the folder's name.</li>
+<li>Because no answer keys exist, <strong>this site's worked examples are the de-facto solution manual</strong> — built from full worked solutions and from chapters that deliberately work the practice problems' own setups (hw2 P1 in Ch 5, hw3 P2 in Ch 7, hw4 P1 in Ch 6, quiz2 Q4 in Ch 9, exam2 §1 Q12 in Ch 10, quiz2 Q5.3 in Ch 14).</li>
+<li>Section 2's index maps <strong>every problem to its chapter</strong>; the eight "greatest hits" problems cover most of the catalog's skill surface, six of them on paper.</li>
+<li>The full plan is <strong>120 hours</strong> either way: 4 weeks at 6 h/day or 8 weeks at 2.5 h/day, always reading a chapter and then immediately doing its catalog problems — with ~20% slack budgeted, because plans without slack get abandoned.</li>
+<li>The NLP fast path (Ch 1–4, 7–8, 11–16, then 17–22 selectively) needs one patch — Ch 9's PCA sections before Ch 12 — and sacrifices most of exam 2's scope.</li>
+<li>Exam scopes, inferred from the administrivia notes and the documents themselves: <strong>exam 1 ≈ Chapters 1–5</strong> (hw1 + hw2 are its practice set); <strong>exam 2 = multiclass onward</strong> — Ch 3's tail, Ch 6–10, plus language models, evaluation metrics, and responsible ML as quiz2 demonstrates. Verify against your own semester.</li>
+<li>Self-testing: cold attempts, the <strong>ten-minute rule</strong> (can't start → re-read the section, return later), checking against chapter worked examples, an error log, and a 48-hour re-test; budget timed mocks at points per minute (quiz2: 1.45 min/pt after reserving a review buffer).</li>
+<li>Known gaps — RL/MDPs, graphical-model depth, fairness algorithms, parsing/speech — each with a free pointer (CS229 notes, Bishop PRML, the Bolukbasi/Stochastic Parrots thread via Ch 22, and SLP3).</li>
+</ul>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>A friend in this semester's class asks for "the solutions to hw2." What's the accurate answer?</summary><p>No solutions exist in the distributed materials — all six PDFs are blank problem statements. But hw2 P1 (the three-point SVM) is worked end to end in <a href="05-kernels-svm.html">Chapter 5</a>, hw2 P2's kernel-composition construction is covered there too, and hw2 P3–P5 check against <a href="04-generalization.html">Chapter 4</a> and <a href="03-linear-classification.html">Chapter 3</a> — that, plus the full worked solutions throughout the chapters, is the closest thing to a solution manual that exists.</p></details>
+<details><summary>You have exactly one free day before exam 2. Which single activity does this chapter recommend, and why?</summary><p>The full timed quiz2 mock: 160 minutes, closed book, budgeted at \(\approx 1.45\) min/pt with a 15-minute review buffer. It is the only complete real exam in the folder, it covers the entire inferred exam-2 scope including the satellites (LMs, metrics, responsible ML), and the error log it produces tells you exactly which chapter sections to re-read with your remaining hours.</p></details>
+<details><summary>Name the three problems in the catalog that are explicitly worked, start to finish, in Chapters 5, 7, and 9's orbit — the ones to check first when stuck.</summary><p>hw2 P1 (three-point SVM primal/dual) in <a href="05-kernels-svm.html">Chapter 5</a>; hw3 P2 (mini-CNN backprop with shared weights) in <a href="07-neural-networks.html">Chapter 7</a>; quiz2 Q4 (PCA reconstruction-error proof, \(E = \sum_{j \gt k} \lambda_j\)) in <a href="09-unsupervised.html">Chapter 9</a>, worked out there in full.</p></details>
+<p>Practice: hw1–hw4, exam2-practice, quiz2 — all of it; this chapter is the map, and Section 3's tables are the schedule.</p>
+</div>
+
+<h2>Going deeper</h2>
+
+<ul>
+<li><strong>Stanford CS229 lecture notes</strong> (Ng &amp; Ma) — <a href="https://cs229.stanford.edu/main_notes.pdf">cs229.stanford.edu/main_notes.pdf</a> — a free 200+ page PDF that re-derives nearly all of Part I (least squares, SVM duality, EM, PCA, bias–variance with double descent) and adds the RL chapter this site lacks. The natural "second pass" companion.</li>
+<li><strong>An Introduction to Statistical Learning</strong> (James, Witten, Hastie, Tibshirani) — <a href="https://www.statlearning.com/">statlearning.com</a> — free PDFs in R and Python editions; the gentlest full textbook for re-encountering Part I's models with labs.</li>
+<li><strong>Jurafsky &amp; Martin, <em>Speech and Language Processing</em> (3rd ed. draft)</strong> — <a href="https://web.stanford.edu/~jurafsky/slp3/">web.stanford.edu/~jurafsky/slp3/</a> — the free NLP textbook (Jan 2026 release), covering everything in Part II plus the parsing and speech chapters this site skips; HMM/Viterbi now lives in its Appendix A.</li>
+<li><strong>Stanford CS224N</strong> — <a href="https://web.stanford.edu/class/cs224n/">web.stanford.edu/class/cs224n/</a> — public slides and free 2024 lecture videos spanning word vectors → Transformers → post-training; the best video accompaniment to Chapters 12–16.</li>
+<li><strong>Hugging Face NLP/LLM Course</strong> — <a href="https://huggingface.co/learn/nlp-course/chapter1/1">huggingface.co/learn/nlp-course</a> — free and hands-on, 12 chapters from Transformers-library basics through fine-tuning and reasoning models; the practical follow-up once this site's concepts are in place.</li>
+</ul>
+
+</div>
+</main>
+<script>window.ROOT='../';</script>
+<script src="../assets/nav.js"></script>
+</body>
+</html>

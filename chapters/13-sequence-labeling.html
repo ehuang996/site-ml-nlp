@@ -1,0 +1,503 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>13 · Sequence Labeling: HMMs &amp; CRFs — Zero to Hero: ML &amp; NLP</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+  onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'\\(',right:'\\)',display:false}]});"></script>
+</head>
+<body>
+<main>
+<div class="content">
+
+<h1>Sequence Labeling: HMMs &amp; CRFs</h1>
+<p class="chapter-meta">Part II · ~50 min read · What this chapter assumes: probability, MLE, and the generative-vs-discriminative distinction from <a href="01-learning-problem.html">Chapter 1</a> and <a href="03-linear-classification.html">Chapter 3</a>, and especially the Naive-Bayes-vs-logistic-regression story of <a href="11-nlp-text-classification.html">Chapter 11</a> · What you'll be able to do after: encode an NER problem as BIO tags, write down an HMM and estimate it by counting, run the Viterbi algorithm by hand (trellis, recurrence, backpointers), write the CRF's globally normalized objective and explain why it beats per-token classifiers, and state the HMM↔CRF symmetry that mirrors Naive Bayes↔logistic regression.</p>
+
+<p>Everything in <a href="11-nlp-text-classification.html">Chapter 11</a> produced <em>one</em> label per input: a whole review becomes "positive," a whole email becomes "spam." This chapter is about tasks where the output is a <em>sequence</em> of labels, one per word — and, crucially, where the labels depend on each other. We set up part-of-speech tagging as the running task, ask one "essential question" twice, and answer it with the cleanest empirical argument available. Along the way we meet two of the most important pre-neural models in NLP — the Hidden Markov Model and the Conditional Random Field — and one algorithm, Viterbi, that you should be able to run with a pencil.</p>
+
+<h2>1. From one label to a structured output</h2>
+
+<p>Start by naming the distinction. In <strong>unstructured prediction</strong>, the output \(Y\) is a single component: a photo of a cat goes in, one label out of {Cat, Dog, Finch, Owl} comes out. That is ordinary classification. In <strong>structured prediction</strong>, the output has <em>multiple components</em>, \(Y = \{y_1, y_2, \dots, y_n\}\), and it has three defining properties:</p>
+
+<ol>
+<li><strong>Multiple components.</strong> In <strong>named entity recognition (NER)</strong> — the task of finding and typing the real-world entities mentioned in text — take the example sentence <em>"Arsène Wenger was named manager of Arsenal in 1996."</em> The output is a set of labeled decisions: <em>Arsène Wenger</em> → PERSON, <em>manager</em> → TITLE, <em>Arsenal</em> → ORGANIZATION, <em>1996</em> → DATE. Each \(y_i\) is one decision like \(y_i = \langle \textbf{manager} \rightarrow \textbf{Title}\rangle\).</li>
+<li><strong>Strong correlations between output components.</strong> A second example is machine translation: "麦克斯 在 南加大 工作" → "Max is working at USC," where each output word is one component \(Y_1,\dots,Y_5\). You cannot pick "is" and "working" independently — they only make sense together.</li>
+<li><strong>Exponential output space.</strong> With \(n\) output positions and \(k\) choices each, there are \(k^n\) complete outputs. Predicting means searching this space, which defines <strong>decoding</strong> as
+$$y^* = \operatorname{argmax}_{y \in \mathcal{Y}}\; p(y \mid x),$$
+read: the predicted structure \(y^*\) is the single complete output \(y\), among all possible outputs \(\mathcal{Y}\), with the highest probability given the input \(x\).</li>
+</ol>
+
+<p><strong>Sequence labeling</strong> is the friendliest member of this family. The definition: "Assigning each token of \(X\), e.g. \(x_i\), a corresponding label \(y_i\)." So \(X = \langle x_1,\dots,x_n\rangle\) is the sentence, \(Y = \langle y_1,\dots,y_n\rangle\) is the label sequence, and the special structure is that \(|Y| = |X|\): one label per token, perfectly aligned. An illustration: NNP→USC, VBZ→is, IN→in, NNP→California. Three motivating applications: <strong>part-of-speech tagging</strong> ("I/PRP saw/VBD a/DT girl/NN with/IN a/DT telescope/NN" — our running task), <strong>NER</strong> (the Arsène Wenger sentence again), and <strong>information extraction</strong> — turning unstructured web text ("No study would be complete without mentioning the largest rodent in the world, the Capybara") into structured lists ("Largest rodent in the world: 1. Capybara 2. Beaver").</p>
+
+<h2>2. The running task: part-of-speech tagging</h2>
+
+<p><strong>Part-of-speech (POS) tags</strong> are word classes — syntactic categories like noun, verb, determiner. They "reveal useful information about the syntactic role of a word <em>(and its neighbors!)</em>" — hold on to that parenthetical, it is the whole chapter in four words. English words split into two broad camps: <strong>closed classes</strong> with fixed membership (function words: prepositions like <em>in, on, of</em>; determiners like <em>a, the</em>) and <strong>open classes</strong> that gain new members constantly (nouns: <em>Twitter, Facebook, ChatGPT</em>; verbs: <em>google</em>).</p>
+
+<p>How many tags are there? A natural guess might land anywhere from under 10 to over 50, but the answer is <strong>45</strong> — the <strong>Penn Treebank tagset</strong> (Marcus et al., 1993). It is much finer-grained than "noun vs verb": six verb tags alone (VB <em>eat</em>, VBD <em>ate</em>, VBG <em>eating</em>, VBN <em>eaten</em>, VBP <em>eat</em> non-3rd-singular, VBZ <em>eats</em>), four noun tags (NN/NNS/NNP/NNPS), comparative and superlative adjectives (JJ/JJR/JJS) and adverbs (RB/RBR/RBS), plus tags for determiners (DT), prepositions (IN), modals (MD), particles (RP), possessive endings (POS), and punctuation. The verb tags deserve special attention — those fine distinctions are exactly where tagging gets hard.</p>
+
+<h3>2.1 Why tagging is a disambiguation task</h3>
+
+<p>POS tagging is hard because the same word takes different tags in different contexts. Our running word is <em>back</em>:</p>
+
+<ul>
+<li>The/DT <strong>back/ADJ</strong> door/NN — adjective</li>
+<li>On/IN my/PRP$ <strong>back/NN</strong> — noun</li>
+<li>Win/VB the/DT voters/NNS <strong>back/RP</strong> — particle</li>
+</ul>
+
+<p>How common is this? The ambiguity table below is one of those numbers worth memorizing:</p>
+
+<table>
+<thead><tr><th></th><th>WSJ</th><th>Brown</th></tr></thead>
+<tbody>
+<tr><td><strong>Types</strong> — unambiguous (1 tag)</td><td>44,432 (86%)</td><td>45,799 (85%)</td></tr>
+<tr><td><strong>Types</strong> — ambiguous (2+ tags)</td><td>7,025 (14%)</td><td>8,050 (15%)</td></tr>
+<tr><td><strong>Tokens</strong> — unambiguous</td><td>577,421 (45%)</td><td>384,349 (33%)</td></tr>
+<tr><td><strong>Tokens</strong> — ambiguous</td><td>711,780 (55%)</td><td>786,646 (67%)</td></tr>
+</tbody>
+</table>
+
+<p>Read the asymmetry: only ~14–15% of word <em>types</em> (dictionary entries) are ambiguous, but those happen to be the frequent words — so <strong>55% (WSJ) to 67% (Brown) of running tokens are ambiguous</strong>. The easy words are rare and the common words are hard.</p>
+
+<h3>2.2 A baseline that is embarrassingly strong — and why it isn't enough</h3>
+
+<p>The <strong>most-frequent-class baseline</strong>: tag every token with whatever tag it carried most often in training (e.g., <em>student</em> → NN), "entirely discarding contextual information." Its accuracy surprises everyone: <strong>92.34% of tokens on the Wall Street Journal corpus</strong>. State of the art is about <strong>97%</strong>. So why care about the remaining five points?</p>
+
+<div class="box example"><div class="box-title">Worked example — per-token accuracy lies</div>
+<p>The average English sentence is about 14 words. If each token is tagged independently with accuracy \(p\), the chance an <em>entire sentence</em> is tagged correctly is roughly \(p^{14}\):</p>
+$$0.92^{14} \approx 31\% \qquad \text{vs.} \qquad 0.97^{14} \approx 65\%.$$
+<p>At 92%, you get a fully correct sentence less than a third of the time; at 97%, about two-thirds. Five points of token accuracy more than doubles sentence-level accuracy — and any downstream system (a parser, an information extractor) consumes whole sentences, not isolated tokens. A second caveat: performance "highly relies on domain information" — taggers trained on WSJ fall <strong>below 70%</strong> on social-media text.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>The most-frequent-class baseline hits 92.34% on WSJ. Give two distinct reasons this number overstates how "solved" tagging is.</summary><p>(1) Sentence-level accuracy: at 92% per token, only \(0.92^{14}\approx 31\%\) of 14-word sentences are fully correct, and downstream systems need whole sentences. (2) Domain brittleness: the same approach drops below 70% on social-media text. (A third good answer: the baseline gets the unambiguous 45% of tokens for free; on the ambiguous majority it is just betting the prior.)</p></details>
+<details><summary>Only ~14% of WSJ word types are ambiguous, yet 55% of tokens are. How can both be true, and what does the baseline do with the word "back"?</summary><p>Ambiguous types are disproportionately the <em>frequent</em> words (function words, light verbs), so they account for most running text. The baseline assigns "back" one fixed tag — whichever was most common in training — so at least two of its three uses (back/ADJ, back/NN, back/RP) are guaranteed wrong, no matter the context.</p></details>
+</div>
+
+<h2>3. Labeling spans with tags: the BIO scheme</h2>
+
+<p>One wrinkle before the models. POS tagging is naturally one-label-per-token, but NER labels <em>spans</em> — "Arsène Wenger" is a single two-word PERSON. How do you turn span annotation into a sequence-labeling problem with \(|Y| = |X|\)? This section is a supplemental bridge between the NER examples and the models — the standard treatment is in Jurafsky &amp; Martin's sequence-labeling chapter (SLP3, Volume II, Chapter 17; reference at the end).</p>
+
+<p>The answer is the <strong>BIO scheme</strong>: each token gets <strong>B-</strong><em>type</em> if it <em>begins</em> an entity of that type, <strong>I-</strong><em>type</em> if it is <em>inside</em> (continuing) one, and <strong>O</strong> if it is outside any entity. The NER sentence becomes:</p>
+
+<table>
+<thead><tr><th>Arsène</th><th>Wenger</th><th>was</th><th>named</th><th>manager</th><th>of</th><th>Arsenal</th><th>in</th><th>1996</th></tr></thead>
+<tbody><tr><td>B-PER</td><td>I-PER</td><td>O</td><td>O</td><td>B-TITLE</td><td>O</td><td>B-ORG</td><td>O</td><td>B-DATE</td></tr></tbody>
+</table>
+
+<p>Why distinguish B from I at all, instead of just tagging both words PER? Because two entities of the same type can be adjacent: in "…met Wenger Ferguson disliked…", the tags PER PER could mean one two-word person or two one-word people. B-PER B-PER vs B-PER I-PER disambiguates. With \(C\) entity types, BIO uses \(2C + 1\) labels — and notice what we just did: a span-finding task became exactly the shape of POS tagging, so every model in this chapter applies to both. BIO also makes the label-dependency point brutally concrete: <strong>I-PER is only legal after B-PER or I-PER.</strong> A classifier that tags each token independently can emit O I-PER, which is not even a well-formed output.</p>
+
+<h2>4. Why one-classifier-per-token fails</h2>
+
+<p>So why not run softmax regression from <a href="03-linear-classification.html">Chapter 3</a> on each token separately? There are two reasons:</p>
+
+<ul>
+<li><strong>The function of a word depends on its context.</strong> That's the <em>back</em> example: identical input token, three different correct labels. A per-token classifier looking only at the word literally cannot get all three right.</li>
+<li><strong>Certain POS combinations are extremely unlikely.</strong> For example: \(\langle \text{JJ}, \text{DT}\rangle\) — adjective then determiner, "good the" — and \(\langle \text{DT}, \text{IN}\rangle\), "the in." Knowledge about <em>label sequences</em> exists independently of the words, and per-token prediction throws it away.</li>
+</ul>
+
+<p>The conclusion: "Better to make predictions on <strong>entire sentences</strong> instead of individual words" — <strong>sequence labeling models</strong>, "modeling \(P(Y|X)\) directly." This raises an <strong>essential question</strong>:</p>
+
+$$P(y_1,\dots,y_n \mid x_1,\dots,x_n) \;\overset{?}{=}\; \prod_{j=1}^{n} P(y_j \mid x_1,\dots,x_n)$$
+
+<p>In words: if every token's classifier could see a <em>perfect</em> representation of the <em>whole</em> sentence (note the conditioning on all of \(x_1,\dots,x_n\), not just \(x_j\)), would predicting each label independently be enough? The factorization on the right assumes the labels are <strong>conditionally independent given the entire input</strong>. Maybe context features fix the <em>back</em> problem — but can they substitute for knowing that I-PER can't follow O, or that DT rarely follows JJ? We pose this question now and hold off answering it until Section 8, once there is empirical evidence. First, though, the classical answers — which don't assume perfect representations of anything.</p>
+
+<div class="box intuition"><div class="box-title">Intuition</div>
+<p>Think of tagging like reading a doctor's terrible handwriting. Locally, a scribbled word could be "dose" or "close" — per-token evidence is genuinely ambiguous. You resolve it from the <em>sequence</em>: "increase the ___ to 10mg" almost forces "dose." Sequence models formalize exactly this: keep multiple local hypotheses alive, and let neighbors vote. Both models in this chapter — HMMs and CRFs — are machinery for making that vote precise, and the Viterbi algorithm is the machinery for counting the votes efficiently.</p>
+</div>
+
+<h2>5. The generative answer: Hidden Markov Models</h2>
+
+<p>HMMs are usually covered before the Viterbi recurrence that builds on them, so this section is a supplemental bridge, following the two canonical references: Rabiner's 1989 tutorial and SLP3's Appendix A. Everything here is standard, and you'll need it because the Viterbi recurrence presumes it.</p>
+
+<p>Recall the playbook from <a href="11-nlp-text-classification.html">Chapter 11</a>: Naive Bayes is a <strong>generative</strong> classifier — it tells a story about how the data was <em>generated</em> (pick a label \(y\), then emit each word independently given \(y\)), learns the story's probabilities by <strong>counting</strong>, and classifies via Bayes rule. The <strong>Hidden Markov Model (HMM)</strong> is the same idea stretched along a sentence. Its generative story for a tagged sentence:</p>
+
+<ol>
+<li>Start in a special START state. Draw the first tag \(y_1\) with probability \(P(y_1 \mid \text{START})\).</li>
+<li>From each tag \(y_{j-1}\), draw the next tag with <strong>transition probability</strong> \(P(y_j \mid y_{j-1})\) — the tags form a Markov chain, meaning each tag depends only on the one before it.</li>
+<li>Each tag \(y_j\) independently emits its word with <strong>emission probability</strong> \(P(x_j \mid y_j)\).</li>
+<li>After the last tag, transition to a special STOP state with probability \(P(\text{STOP} \mid y_m)\).</li>
+</ol>
+
+<p>Multiplying the story's steps gives the joint probability of a sentence and its tags:</p>
+
+$$P(X, Y) \;=\; P(y_1 \mid \text{START})\;\prod_{j=2}^{m} P(y_j \mid y_{j-1})\;\cdot\; P(\text{STOP}\mid y_m)\;\cdot\;\prod_{j=1}^{m} P(x_j \mid y_j).$$
+
+<p>Every symbol: \(X\) is the word sequence, \(Y\) the tag sequence, \(m\) the sentence length; the first product chains the transition probabilities (how tags follow tags), and the second multiplies in the emissions (how each tag produces its word). The model is called <em>hidden</em> Markov because at test time the Markov chain of tags is unobserved — you see only the emitted words and must infer the tags. Two independence assumptions make this tractable, and they are exactly the assumptions you'll be asked to recite: <strong>(i)</strong> each tag depends only on the previous tag; <strong>(ii)</strong> each word depends only on its own tag — not on neighboring words, not on neighboring tags.</p>
+
+<div class="box intuition"><div class="box-title">Intuition</div>
+<p>An HMM is Naive Bayes rolled out in time. Naive Bayes: one hidden label generates a bag of words. HMM: a <em>chain</em> of hidden labels, each generating one word, with a transition model gluing the chain together. The transition table \(P(y_j\mid y_{j-1})\) is precisely where the "certain POS combinations are extremely unlikely" knowledge lives: \(P(\text{DT}\mid\text{JJ})\) will be tiny because "good the" essentially never occurs in training text.</p>
+</div>
+
+<h3>5.1 Learning by counting (MLE)</h3>
+
+<p>Like Naive Bayes — recall the slogan <em>Naive Bayes = Count</em> — an HMM is trained by maximum likelihood, which for fully observed tagged data reduces to count-and-normalize:</p>
+
+$$P(y' \mid y) = \frac{\#(y \rightarrow y')}{\#(y)}, \qquad P(w \mid y) = \frac{\#(\text{tag } y \text{ emits word } w)}{\#(y)}.$$
+
+<p>Here \(\#(y \rightarrow y')\) counts how often tag \(y'\) immediately follows tag \(y\) in the training corpus, and \(\#(y)\) counts occurrences of tag \(y\). That's the entire training algorithm. Let's run it for real.</p>
+
+<div class="box example"><div class="box-title">Worked example — training an HMM on a micro-corpus</div>
+<p>We build our own numeric HMM example and carry it through the whole chapter. Two tags, \(\mathcal{S} = \{\text{N}, \text{V}\}\), and five tagged training sentences:</p>
+<ol>
+<li>they/N fish/V</li>
+<li>fish/N swim/V</li>
+<li>they/N can/V fish/V &nbsp;(<em>they are able to fish</em>)</li>
+<li>they/N can/V fish/N &nbsp;(<em>they put fish into cans</em>)</li>
+<li>fish/N sleep/V</li>
+</ol>
+<p><strong>Transition counts.</strong> All 5 sentences start with N, so \(P(\text{N}\mid\text{START}) = 5/5 = 1\). Tag N occurs 6 times; it is followed by V five times (sentences 1, 2, 3, 4, 5) and by STOP once (the final fish/N in sentence 4). Tag V occurs 6 times; it is followed by STOP four times, by V once (can/V → fish/V), and by N once (can/V → fish/N):</p>
+<table>
+<thead><tr><th>from \ to</th><th>N</th><th>V</th><th>STOP</th></tr></thead>
+<tbody>
+<tr><td><strong>START</strong></td><td>5/5 = 1</td><td>0</td><td>—</td></tr>
+<tr><td><strong>N</strong></td><td>0</td><td>5/6 ≈ 0.83</td><td>1/6 ≈ 0.17</td></tr>
+<tr><td><strong>V</strong></td><td>1/6 ≈ 0.17</td><td>1/6 ≈ 0.17</td><td>4/6 ≈ 0.67</td></tr>
+</tbody>
+</table>
+<p><strong>Emission counts.</strong> N's 6 tokens are <em>they</em> ×3 and <em>fish</em> ×3; V's 6 tokens are <em>fish</em> ×2, <em>can</em> ×2, <em>swim</em> ×1, <em>sleep</em> ×1:</p>
+<table>
+<thead><tr><th></th><th>they</th><th>fish</th><th>can</th><th>swim</th><th>sleep</th></tr></thead>
+<tbody>
+<tr><td><strong>N</strong></td><td>3/6 = 1/2</td><td>3/6 = 1/2</td><td>0</td><td>0</td><td>0</td></tr>
+<tr><td><strong>V</strong></td><td>0</td><td>2/6 = 1/3</td><td>2/6 = 1/3</td><td>1/6</td><td>1/6</td></tr>
+</tbody>
+</table>
+<p><strong>Scoring two readings.</strong> The test sentence "they can fish" is genuinely ambiguous — our corpus contains both readings once each. The HMM scores them:</p>
+$$P(X, \text{N V V}) = \underbrace{1}_{\text{ST}\to\text{N}} \cdot \underbrace{\tfrac{1}{2}}_{\text{they}|\text{N}} \cdot \underbrace{\tfrac{5}{6}}_{\text{N}\to\text{V}} \cdot \underbrace{\tfrac{1}{3}}_{\text{can}|\text{V}} \cdot \underbrace{\tfrac{1}{6}}_{\text{V}\to\text{V}} \cdot \underbrace{\tfrac{1}{3}}_{\text{fish}|\text{V}} \cdot \underbrace{\tfrac{2}{3}}_{\text{V}\to\text{STOP}} = \tfrac{5}{972} \approx 0.0051$$
+$$P(X, \text{N V N}) = 1 \cdot \tfrac{1}{2} \cdot \tfrac{5}{6} \cdot \tfrac{1}{3} \cdot \underbrace{\tfrac{1}{6}}_{\text{V}\to\text{N}} \cdot \underbrace{\tfrac{1}{2}}_{\text{fish}|\text{N}} \cdot \underbrace{\tfrac{1}{6}}_{\text{N}\to\text{STOP}} = \tfrac{5}{2592} \approx 0.0019$$
+<p>The "able to fish" reading wins by a factor of ~2.7 — even though both readings appeared exactly once in training. Why? The HMM shares statistics across <em>all</em> sentences: verbs end sentences often in this corpus (\(P(\text{STOP}\mid\text{V}) = 2/3\) vs \(P(\text{STOP}\mid\text{N}) = 1/6\)), and that corpus-wide pattern breaks the tie. This is the payoff of modeling the sequence rather than memorizing sentences.</p>
+</div>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>A Tutorial on Hidden Markov Models and Selected Applications in Speech Recognition</strong> (Rabiner, 1989), <em>Proceedings of the IEEE</em> — <a href="https://www.cs.cmu.edu/~cga/behavior/rabiner1.pdf">PDF</a>. THE canonical HMM treatment. Its lasting gift is the framing of the <strong>three problems</strong>: likelihood (what is \(P(X)\)? → the forward algorithm), decoding (what is the best \(Y\)? → Viterbi), and learning (what are the parameters when tags are <em>unobserved</em>? → Baum–Welch, an instance of the EM algorithm from <a href="09-unsupervised.html">Chapter 9</a>). Our count-and-normalize training dodged the third problem only because our corpus came pre-tagged.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Using the tables above, compute the joint probability of the training sentence "they/N fish/V".</summary><p>\(P(\text{N}\mid\text{START}) \cdot P(\text{they}\mid\text{N}) \cdot P(\text{V}\mid\text{N}) \cdot P(\text{fish}\mid\text{V}) \cdot P(\text{STOP}\mid\text{V}) = 1 \cdot \frac{1}{2} \cdot \frac{5}{6} \cdot \frac{1}{3} \cdot \frac{2}{3} = \frac{10}{108} = \frac{5}{54} \approx 0.093\).</p></details>
+<details><summary>State the HMM's two independence assumptions, and give one linguistic phenomenon each one mishandles.</summary><p>(i) The next tag depends only on the current tag (first-order Markov) — so long-range agreement, e.g. between a wh-word and a verb several tokens away, is invisible. (ii) A word depends only on its own tag — so the model cannot use neighboring <em>words</em> as evidence (e.g., capitalization of the next word, or a suffix like <em>-ing</em> on the previous one) when emitting this one. These are exactly the gaps CRFs will fix.</p></details>
+<details><summary>Why is the generative approach arguably wasteful for tagging?</summary><p>An HMM models the joint \(P(X, Y)\), which means it spends capacity modeling the probability of the <em>words</em> \(X\) — but at test time the words are given; only \(P(Y\mid X)\) matters for the decision. This is the same critique <a href="11-nlp-text-classification.html">Chapter 11</a> made of Naive Bayes, and it motivates Section 7.</p></details>
+<p>Practice: quiz2 Q5.3 trains a 3-gram (second-order Markov) model on a lyrics corpus by exactly this count-and-normalize procedure — the transition-table half of this worked example is your solution template (no solutions ship with the quiz PDF).</p>
+</div>
+
+<h2>6. Decoding: the Viterbi algorithm</h2>
+
+<p>Training was the easy half. The hard half is <strong>decoding</strong>: at test time, given words \(x_1,\dots,x_m\), find</p>
+
+$$\operatorname*{argmax}_{s_1,\dots,s_m}\; p(s_1 \dots s_m \mid x_1 \dots x_m).$$
+
+<p>(We switch notation here: \(s_j\) for states/tags, \(m\) for length, \(k = |\mathcal{S}|\) tags.) The brute-force approach scores all \(k^m\) tag sequences. For our toy problem that is \(2^3 = 8\) sequences — fine. For a real tagger it is \(45^{14} \approx 1.4 \times 10^{23}\) sequences for one average sentence. Dead end.</p>
+
+<p>The rescue is dynamic programming, and the key observation is <strong>optimal substructure</strong>: the best path that ends in tag \(s\) at position \(j\) must pass through the best path ending in <em>some</em> tag \(s'\) at position \(j-1\). Why? The score of a path factorizes into (score up to \(j-1\)) × (one transition) × (one emission); if the prefix weren't optimal for its own endpoint \(s'\), swapping in the better prefix would improve the whole path without touching anything after \(j-1\). So instead of tracking \(k^m\) paths, we track \(k\) numbers per position: the best achievable score for each possible "current tag."</p>
+
+<p>Define the data structure \(\pi[j, s]\): "a table entry that stores the maximum probability for any state sequence ending in state \(s\) at position \(j\)." State the algorithm for the general conditional case where the local score is \(p(s \mid s', x_1\dots x_m)\) — it works identically for MEMMs and CRFs (Section 7) and for HMMs, where the local score is transition × emission:</p>
+
+<div class="box mathbox"><div class="box-title">The math — Viterbi</div>
+<p><strong>Initialization.</strong> For each tag \(s \in \mathcal{S}\):</p>
+$$\pi[1, s] = p(s \mid s_0, x_1 \dots x_m)$$
+<p>where \(s_0\) is the special initial state (our START). HMM instantiation: \(\pi[1,s] = P(s\mid\text{START})\,P(x_1\mid s)\).</p>
+<p><strong>Recursion.</strong> For \(j = 2 \dots m\) and each \(s\):</p>
+$$\pi[j, s] = \max_{s' \in \mathcal{S}} \big[\, \pi[j-1, s'] \times p(s \mid s', x_1 \dots x_m) \,\big]$$
+<p>HMM instantiation: \(\pi[j,s] = \max_{s'} \pi[j-1,s'] \cdot P(s\mid s') \cdot P(x_j\mid s)\) — best predecessor score, times the transition into \(s\), times \(s\)'s emission of the observed word. While taking the max, record a <strong>backpointer</strong> \(\text{bp}[j,s] = \) the argmax \(s'\) (standard practice, though it is often left implicit).</p>
+<p><strong>Termination.</strong></p>
+$$\max_{s_1 \dots s_m} p(s_1 \dots s_m \mid x_1 \dots x_m) = \max_{s} \pi[m, s]$$
+<p>(with an explicit STOP state, multiply each \(\pi[m,s]\) by \(P(\text{STOP}\mid s)\) first). Then follow backpointers from the winning final tag to read the sequence right-to-left.</p>
+<p><strong>Cost.</strong> Each of \(m\) positions fills \(k\) cells, each cell maximizing over \(k\) predecessors: \(O(mk^2)\), versus \(k^m\) brute force. For the 45-tag, 14-word sentence: \(14 \times 45^2 = 28{,}350\) cell-updates instead of \(10^{23}\) path scores.</p>
+</div>
+
+<p>The standard picture for all of this is the <strong>trellis</strong>: one column per word, one row per tag, every cell a (position, tag) pair, edges carrying transition × emission scores. Viterbi sweeps left to right, filling each cell from the best incoming edge.</p>
+
+<figure>
+<svg viewBox="0 0 780 320" role="img" aria-label="Viterbi trellis for the sentence they can fish">
+<defs><marker id="arr1" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker><marker id="arr2" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#0f766e"/></marker></defs>
+<!-- column word labels -->
+<text x="245" y="34" font-size="14" text-anchor="middle" font-weight="bold" fill="#333">they</text>
+<text x="425" y="34" font-size="14" text-anchor="middle" font-weight="bold" fill="#333">can</text>
+<text x="605" y="34" font-size="14" text-anchor="middle" font-weight="bold" fill="#333">fish</text>
+<text x="245" y="52" font-size="13" text-anchor="middle" fill="#888">j = 1</text>
+<text x="425" y="52" font-size="13" text-anchor="middle" fill="#888">j = 2</text>
+<text x="605" y="52" font-size="13" text-anchor="middle" fill="#888">j = 3</text>
+<!-- START node -->
+<rect x="30" y="150" width="80" height="44" rx="8" fill="#f4f1ea" stroke="#999"/>
+<text x="70" y="177" font-size="13" text-anchor="middle" fill="#333">START</text>
+<!-- row N -->
+<rect x="185" y="70" width="120" height="52" rx="8" fill="#d9f2ee" stroke="#0f766e" stroke-width="2"/>
+<text x="245" y="91" font-size="13" text-anchor="middle" fill="#0f766e" font-weight="bold">N</text>
+<text x="245" y="110" font-size="13" text-anchor="middle" fill="#333">&#960; = 1/2 = .5</text>
+<rect x="365" y="70" width="120" height="52" rx="8" fill="#f4f1ea" stroke="#999" stroke-dasharray="4 3"/>
+<text x="425" y="91" font-size="13" text-anchor="middle" fill="#777" font-weight="bold">N</text>
+<text x="425" y="110" font-size="13" text-anchor="middle" fill="#777">&#960; = 0</text>
+<rect x="545" y="70" width="120" height="52" rx="8" fill="#f4f1ea" stroke="#999"/>
+<text x="605" y="91" font-size="13" text-anchor="middle" fill="#555" font-weight="bold">N</text>
+<text x="605" y="110" font-size="13" text-anchor="middle" fill="#555">&#960; = 5/432 &#8776; .0116</text>
+<!-- row V -->
+<rect x="185" y="220" width="120" height="52" rx="8" fill="#f4f1ea" stroke="#999" stroke-dasharray="4 3"/>
+<text x="245" y="241" font-size="13" text-anchor="middle" fill="#777" font-weight="bold">V</text>
+<text x="245" y="260" font-size="13" text-anchor="middle" fill="#777">&#960; = 0</text>
+<rect x="365" y="220" width="120" height="52" rx="8" fill="#d9f2ee" stroke="#0f766e" stroke-width="2"/>
+<text x="425" y="241" font-size="13" text-anchor="middle" fill="#0f766e" font-weight="bold">V</text>
+<text x="425" y="260" font-size="13" text-anchor="middle" fill="#333">&#960; = 5/36 &#8776; .139</text>
+<rect x="545" y="220" width="120" height="52" rx="8" fill="#d9f2ee" stroke="#0f766e" stroke-width="2"/>
+<text x="605" y="241" font-size="13" text-anchor="middle" fill="#0f766e" font-weight="bold">V</text>
+<text x="605" y="260" font-size="13" text-anchor="middle" fill="#333">&#960; = 5/648 &#8776; .0077</text>
+<!-- STOP node -->
+<rect x="700" y="150" width="70" height="44" rx="8" fill="#d9f2ee" stroke="#0f766e" stroke-width="2"/>
+<text x="735" y="170" font-size="13" text-anchor="middle" fill="#0f766e">STOP</text>
+<text x="735" y="187" font-size="12" text-anchor="middle" fill="#333">&#8776; .0051</text>
+<!-- edges: winning path START->N1->V2->V3->STOP -->
+<path d="M110,160 L182,104" fill="none" stroke="#0f766e" stroke-width="2.5" marker-end="url(#arr2)"/>
+<path d="M305,110 L362,232" fill="none" stroke="#0f766e" stroke-width="2.5" marker-end="url(#arr2)"/>
+<path d="M485,246 L542,246" fill="none" stroke="#0f766e" stroke-width="2.5" marker-end="url(#arr2)"/>
+<path d="M665,238 L697,186" fill="none" stroke="#0f766e" stroke-width="2.5" marker-end="url(#arr2)"/>
+<!-- losing but nonzero edges -->
+<path d="M485,232 L542,110" fill="none" stroke="#999" stroke-width="1.5" marker-end="url(#arr1)"/>
+<path d="M665,96 L700,158" fill="none" stroke="#999" stroke-width="1.5" marker-end="url(#arr1)"/>
+<!-- edge labels -->
+<text x="120" y="124" font-size="12" fill="#0f766e">1 &#215; 1/2</text>
+<text x="280" y="170" font-size="12" fill="#0f766e">5/6 &#215; 1/3</text>
+<text x="510" y="290" font-size="12" fill="#0f766e">1/6 &#215; 1/3</text>
+<text x="500" y="150" font-size="12" fill="#888">1/6 &#215; 1/2</text>
+<text x="690" y="130" font-size="12" fill="#888">&#215; 1/6</text>
+<text x="660" y="285" font-size="12" fill="#0f766e">&#215; 2/3</text>
+</svg>
+<figcaption>Figure 1 — The Viterbi trellis for "they can fish" under our micro-corpus HMM. Columns are positions, rows are tags; each cell stores \(\pi[j,s]\), the best score of any tag sequence ending in \(s\) at position \(j\). Edge labels show transition × emission. Teal: the winning path START→N→V→V→STOP, recovered by backpointers. Note that the N cell at \(j=3\) holds a <em>larger</em> \(\pi\) than the V cell, yet loses at the STOP step.</figcaption>
+</figure>
+
+<div class="box example"><div class="box-title">Worked example — every cell of the trellis</div>
+<p>Decode "they can fish" with the Section 5 tables. \(k=2\), \(m=3\): six cells plus termination.</p>
+<p><strong>Position 1 (they).</strong></p>
+<ul>
+<li>\(\pi[1,\text{N}] = P(\text{N}\mid\text{START})\,P(\text{they}\mid\text{N}) = 1 \times \frac{1}{2} = \frac{1}{2}\). bp: START.</li>
+<li>\(\pi[1,\text{V}] = P(\text{V}\mid\text{START})\,P(\text{they}\mid\text{V}) = 0 \times 0 = 0\). (Two zeros at once: sentences never start with V, and V never emits "they.")</li>
+</ul>
+<p><strong>Position 2 (can).</strong> Each cell maximizes over the two predecessors:</p>
+<ul>
+<li>\(\pi[2,\text{N}] = \max\{\underbrace{\tfrac{1}{2} \cdot 0}_{\text{from N}},\; \underbrace{0 \cdot \tfrac{1}{6}}_{\text{from V}}\} \times P(\text{can}\mid\text{N}) = 0 \times 0 = 0\) — N never emits "can," and N→N was never seen.</li>
+<li>\(\pi[2,\text{V}] = \max\{\underbrace{\tfrac{1}{2} \cdot \tfrac{5}{6} = \tfrac{5}{12}}_{\text{from N}},\; \underbrace{0 \cdot \tfrac{1}{6} = 0}_{\text{from V}}\} \times P(\text{can}\mid\text{V}) = \tfrac{5}{12} \times \tfrac{1}{3} = \tfrac{5}{36} \approx 0.139\). bp: N.</li>
+</ul>
+<p><strong>Position 3 (fish).</strong></p>
+<ul>
+<li>\(\pi[3,\text{N}] = \max\{\underbrace{0 \cdot 0}_{\text{from N}},\; \underbrace{\tfrac{5}{36} \cdot \tfrac{1}{6} = \tfrac{5}{216}}_{\text{from V}}\} \times P(\text{fish}\mid\text{N}) = \tfrac{5}{216} \times \tfrac{1}{2} = \tfrac{5}{432} \approx 0.0116\). bp: V.</li>
+<li>\(\pi[3,\text{V}] = \max\{\underbrace{0 \cdot \tfrac{5}{6}}_{\text{from N}},\; \underbrace{\tfrac{5}{36} \cdot \tfrac{1}{6} = \tfrac{5}{216}}_{\text{from V}}\} \times P(\text{fish}\mid\text{V}) = \tfrac{5}{216} \times \tfrac{1}{3} = \tfrac{5}{648} \approx 0.0077\). bp: V.</li>
+</ul>
+<p><strong>Termination (STOP).</strong> Multiply each final cell by its stop probability:</p>
+<ul>
+<li>ending in N: \(\tfrac{5}{432} \times \tfrac{1}{6} = \tfrac{5}{2592} \approx 0.0019\)</li>
+<li>ending in V: \(\tfrac{5}{648} \times \tfrac{2}{3} = \tfrac{5}{972} \approx 0.0051\) ✓ winner</li>
+</ul>
+<p><strong>Backtrace.</strong> Winner is V at position 3 → bp says V at position 2 → bp says N at position 1. Read forward: <strong>they/N can/V fish/V</strong>, with joint probability \(5/972\) — exactly matching the brute-force score of N V V from Section 5.1, as it must.</p>
+<p><strong>The lesson in the flip.</strong> At position 3, N held the larger score (\(0.0116 \gt 0.0077\)). A greedy decoder that committed to the best tag at each position would have output …fish/N and been wrong. Viterbi keeps <em>every</em> ending-tag hypothesis alive until the evidence is complete — here, the strong preference of verbs for ending sentences (\(2/3\) vs \(1/6\)) reverses the ranking at the last step. Local winners are not global winners; that is the entire reason dynamic programming earns its keep.</p>
+</div>
+
+<div class="box warning"><div class="box-title">Common confusion</div>
+<p><strong>Viterbi is not the forward algorithm.</strong> Same trellis, same sweep, one symbol different: Viterbi takes a <em>max</em> over predecessors (best single path, for decoding); the forward algorithm takes a <em>sum</em> (total probability over all paths, for likelihood — Rabiner's problem 1, and the tool that computes the CRF's normalizer in the next section). If you remember one slogan: <em>max = decode, sum = evaluate</em>. Also: Viterbi returns the most probable <em>sequence</em>, which need not be the sequence of per-position most probable <em>tags</em> — our worked example is a live demonstration.</p>
+</div>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>The shape of this problem — a model that scores sequences locally, an exponential output space, and a decoder that searches it — never left NLP. When you generate from an LLM, the model gives per-step conditionals and you search for a good output sequence; exact argmax is intractable there (no Markov structure to exploit), so the field uses greedy decoding and <strong>beam search</strong>, Viterbi's approximate cousin, which keeps the top-\(B\) partial hypotheses instead of one per state — that story is told in <a href="15-seq2seq-attention.html">Chapter 15</a>. Our "flip at STOP" is also precisely why greedy LLM decoding can be suboptimal: the locally best token can lead to a globally worse continuation. And historical trivia worth one line: the algorithm comes from Viterbi's 1967 paper on decoding convolutional <em>error-correcting codes</em> (<a href="https://www.itsoc.org/publications/papers/error-bounds-for-convolutional-codes-and-an-asymptotically-optimum-decoding-algorithm">IEEE ITSoc entry</a>) — nobody reads it for NLP; learn the algorithm from Rabiner or SLP3 and cite the origin.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>For a 45-tag tagset and a 14-word sentence, compare the work done by brute force and by Viterbi.</summary><p>Brute force scores \(45^{14} \approx 1.4\times 10^{23}\) complete sequences. Viterbi fills \(m \times k = 14 \times 45 = 630\) cells, each taking a max over \(k = 45\) predecessors: \(14 \times 45^2 = 28{,}350\) multiply-and-compare operations. That is \(O(mk^2)\) vs \(O(k^m)\).</p></details>
+<details><summary>In our worked example, why would reading off the best tag per column give the wrong answer?</summary><p>At \(j=3\), \(\pi[3,\text{N}] = 5/432 \gt \pi[3,\text{V}] = 5/648\), so column-wise reading outputs fish/N. But \(\pi\) scores paths that haven't yet paid the end-of-sentence transition; after multiplying by \(P(\text{STOP}\mid\cdot)\), the V path wins (\(5/972 \gt 5/2592\)). Viterbi's max-at-the-end plus backpointers gets this right.</p></details>
+<details><summary>What single change converts the Viterbi recurrence into the forward algorithm, and what does the result compute?</summary><p>Replace \(\max_{s'}\) with \(\sum_{s'}\). The table then accumulates the <em>total</em> probability of all tag paths ending in each state, and the final sum gives the sentence likelihood \(P(X)\) under the HMM — Rabiner's problem 1, and the engine behind the CRF normalizer \(Z(x)\).</p></details>
+</div>
+
+<h2>7. The discriminative answer: from log-linear models to CRFs</h2>
+
+<p>Now replay <a href="11-nlp-text-classification.html">Chapter 11</a>'s second act. There, Naive Bayes ("count") gave way to logistic regression ("optimize"): stop modeling how the words were generated, model \(P(y\mid x)\) directly, and buy the freedom to use arbitrary, overlapping features. We now run the identical move at the sequence level, in three steps that are worth following slowly because each step relaxes exactly one constraint.</p>
+
+<h3>7.1 Log-linear models: classification with feature functions</h3>
+
+<p>Set up the general machine. Given an input domain \(\mathcal{X}\) and a finite label set \(\mathcal{Y}\), a <strong>feature</strong> is any function \(f : \mathcal{X} \times \mathcal{Y} \rightarrow \mathbb{R}\) — most often a binary indicator, \(f_k(x,y) \in \{0,1\}\), that fires when some pattern holds in the input–label pair. With \(m\) features collected into a vector \(f(x,y) \in \mathbb{R}^m\) and a parameter vector \(v \in \mathbb{R}^m\), the <strong>log-linear model</strong> is</p>
+
+$$p(y \mid x; v) = \frac{e^{\,v \cdot f(x,y)}}{\sum_{y' \in \mathcal{Y}} e^{\,v \cdot f(x,y')}}.$$
+
+<p>Each symbol: \(v \cdot f(x,y)\) is a score — a weighted sum of fired features — and the denominator normalizes scores into probabilities by summing over every competing label \(y'\). This is exactly the softmax regression of <a href="03-linear-classification.html">Chapter 3</a>, written in feature-function clothing. The name comes from taking logs:</p>
+
+$$\log p(y \mid x; v) = \underbrace{v \cdot f(x,y)}_{\text{linear term}} \;-\; \underbrace{\log \sum_{y' \in \mathcal{Y}} e^{\,v \cdot f(x,y')}}_{\text{normalization term}}$$
+
+<p>— log-probability equals a <em>linear</em> function of the features, minus a normalizer that doesn't depend on \(y\). For tagging, take the running example "USC/NNP is/VBZ in/IN California/NNP" and focus on the position of <em>is</em>; the features could look at the current word ⟨is⟩, surrounding words ⟨USC, is⟩, the current tag ⟨VBZ⟩, surrounding tag pairs ⟨NNP, VBZ⟩, the current word-tag pair ⟨is, VBZ⟩ — "theoretically, we can use <em>any</em> features in X and S."</p>
+
+<div class="box example"><div class="box-title">Worked example — counting the feature space</div>
+<p>Consider the size of this feature space. With vocabulary size \(V\) and tagset size \(K\): current-word features number \(V\); surrounding-word-pair features \(V^2\); word-tag pair features \(VK\). Plug in realistic values, \(V = 50{,}000\) and \(K = 45\): that's 50,000 word features, \(50{,}000 \times 45 = 2.25\) million word–tag features, and \(50{,}000^2 = 2.5\) <em>billion</em> word-pair features. Almost all of them occur rarely or never in training — the <strong>feature sparsity problem</strong>. Rich features are powerful but combinatorially many; this is why regularization (<a href="04-generalization.html">Chapter 4</a>) and careful feature design mattered so much in the pre-neural era.</p>
+</div>
+
+<p>And here is the pivotal tension, features vs. independence: to <em>compute</em> the normalizer we need it to be tractable, and for structured outputs the sum runs over exponentially many sequences. Tractability forces factorization assumptions — and "<strong>stronger assumptions lead to less flexible features</strong>." Every sequence model is a different answer to one question: <em>how much feature freedom will you trade for a computable denominator?</em></p>
+
+<h3>7.2 MEMMs: chain rule + local log-linear models</h3>
+
+<p>The <strong>Maximum Entropy Markov Model (MEMM)</strong> is the first answer. Goal: model \(p(s_1,\dots,s_m \mid x_1,\dots,x_m)\) directly (states \(s\), words \(x\)). It is derived in two steps:</p>
+
+$$p(s_1,\dots,s_m \mid x_1,\dots,x_m) = \prod_{j=1}^{m} p(s_j \mid s_1,\dots,s_{j-1},\, x_1,\dots,x_m) \quad \text{(chain rule — exact, no assumption)}$$
+$$= \prod_{j=1}^{m} p(s_j \mid s_{j-1},\, x_1,\dots,x_m) \quad \text{(first-order Markov assumption on tags)}$$
+
+<p>Note precisely what was assumed: each tag depends only on the <em>previous tag</em> — but conditioning on the <em>entire word sequence</em> is kept. Then each local factor becomes its own log-linear model:</p>
+
+$$p(s_j \mid s_{j-1}, x_1,\dots,x_m) = \frac{\exp\big(v \cdot f(x_1,\dots,x_m,\, j,\, s_{j-1},\, s_j)\big)}{\sum_{s'_j \in \mathbb{S}} \exp\big(v \cdot f(x_1,\dots,x_m,\, j,\, s_{j-1},\, s'_j)\big)}.$$
+
+<p>The feature vector's signature \(f(x_1,\dots,x_m,\, j,\, s, s')\) is the contract: it may inspect <em>all the words</em>, the position \(j\) being tagged, the previous state \(s\), and the current state \(s'\). Both selling points are now explicit: the denominator sums over only \(|\mathbb{S}|\) values — 45 terms, "<strong>practical</strong>" — and features see "the whole sequence of X / only two successive tags." Compare the HMM: there, a word could only be explained by its own tag. The MEMM can use the full feature menu, including <strong>prefix/suffix features like ⟨ing⟩</strong> — spelling evidence the HMM's emission model structurally cannot touch. (Decoding still needs Viterbi: the per-step models chain together, and the best sequence is still a search over the trellis with local scores \(p(s\mid s', x_{1:m})\) — exactly the form in which the algorithm was stated in Section 6.)</p>
+
+<h3>7.3 CRFs: one giant, globally normalized log-linear model</h3>
+
+<p>This leads to a second great question: "<strong>Can we build a <em>giant</em> log-linear model?</strong> \(p(s_1,\dots,s_m \mid x_1,\dots,x_m)\)" — not a product of \(m\) small locally normalized models, but <em>one</em> log-linear model whose "label set" is the entire space of tag sequences. That is the <strong>Conditional Random Field (CRF)</strong>, the "globally normalized model":</p>
+
+$$p(s_1,\dots,s_m \mid x_1,\dots,x_m) = \frac{\displaystyle\prod_{j=1}^{m} \exp\big(v \cdot f(x_1,\dots,x_m,\, j,\, s_{j-1},\, s_j)\big)}{\displaystyle\sum_{s'_1,\dots,s'_m \in \mathbb{S}}\; \prod_{j=1}^{m} \exp\big(v \cdot f(x_1,\dots,x_m,\, j,\, s'_{j-1},\, s'_j)\big)}.$$
+
+<p>Stare at the two halves. The <em>numerator</em> is the same local feature template as the MEMM — scores over (previous tag, current tag, all words, position), multiplied across positions. The <em>denominator</em> is where everything changes: it sums over all \(|\mathbb{S}|^m\) <strong>complete tag sequences</strong>. One normalization for the whole sequence (global), instead of one per position (local). That single change is the entire difference between MEMM and CRF.</p>
+
+<figure>
+<svg viewBox="0 0 780 230" role="img" aria-label="Three graphical models: per-token classification, MEMM, CRF">
+<defs><marker id="arr3" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<!-- Panel 1: individual classification -->
+<text x="130" y="28" font-size="14" text-anchor="middle" font-weight="bold" fill="#333">Per-token classification</text>
+<circle cx="55" cy="70" r="18" fill="#f4f1ea" stroke="#999"/><text x="55" y="75" font-size="13" text-anchor="middle">S1</text>
+<circle cx="105" cy="70" r="18" fill="#f4f1ea" stroke="#999"/><text x="105" y="75" font-size="13" text-anchor="middle">S2</text>
+<circle cx="155" cy="70" r="18" fill="#f4f1ea" stroke="#999"/><text x="155" y="75" font-size="13" text-anchor="middle">S3</text>
+<circle cx="205" cy="70" r="18" fill="#f4f1ea" stroke="#999"/><text x="205" y="75" font-size="13" text-anchor="middle">S4</text>
+<rect x="85" y="160" width="90" height="36" rx="8" fill="#f4f1ea" stroke="#999"/><text x="130" y="183" font-size="13" text-anchor="middle">X</text>
+<path d="M112,162 L58,91" fill="none" stroke="#555" stroke-width="1.3" marker-end="url(#arr3)"/>
+<path d="M122,160 L106,91" fill="none" stroke="#555" stroke-width="1.3" marker-end="url(#arr3)"/>
+<path d="M140,160 L154,91" fill="none" stroke="#555" stroke-width="1.3" marker-end="url(#arr3)"/>
+<path d="M150,162 L201,91" fill="none" stroke="#555" stroke-width="1.3" marker-end="url(#arr3)"/>
+<text x="130" y="218" font-size="12" text-anchor="middle" fill="#777">no edges among labels</text>
+<!-- Panel 2: MEMM -->
+<text x="390" y="28" font-size="14" text-anchor="middle" font-weight="bold" fill="#333">MEMM (directed, local Z)</text>
+<circle cx="315" cy="70" r="18" fill="#f4f1ea" stroke="#999"/><text x="315" y="75" font-size="13" text-anchor="middle">S1</text>
+<circle cx="365" cy="70" r="18" fill="#f4f1ea" stroke="#999"/><text x="365" y="75" font-size="13" text-anchor="middle">S2</text>
+<circle cx="415" cy="70" r="18" fill="#f4f1ea" stroke="#999"/><text x="415" y="75" font-size="13" text-anchor="middle">S3</text>
+<circle cx="465" cy="70" r="18" fill="#f4f1ea" stroke="#999"/><text x="465" y="75" font-size="13" text-anchor="middle">S4</text>
+<path d="M333,70 L344,70" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#arr3)"/>
+<path d="M383,70 L394,70" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#arr3)"/>
+<path d="M433,70 L444,70" fill="none" stroke="#555" stroke-width="1.5" marker-end="url(#arr3)"/>
+<rect x="345" y="160" width="90" height="36" rx="8" fill="#f4f1ea" stroke="#999"/><text x="390" y="183" font-size="13" text-anchor="middle">X</text>
+<path d="M372,162 L318,91" fill="none" stroke="#555" stroke-width="1.3" marker-end="url(#arr3)"/>
+<path d="M382,160 L366,91" fill="none" stroke="#555" stroke-width="1.3" marker-end="url(#arr3)"/>
+<path d="M400,160 L414,91" fill="none" stroke="#555" stroke-width="1.3" marker-end="url(#arr3)"/>
+<path d="M410,162 L461,91" fill="none" stroke="#555" stroke-width="1.3" marker-end="url(#arr3)"/>
+<text x="390" y="218" font-size="12" text-anchor="middle" fill="#777">normalized at each step</text>
+<!-- Panel 3: CRF -->
+<text x="650" y="28" font-size="14" text-anchor="middle" font-weight="bold" fill="#0f766e">CRF (undirected, global Z)</text>
+<circle cx="575" cy="70" r="18" fill="#d9f2ee" stroke="#0f766e" stroke-width="2"/><text x="575" y="75" font-size="13" text-anchor="middle" fill="#0f766e">S1</text>
+<circle cx="625" cy="70" r="18" fill="#d9f2ee" stroke="#0f766e" stroke-width="2"/><text x="625" y="75" font-size="13" text-anchor="middle" fill="#0f766e">S2</text>
+<circle cx="675" cy="70" r="18" fill="#d9f2ee" stroke="#0f766e" stroke-width="2"/><text x="675" y="75" font-size="13" text-anchor="middle" fill="#0f766e">S3</text>
+<circle cx="725" cy="70" r="18" fill="#d9f2ee" stroke="#0f766e" stroke-width="2"/><text x="725" y="75" font-size="13" text-anchor="middle" fill="#0f766e">S4</text>
+<line x1="593" y1="70" x2="607" y2="70" stroke="#0f766e" stroke-width="2"/>
+<line x1="643" y1="70" x2="657" y2="70" stroke="#0f766e" stroke-width="2"/>
+<line x1="693" y1="70" x2="707" y2="70" stroke="#0f766e" stroke-width="2"/>
+<rect x="605" y="160" width="90" height="36" rx="8" fill="#f4f1ea" stroke="#999"/><text x="650" y="183" font-size="13" text-anchor="middle">X</text>
+<line x1="632" y1="161" x2="579" y2="89" stroke="#0f766e" stroke-width="1.3"/>
+<line x1="642" y1="160" x2="626" y2="89" stroke="#0f766e" stroke-width="1.3"/>
+<line x1="660" y1="160" x2="674" y2="89" stroke="#0f766e" stroke-width="1.3"/>
+<line x1="670" y1="161" x2="721" y2="89" stroke="#0f766e" stroke-width="1.3"/>
+<text x="650" y="218" font-size="12" text-anchor="middle" fill="#777">one Z over all sequences</text>
+</svg>
+<figcaption>Figure 2 — A three-way comparison. Left: per-token classification — X informs each label, but labels never talk to each other (the BiLSTM-softmax setting of Section 8). Middle: the MEMM's <em>directed</em> chain, each step a locally normalized log-linear model. Right: the CRF's <em>undirected</em> chain with a single global normalizer. Given S3, the left part (S1, S2) and right part (S4) of the CRF chain are conditionally independent — the chain structure is exactly what makes dynamic programming work.</figcaption>
+</figure>
+
+<p>Three things to establish about this model, in increasing order of importance:</p>
+
+<p><strong>First: it's computable.</strong> A sum over \(45^{14}\) sequences sounds fatal, but the score of a sequence factorizes over adjacent tag pairs, so the denominator \(Z(x)\) is computed by the <strong>forward algorithm</strong> — the sum-version of Viterbi from the Common-confusion box — in the same \(O(mk^2)\) time. Decoding the best sequence is, once again, Viterbi itself: the algorithm (Section 6) applies precisely in this conditional form. The structural point is clearest with a dashed line through S3: conditioned on a middle tag, the chain splits into independent left and right halves. Chain structure in, dynamic programming out.</p>
+
+<p><strong>Second: it's trainable, and the training is convex.</strong> Training maximizes the conditional log-likelihood \(\sum_i \log p(s^{(i)} \mid x^{(i)}; v)\) of the tagged corpus — for linear-chain CRFs this objective is convex, so gradient methods find the global optimum (compare the non-convex landscapes of <a href="07-neural-networks.html">Chapter 7</a>). This is "optimize" to the HMM's "count," at the price that every gradient step must run the forward algorithm on every sentence to compute \(Z(x)\) — much more expensive than counting, exactly as logistic regression was more expensive than Naive Bayes.</p>
+
+<p><strong>Third: it has the weakest assumptions of the three sequence models.</strong> The takeaway: "<strong>CRF has weaker independence assumption than MEMMs!</strong>" The MEMM's per-step normalization forces each step to be a proper conditional distribution, which quietly distorts how evidence flows along the sequence — the pathology known as <strong>label bias</strong>, which Lafferty et al. identified and which global normalization removes (the weaker-assumptions claim follows from the graphical-model structure, even without naming the pathology). Weaker assumptions, same tractability: that's why the CRF, not the MEMM, became the standard.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Conditional Random Fields: Probabilistic Models for Segmenting and Labeling Sequence Data</strong> (Lafferty et al., 2001), ICML 2001 — <a href="https://repository.upenn.edu/entities/publication/c9aea099-b5c8-4fdd-901c-15b6f889e4a7">UPenn repository</a> · <a href="https://dl.acm.org/doi/10.5555/645530.655813">ACM DL</a>. Defines the globally normalized discriminative sequence model, fixing both the HMM's restrictive independence assumptions and the MEMM's label-bias problem in one stroke. Linear-chain CRFs dominated NER and POS tagging for over a decade and survive today as the output layer of BiLSTM-CRF and BERT-CRF taggers — arguably the best single paper for learning to <em>think</em> in structured-prediction terms.</p>
+</div>
+
+<h3>7.4 The symmetry to see</h3>
+
+<p>This is the deep teaching of the chapter, and it should feel like déjà vu. Line up this chapter against <a href="11-nlp-text-classification.html">Chapter 11</a>:</p>
+
+<table>
+<thead><tr><th></th><th>Generative ("count")</th><th>Discriminative ("optimize")</th></tr></thead>
+<tbody>
+<tr><td><strong>One label</strong></td><td>Naive Bayes: models \(P(x, y)\); trained by counting; assumes words independent given the label</td><td>Logistic regression: models \(P(y\mid x)\); trained by convex optimization; arbitrary overlapping features</td></tr>
+<tr><td><strong>Label sequence</strong></td><td>HMM: models \(P(X, Y)\); trained by counting; assumes each word depends only on its own tag</td><td>Linear-chain CRF: models \(P(Y\mid X)\); trained by convex optimization; features over (all words, position, adjacent tag pair)</td></tr>
+</tbody>
+</table>
+
+<p><strong>HMM is to CRF as Naive Bayes is to logistic regression.</strong> The trade is the same in both rows: the generative model is cheap to train and can even benefit from its assumptions when data is scarce, but its features are imprisoned by the generative story — an HMM cannot ask "does the current word end in <em>-ing</em> while the previous tag is DT?" because no step of its story emits that question. The discriminative model pays with slower, optimization-based training and buys total feature freedom plus the right objective: all capacity spent on \(P(Y\mid X)\), none wasted modeling the words you'll be handed for free at test time. And one more rhyme: just as logistic regression needed the softmax denominator over \(K\) classes, the CRF needs \(Z(x)\) over \(K^m\) sequences — the leap from classification to structured prediction is, computationally, the leap from a sum you can enumerate to a sum you must dynamic-program.</p>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>Generative-vs-discriminative is the single most recyclable exam theme: quiz2 Q2 makes you derive MLE for a generative Gaussian classifier, quiz2 Q7(10) drills Naive Bayes counting, and the linear-models material frames its whole arc as Count vs Optimize — this chapter is that same dichotomy at the sequence level, so an exam question like "state two advantages of CRFs over HMMs" should write itself (features see the whole input + no capacity wasted on \(P(X)\); bonus: weaker independence assumptions than MEMMs, no label bias). In research practice the pattern survives, too: when you need calibrated structured outputs — span extraction, citation parsing, de-identification pipelines — a CRF head over pretrained features is still a strong, cheap, convex baseline, which is why it persists as the output layer of BERT-CRF taggers.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Write the MEMM and CRF denominators side by side. Which sums over what, and why is the CRF's still computable?</summary><p>MEMM: one denominator <em>per position</em>, each summing over \(|\mathbb{S}|\) candidate tags (45 terms) — local normalization. CRF: <em>one</em> denominator summing over all \(|\mathbb{S}|^m\) complete tag sequences — global normalization. The CRF's \(Z(x)\) is computable because scores factorize over adjacent tag pairs, so the forward algorithm (sum-Viterbi) evaluates it in \(O(mk^2)\).</p></details>
+<details><summary>Complete the analogy and justify it in one sentence per cell: HMM : CRF :: ___ : ___.</summary><p>Naive Bayes : logistic regression. In both pairs the first model is generative (joint \(P(x,y)\), trained by counting, features constrained by the generative story) and the second is discriminative (conditional \(P(y\mid x)\), trained by convex optimization, free to use arbitrary overlapping features of the entire input).</p></details>
+<details><summary>An MEMM and a CRF use the identical feature template \(f(x_{1:m}, j, s_{j-1}, s_j)\). What is the argument that the CRF is still the more expressive model?</summary><p>The MEMM's local normalization imposes an extra constraint: each factor must be a proper conditional distribution over the next tag, which is an independence-style assumption beyond the feature template. The verdict: "CRF has weaker independence assumption than MEMMs" — the CRF only normalizes once, globally, letting evidence trade off across the whole sequence (this is what eliminates the label-bias pathology Lafferty et al. identified).</p></details>
+<details><summary>Why can't an HMM use a suffix feature like "current word ends in -ing"?</summary><p>The HMM's generative story only contains steps of the form "tag emits word" (\(P(x_j\mid y_j)\)) and "tag follows tag" (\(P(y_j\mid y_{j-1})\)). A suffix indicator is a function of the word that overlaps with the word-identity feature — there is no step in the story that generates it, and adding it would double-count probability mass. Discriminative models have no story to keep consistent, so the MEMM feature list happily includes ⟨ing⟩.</p></details>
+</div>
+
+<h2>8. Neural sequence labeling: the essential question, answered</h2>
+
+<p>Now we can collect the empirical payoff — and resolve the question planted back in Section 4. The full neural toolkit here (RNNs, LSTMs, bidirectionality) gets its proper development in <a href="14-language-models-rnns.html">Chapter 14</a>; for this chapter you need one sentence of it: a <strong>bidirectional LSTM (BiLSTM)</strong> reads the sentence left-to-right and right-to-left and gives each word a contextual vector \(\mathbf{h}_j\) summarizing the <em>entire</em> sentence from that word's vantage point. That is precisely the "perfect representation" the essential question hypothesized. So: embed the words (initialized with the Word2Vec or GloVe vectors of <a href="12-word-vectors.html">Chapter 12</a> — the standard initialization recipe), run a BiLSTM, put an independent softmax classifier on each position, and you have implemented \(\prod_j P(y_j \mid x_1,\dots,x_n)\) for real. Does it suffice? The results ladder (POS tagging / NER accuracy):</p>
+
+<table>
+<thead><tr><th>Model</th><th>POS</th><th>NER</th></tr></thead>
+<tbody>
+<tr><td>Classic feature-engineered SoTA</td><td>97.3</td><td>91.2</td></tr>
+<tr><td>BiLSTM, random-init embeddings</td><td>96.1</td><td>80.7</td></tr>
+<tr><td>BiLSTM + GloVe</td><td>96.9</td><td>87.0</td></tr>
+<tr><td>BiLSTM + char-CNN (spelling features)</td><td>97.3</td><td>89.4</td></tr>
+<tr><td><strong>BiLSTM + char-CNN + CRF layer</strong></td><td><strong>97.6</strong></td><td><strong>91.2</strong></td></tr>
+</tbody>
+</table>
+
+<p>Read it as a story in four verdicts. Plain BiLSTM: "<strong>BLSTM is not good enough!</strong>" — pretrained embeddings claw back 6.3 NER points (80.7 → 87.0) but the gap to classic CRF-based systems is wide. Add a character-level CNN so the model sees spelling (the same prefix/suffix evidence as the MEMM's ⟨ing⟩ feature, learned rather than hand-listed): "close to previous SoTA," but NER still trails by 1.8. Then bolt a <strong>CRF layer</strong> on top — keep the global normalization and Viterbi decoding of Section 7, but let the BiLSTM compute the scores:</p>
+
+$$v \cdot f(x_1,\dots,x_m,\, j,\, s_{j-1},\, s_j) \;=\; \mathbf{W}^{T}_{s_{j-1}, s_j}\,\mathbf{h}_j,$$
+
+<p>where \(\mathbf{h}_j\) is the LSTM hidden state at position \(j\) (the emission/content evidence) and \(\mathbf{W}_{s_{j-1},s_j}\) is a learned weight vector <em>per tag pair</em> (the transition knowledge — one set of parameters for "what follows what"). Hand-crafted feature templates out, learned features in; the structured model survives unchanged. Verdict four: <strong>97.6 / 91.2 — "Structured models are still useful!"</strong> Even with strong contextual features, explicitly modeling the dependencies <em>between labels</em> buys the last points that per-token classification cannot reach. That is the empirical answer to the essential question, and it's a satisfying one: this BiLSTM-CNN-CRF is the model of “End-to-end Sequence Labeling via Bi-directional LSTM-CNNs-CRF.”</p>
+
+<p>And after the bridge era? Today you would <strong>fine-tune a pretrained Transformer encoder</strong>: BERT (<a href="16-transformers-pretraining.html">Chapter 16</a>) with a token-classification head is the standard recipe, and sequence labeling becomes one fine-tuning script. The CRF idea didn't die — BERT-CRF taggers keep the global decoding layer when well-formed outputs matter (recall: no I-PER after O) — but the heavy lifting moved from structured inference to pretrained representations. Keep the conceptual takeaway anyway: whenever per-position decisions must cohere into a well-formed whole, somebody has to enforce the coherence — a transition matrix, a Viterbi pass, or a very good learned representation.</p>
+
+<h2>9. Where this lives in the canon</h2>
+
+<p>A practical pointer for your reading. In Jurafsky &amp; Martin's <em>Speech and Language Processing</em> (3rd ed. draft, the free canonical NLP textbook), the January 2026 reorganization is telling: the book now leads with <strong>Volume I: Large Language Models</strong>, and sequence labeling for POS and NER lives in <strong>Volume II, Chapter 17</strong>, while <strong>HMMs and Viterbi have moved out of the main text entirely, into Appendix A</strong>. That demotion is itself a lesson in the field's history — and the appendix remains the best free reference for everything in Sections 5–6, with worked Viterbi exposition for tagging. Pair it with Rabiner's tutorial for depth.</p>
+
+<h2>Summary</h2>
+
+<ul>
+<li><strong>Sequence labeling</strong> is structured prediction with one label per token (\(|Y| = |X|\)): POS tagging, NER (via the BIO encoding), information extraction. Outputs are correlated and the output space is exponential, so prediction is a search: \(y^* = \operatorname{argmax}_y p(y\mid x)\).</li>
+<li>POS tagging by the numbers: Penn Treebank has <strong>45 tags</strong>; only ~14% of word types but <strong>55–67% of tokens</strong> are ambiguous; the most-frequent-class baseline scores <strong>92.34%</strong> on WSJ vs ~97% SoTA — and \(0.92^{14} \approx 31\%\) vs \(0.97^{14} \approx 65\%\) at the sentence level shows why those five points matter.</li>
+<li>Per-token classification fails because labels constrain each other (no DT after JJ; no I-PER after O). Sequence models put that knowledge where classifiers can't: in transition structure over the labels.</li>
+<li>The <strong>HMM</strong> is the generative answer: tags form a Markov chain (transitions \(P(y_j\mid y_{j-1})\)), each tag emits its word (emissions \(P(x_j\mid y_j)\)), and MLE training is count-and-normalize. It is Naive Bayes rolled out in time.</li>
+<li><strong>Viterbi</strong> decodes in \(O(mk^2)\) instead of \(O(k^m)\) by tracking, per position, the best path ending in each tag: \(\pi[j,s] = \max_{s'} \pi[j-1,s'] \cdot (\text{local score})\), with backpointers to recover the argmax. Max ⇒ decoding; swap in sum ⇒ forward algorithm ⇒ likelihoods and \(Z(x)\).</li>
+<li>The <strong>CRF</strong> is the discriminative answer: one giant log-linear model over whole sequences, globally normalized over \(|\mathbb{S}|^m\) tag sequences (tractable by the forward algorithm), features free to inspect the entire input, convex conditional-likelihood training. <strong>HMM : CRF :: Naive Bayes : logistic regression</strong>; the in-between MEMM (locally normalized) has strictly stronger independence assumptions and suffers label bias.</li>
+<li>Neural sequence labeling kept the CRF and replaced the features: BiLSTM-CNN-CRF scores \(\mathbf{W}^T_{s_{j-1},s_j}\mathbf{h}_j\) hit 97.6 POS / 91.2 NER — proof that "structured models are still useful." Today the default is fine-tuning BERT (<a href="16-transformers-pretraining.html">Chapter 16</a>), with a CRF layer optionally retained on top.</li>
+</ul>
+
+<div class="checkpoint"><div class="box-title">Check your understanding — chapter capstone</div>
+<details><summary>Encode "Arsène Wenger teaches at USC in California" for NER with BIO tags (types PER, ORG, LOC). What well-formedness constraint does your encoding create, and which models in this chapter can enforce it?</summary><p>Arsène/B-PER Wenger/I-PER teaches/O at/O USC/B-ORG in/O California/B-LOC. Constraint: I-<em>type</em> may only follow B-<em>type</em> or I-<em>type</em> of the same type — e.g., O → I-PER is illegal. Per-token classifiers (including BiLSTM-softmax) cannot enforce it; HMMs, MEMMs, and CRFs can, by giving illegal transitions zero (or very low) score so Viterbi never selects them.</p></details>
+<details><summary>The BiLSTM-CNN tagger already conditions every prediction on the whole sentence. Explain, citing the numbers, why adding a CRF layer still helped — and what assumption the no-CRF model was making.</summary><p>The no-CRF model factorizes \(P(Y\mid X) = \prod_j P(y_j\mid x_{1:n})\): labels conditionally independent given the input. Perfect input features still can't express constraints <em>between output labels</em>. Empirically the gap was real: BLSTM-CNN reached 89.4 NER vs classic SoTA 91.2; adding the CRF layer (global normalization + Viterbi over learned scores \(\mathbf{W}^T_{s_{j-1},s_j}\mathbf{h}_j\)) closed it to 91.2 and pushed POS to 97.6 — "Structured models are still useful!"</p></details>
+<details><summary>You train an HMM and a CRF on the same tagged corpus, then deploy on text where many test words end in "-ization" but never appeared in training. Which model degrades more gracefully and why?</summary><p>The CRF: it can carry suffix features (like the MEMM's ⟨ing⟩ template) that fire on unseen words, so "-ization" still pushes toward NN. The HMM's emission \(P(w\mid y)\) assigns unseen words zero probability under raw MLE (necessitating smoothing) and structurally cannot use sub-word evidence — a word is an atomic symbol to it. This is the features-vs-independence trade in action.</p></details>
+<details><summary>Trace the chapter's whole argument in four sentences: task → failure → two fixes → modern resolution.</summary><p>Sequence labeling assigns one label per token, but labels constrain their neighbors, so the output is a structured object with an exponential space. Independent per-token classification ignores those constraints and leaves measurable accuracy on the table. The generative fix (HMM) and the discriminative fix (CRF) both model label-to-label structure and share Viterbi for decoding, differing exactly as Naive Bayes differs from logistic regression. Neural networks first replaced the hand-built features under the CRF (BiLSTM-CNN-CRF), then pretrained Transformers absorbed most of the structure into the representations — with CRF layers surviving where output well-formedness still has to be guaranteed.</p></details>
+<p>Practice: quiz2 Q5.3 (Markov-model training by counting — Section 5.1 is the template); quiz2 Q2 and Q7(10) rehearse the generative-MLE and Naive-Bayes counting skills this chapter reuses. No solutions ship with these PDFs, so check your arithmetic against this chapter's worked examples.</p>
+</div>
+
+<h2>Going deeper</h2>
+
+<ul>
+<li><strong><a href="https://web.stanford.edu/~jurafsky/slp3/">Jurafsky &amp; Martin, Speech and Language Processing (3rd ed. draft)</a></strong> — Volume II, Chapter 17 ("Sequence Labeling for POS and NER") for the task-level treatment, and <strong>Appendix A</strong> for HMMs and Viterbi worked in full. Free, current (Jan 2026 release), and the canonical reference for everything in this chapter.</li>
+<li><strong><a href="https://www.cs.cmu.edu/~cga/behavior/rabiner1.pdf">Rabiner (1989), "A Tutorial on Hidden Markov Models…"</a></strong> — the three-problems framing (forward, Viterbi, Baum–Welch) with patient worked exposition; still the best deep read on HMMs after four decades.</li>
+<li><strong><a href="https://repository.upenn.edu/entities/publication/c9aea099-b5c8-4fdd-901c-15b6f889e4a7">Lafferty, McCallum &amp; Pereira (2001), "Conditional Random Fields"</a></strong> — short, dense, and the clearest statement of why global normalization matters; read Sections 1–3 and skim the rest.</li>
+<li><strong><a href="https://github.com/jacobeisenstein/gt-nlp-class/blob/master/notes/eisenstein-nlp-notes.pdf">Eisenstein, Introduction to Natural Language Processing (free notes)</a></strong> — the more mathematical complement to SLP3; its structured-prediction chapters give the general framework (of which linear-chain models are the friendly special case).</li>
+<li><strong><a href="https://www.nltk.org/">NLTK</a></strong> — ships POS taggers, tagged corpora (including Penn Treebank samples), and classic algorithms you can poke at interactively; the fastest way to rerun this chapter's ideas on real data, with <a href="https://spacy.io/">spaCy</a> as the production-grade counterpart for NER pipelines.</li>
+</ul>
+
+<p>Next up: we stop labeling sequences and start <em>generating</em> them. <a href="14-language-models-rnns.html">Chapter 14</a> builds language models — n-grams first, then the RNNs and LSTMs whose hidden states this chapter borrowed — and the Markov assumption you met here returns wearing a different hat.</p>
+
+</div>
+</main>
+<script>window.ROOT='../';</script>
+<script src="../assets/nav.js"></script>
+</body>
+</html>

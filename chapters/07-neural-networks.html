@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>7 · Neural Networks &amp; Backprop — Zero to Hero: ML &amp; NLP</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+  onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'\\(',right:'\\)',display:false}]});"></script>
+</head>
+<body>
+<main>
+<div class="content">
+
+<h1>Neural Networks &amp; Backprop</h1>
+<p class="chapter-meta">Part I · ~45 min read · What this chapter assumes: gradients and SGD (Chapters 1–2), logistic regression and softmax (Chapter 3), the overfitting story (Chapter 4), and the idea of a feature map (Chapter 5). · What you'll be able to do after: define a feedforward network formally, derive and run backpropagation by hand in scalar and matrix form, and compute output sizes and parameter counts for any convolutional layer.</p>
+
+<p>Every model you have built so far — linear regression in <a href="02-linear-regression.html">Chapter 2</a>, logistic regression and softmax in <a href="03-linear-classification.html">Chapter 3</a>, even the kernel machines of <a href="05-kernels-svm.html">Chapter 5</a> — made its prediction with a <em>linear</em> function of some features. When the raw features weren't good enough, you fixed it by hand: you added a bigram feature, or you chose a feature map \(\phi\), or you picked a kernel. This chapter is about the single most consequential idea in modern machine learning: <strong>let the model learn the features too.</strong> We will define neural networks, derive backpropagation — the algorithm that makes training them possible — three times in increasing generality, run a complete numeric example through a tiny network, and then meet convolutional networks, the first architecture that bakes <em>knowledge about the input's structure</em> into the function class.</p>
+
+<h2>1. Why linear models hit a wall</h2>
+
+<p>Start with a four-sentence dataset that kills every linear model you know. The task is sentiment classification:</p>
+
+<ul>
+<li>"it was good" → positive</li>
+<li>"it was not good" → negative</li>
+<li>"it was bad" → negative</li>
+<li>"it was not bad" → positive</li>
+</ul>
+
+<p>Suppose your features are unigrams — one feature per word, as in <a href="03-linear-classification.html">Chapter 3</a>. The word "good" appears in a positive and a negative example. So does "bad". So does "not". The punchline, in bold: <strong>with unigram features alone, you can't learn anything from this dataset.</strong> A linear model assigns each word a fixed weight, and no assignment of fixed weights works, because the meaning of "good" flips depending on whether "not" is nearby. The classical fix is to expand the feature set by hand — add bigram features like "not good". But that raises the question that motivates the entire field of deep learning: <em>what if we could learn which features we need to add?</em></p>
+
+<p>The same move fits the recurring four-part recipe for supervised learning: <strong>loss function, representation, optimization, generalization</strong>. Everything in this chapter is a new answer to the <em>representation</em> question — what class of functions should we use? — and a new answer to the <em>optimization</em> question that the new representation forces on us. The loss functions stay exactly the same ones you already know: squared loss for regression, logistic/softmax cross-entropy for classification.</p>
+
+<h2>2. What a neural network is</h2>
+
+<h3>2.1 The intuition: a hidden layer is a bank of logistic regressions</h3>
+
+<p>Here is the friendliest definition. Take your input vector \(\boldsymbol{x} \in \mathbb{R}^d\). Now train not one but \(h\) logistic regression classifiers on it, each with its own weight vector \(\boldsymbol{w}_j\) and bias \(b_j\). Each one outputs a number \(z_j = \sigma(\boldsymbol{w}_j^\top \boldsymbol{x} + b_j)\), where \(\sigma\) is the sigmoid from <a href="03-linear-classification.html">Chapter 3</a>. Each of these little classifiers is called a <strong>neuron</strong>, and the vector \(\boldsymbol{z} = (z_1, \dots, z_h)\) they jointly produce is called the <strong>hidden layer</strong>'s vector of <strong>activations</strong>. The crucial reframing: <em>the activations are a learned feature vector</em>. On top of it sits an ordinary linear model — the <strong>final layer</strong> — which for binary classification is just one more logistic regression \(\sigma(\boldsymbol{v}^\top \boldsymbol{z} + c)\). Stacking the hidden weight vectors into a matrix \(\boldsymbol{W}\) (shape \(h \times d\), one row per neuron) gives the whole model in one line:</p>
+
+$$ f(\boldsymbol{x}) = \sigma\big(\boldsymbol{v}^\top \sigma(\boldsymbol{W}\boldsymbol{x} + \boldsymbol{b}) + c\big), $$
+
+<p>where the inner \(\sigma\) is applied <em>element-wise</em> (each neuron squashes its own pre-activation), and the parameters are \(\theta = (\boldsymbol{W}, \boldsymbol{b}, \boldsymbol{v}, c)\). For multiclass problems you swap the final layer for a softmax with one weight vector per class — and here is the point worth bolding: <strong>only the final layer changes when the task changes</strong>. The feature-learning machinery underneath is task-agnostic. Add more hidden layers, each feeding the next, and you have a <strong>multi-layer perceptron (MLP)</strong>; a practical tip is that making networks <em>deeper</em> (more layers) often helps more than making them <em>wider</em> (more neurons per layer).</p>
+
+<h3>2.2 The general formalism</h3>
+
+<p>Here is the general definition you'll use for derivations. An <strong>L-layer feedforward, fully connected network</strong> is the function</p>
+
+$$ \boldsymbol{f}(\boldsymbol{x}) = \boldsymbol{h}_{\mathsf{L}}\big(\boldsymbol{W}_{\mathsf{L}}\, \boldsymbol{h}_{\mathsf{L}-1}(\boldsymbol{W}_{\mathsf{L}-1} \cdots \boldsymbol{h}_1(\boldsymbol{W}_1 \boldsymbol{x}))\big), $$
+
+<p>with notation worth memorizing because every backprop equation is written in it:</p>
+
+<ul>
+<li>\(d_0 = d, d_1, \dots, d_{\mathsf{L}}\) — the number of neurons in each layer (layer 0 is the input);</li>
+<li>\(\boldsymbol{W}_\ell \in \mathbb{R}^{d_\ell \times d_{\ell-1}}\) — the weight matrix between layer \(\ell-1\) and layer \(\ell\);</li>
+<li>\(\boldsymbol{a}_\ell \in \mathbb{R}^{d_\ell}\) — the <strong>pre-activation</strong> (the "input to layer \(\ell\)");</li>
+<li>\(\boldsymbol{o}_\ell \in \mathbb{R}^{d_\ell}\) — the <strong>output</strong> of layer \(\ell\), after the activation function;</li>
+<li>\(\boldsymbol{h}_\ell\) — the <strong>activation function</strong> at layer \(\ell\), applied element-wise.</li>
+</ul>
+
+<p>The <strong>forward pass</strong> is the recursion</p>
+
+$$ \boldsymbol{o}_0 = \boldsymbol{x}, \qquad \boldsymbol{a}_\ell = \boldsymbol{W}_\ell\, \boldsymbol{o}_{\ell-1}, \qquad \boldsymbol{o}_\ell = \boldsymbol{h}_\ell(\boldsymbol{a}_\ell), \qquad \ell = 1, \dots, \mathsf{L}. $$
+
+<p>In words: each layer takes the previous layer's output, multiplies by a weight matrix (a linear step), then pushes each coordinate through a nonlinearity. Where are the biases? One common convention is a trick: dedicate one neuron per layer with constant activation \(h(a) = 1\); its outgoing weights act as biases. The output neuron often uses the identity \(h(a) = a\) for regression.</p>
+
+<div class="box warning"><div class="box-title">Common confusion</div>
+<p>Different sources use slightly different bookkeeping, and it bites on exams. <strong>Layer counting:</strong> one convention calls one hidden layer plus an output layer a "2-layer network" (so 3 hidden layers + output = "4-layer MLP"); another says "#layers refers to #hidden layers (plus 1 or 2 for input/output)". When a problem says "L-layer", check which convention it means. <strong>Biases:</strong> one convention writes them explicitly (\(\boldsymbol{W}\boldsymbol{x} + \boldsymbol{b}\)); another usually absorbs them via a constant-output neuron. <strong>Superscripts vs subscripts:</strong> one convention writes \(W^{(\ell)}\); another writes \(\boldsymbol{W}_\ell\). The math is identical.</p></div>
+
+<figure>
+<svg viewBox="0 0 540 240" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="arr1" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<text x="55" y="28" font-size="13" fill="#555" text-anchor="middle">input o₀ = x</text>
+<text x="255" y="28" font-size="13" fill="#0f766e" text-anchor="middle">hidden: a₁ = W₁x, o₁ = ReLU(a₁)</text>
+<text x="455" y="28" font-size="13" fill="#555" text-anchor="middle">output: f(x) = a₂ = W₂o₁</text>
+<!-- edges input -> hidden -->
+<line x1="78" y1="75" x2="228" y2="75" stroke="#888" stroke-width="1.5" marker-end="url(#arr1)"/>
+<line x1="76" y1="91" x2="230" y2="159" stroke="#888" stroke-width="1.5" marker-end="url(#arr1)"/>
+<line x1="76" y1="159" x2="230" y2="91" stroke="#888" stroke-width="1.5" marker-end="url(#arr1)"/>
+<line x1="78" y1="175" x2="228" y2="175" stroke="#888" stroke-width="1.5" marker-end="url(#arr1)"/>
+<!-- edges hidden -> output -->
+<line x1="278" y1="83" x2="428" y2="117" stroke="#888" stroke-width="1.5" marker-end="url(#arr1)"/>
+<line x1="278" y1="167" x2="428" y2="133" stroke="#888" stroke-width="1.5" marker-end="url(#arr1)"/>
+<!-- weight labels -->
+<text x="110" y="68" font-size="13" fill="#333">w₁₁ = 1</text>
+<text x="96" y="110" font-size="13" fill="#333">w₂₁ = 2</text>
+<text x="96" y="148" font-size="13" fill="#333">w₁₂ = −1</text>
+<text x="110" y="192" font-size="13" fill="#333">w₂₂ = 1</text>
+<text x="330" y="84" font-size="13" fill="#333">v₁ = 1</text>
+<text x="330" y="172" font-size="13" fill="#333">v₂ = 0.5</text>
+<!-- neurons -->
+<circle cx="55" cy="75" r="23" fill="#f4f1ea" stroke="#999" stroke-width="1.5"/>
+<text x="55" y="80" font-size="14" text-anchor="middle">x₁</text>
+<circle cx="55" cy="175" r="23" fill="#f4f1ea" stroke="#999" stroke-width="1.5"/>
+<text x="55" y="180" font-size="14" text-anchor="middle">x₂</text>
+<circle cx="255" cy="75" r="25" fill="#d9f2ee" stroke="#0f766e" stroke-width="1.5"/>
+<text x="255" y="80" font-size="13" text-anchor="middle">ReLU</text>
+<circle cx="255" cy="175" r="25" fill="#d9f2ee" stroke="#0f766e" stroke-width="1.5"/>
+<text x="255" y="180" font-size="13" text-anchor="middle">ReLU</text>
+<circle cx="455" cy="125" r="25" fill="#f4f1ea" stroke="#999" stroke-width="1.5"/>
+<text x="455" y="130" font-size="13" text-anchor="middle">id</text>
+</svg>
+<figcaption>Figure 1 — The 2–2–1 network used in the worked example of Section 4: two inputs, one hidden layer of two ReLU neurons, one identity output. Edge labels show the actual weights \(W_1 = \begin{pmatrix}1 &amp; -1\\ 2 &amp; 1\end{pmatrix}\), \(W_2 = (1, 0.5)\) we will train.</figcaption>
+</figure>
+
+<h3>2.3 Why the nonlinearity is non-negotiable</h3>
+
+<div class="box mathbox"><div class="box-title">The math</div>
+<p>Work out what happens if you delete the sigmoid between two linear layers:</p>
+$$ \boldsymbol{v}^\top(\boldsymbol{W}\boldsymbol{x} + \boldsymbol{b}) + c = (\boldsymbol{v}^\top \boldsymbol{W})\boldsymbol{x} + (\boldsymbol{v}^\top \boldsymbol{b} + c). $$
+<p>Read the right-hand side: \(\boldsymbol{v}^\top \boldsymbol{W}\) is just some row vector — a new "weight" — and \(\boldsymbol{v}^\top \boldsymbol{b} + c\) is just some scalar — a new "bias". A stack of linear layers, no matter how deep, <em>collapses to a single linear layer</em>. The entire expressive power of a neural network lives in the elementwise nonlinearity sandwiched between the linear maps. This is exactly why quiz-style questions ask whether a 3-hidden-layer network with <em>linear</em> activations can produce a ring-shaped decision boundary: it cannot, because it is still a linear classifier.</p></div>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p><strong>XOR, with actual numbers.</strong> Construct a 2-layer network that solves XOR — the classic dataset a linear classifier provably cannot separate: positives at \((0,1)\) and \((1,0)\), negatives at \((0,0)\) and \((1,1)\). Take two hidden neurons:</p>
+$$ z_1 = \sigma\big(100\,(-x_1 - x_2 + 0.5)\big), \qquad z_2 = \sigma\big(100\,(x_1 + x_2 - 1.5)\big). $$
+<p>The factor 100 saturates the sigmoid so each output is essentially binary. Check each input: \(z_1 \approx 1\) exactly when both inputs are 0 (since \(-0-0+0.5 \gt 0\)), and \(z_2 \approx 1\) exactly when both inputs are 1 (since \(1+1-1.5 \gt 0\)). The final layer outputs \(0.5 - z_1 - z_2\): if either "both-zero" or "both-one" fires, the score drops to \(\approx -0.5\) (negative class); otherwise it stays at \(+0.5\) (positive class). Perfect classification. Here is the whole point: <em>from the perspective of the final linear layer, \(z_1\) and \(z_2\) are new features we've learned.</em></p>
+<p>The same trick replays on the "not good / not bad" dataset from Section 1: with input features (has positive word, has negative word, has "not"), a hidden layer can learn neurons like \(z_1 \approx 1\) iff \(x_1 + x_3 \gt 1.5\) — a "negated positive word" detector — and the final layer just weights these learned detectors \(\pm 10\). Nobody hand-designed a bigram feature; the network invented the equivalent.</p></div>
+
+<h3>2.4 Activation functions and saturation</h3>
+
+<p>Three activation functions cover almost everything you'll meet:</p>
+
+<ul>
+<li><strong>Sigmoid:</strong> \(\sigma(z) = \frac{1}{1+e^{-z}}\), outputs in \((0,1)\);</li>
+<li><strong>Tanh:</strong> \(\tanh(z) = \frac{e^{2z}-1}{e^{2z}+1}\), outputs in \((-1,1)\) — preferred over sigmoid because outputs are centered at zero;</li>
+<li><strong>ReLU:</strong> \(\mathrm{ReLU}(z) = \max(z, 0)\) — very fast to compute, and the default in modern practice.</li>
+</ul>
+
+<p>The only hard requirement is differentiability (we are about to do gradient descent through these). But there's a further property that actually decides which one you use. Look at the sigmoid's graph: it has a roughly linear middle region and two flat tails — call it <strong>saturating</strong>. In a flat region the derivative \(h'(a) \approx 0\). The punchline, in five words: <strong>"gradients depend on \(h'_\ell(\boldsymbol{a}_\ell)\)"</strong> — a fact we will derive, not just assert, in the next section. A saturated neuron passes essentially zero gradient backward, so learning stalls. ReLU is non-saturating for \(a \gt 0\) (its derivative there is exactly 1), which is the main reason it displaced sigmoid in deep networks. Hold that thought.</p>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>A friend stacks five linear layers with no activation functions and is disappointed by the results on XOR. Diagnose the problem in one equation.</summary><p>\(\boldsymbol{v}^\top(\boldsymbol{W}\boldsymbol{x}+\boldsymbol{b})+c = (\boldsymbol{v}^\top\boldsymbol{W})\boldsymbol{x} + (\boldsymbol{v}^\top\boldsymbol{b}+c)\) — composing linear maps gives a linear map, so the five-layer stack is exactly one linear classifier, and XOR is not linearly separable. Any elementwise nonlinearity between layers breaks the collapse.</p></details>
+<details><summary>In the XOR construction, why multiply the pre-activations by 100?</summary><p>To push the sigmoid deep into its saturating tails so each hidden unit outputs essentially 0 or 1 — turning the smooth neuron into a near-binary threshold detector. With small weights the outputs would be mushy values near 0.5 and the final layer's job would be harder.</p></details>
+<details><summary>You move from binary sentiment to 5-class star ratings. Which parts of your MLP change?</summary><p>Only the final layer: replace the single logistic output \(\sigma(\boldsymbol{v}^\top\boldsymbol{z}+c)\) with a softmax over 5 weight vectors \(\boldsymbol{v}_k\) and biases \(c_k\). The hidden layers — the learned feature extractor — are unchanged.</p></details>
+<p>Practice: exam2-practice §1 Q1 (neural-net concepts), quiz2 Q7(4) (which function classes can produce a ring-shaped boundary).</p>
+</div>
+
+<h2>3. Backpropagation</h2>
+
+<p>Here is the centerpiece of the chapter. Training the network means minimizing the usual average loss over the training set,</p>
+
+$$ F(\boldsymbol{W}_1, \dots, \boldsymbol{W}_{\mathsf{L}}) = \frac{1}{n}\sum_{i=1}^n F_i(\boldsymbol{W}_1, \dots, \boldsymbol{W}_{\mathsf{L}}), $$
+
+<p>where \(F_i\) is the loss on example \(i\) — \(\|\boldsymbol{f}(\boldsymbol{x}_i) - \boldsymbol{y}_i\|_2^2\) for regression, or the softmax cross-entropy \(\ln\big(1 + \sum_{k \neq y_i} e^{f_k(\boldsymbol{x}_i) - f_{y_i}(\boldsymbol{x}_i)}\big)\) for classification. How do we minimize it? The answer is two words: <em>apply SGD</em> — the same stochastic gradient descent from <a href="02-linear-regression.html">Chapter 2</a>. (One caveat, developed in <a href="08-training-in-practice.html">Chapter 8</a>: this objective, unlike everything in Chapters 2–5, is <em>non-convex</em>, so initialization and optimizer choices now genuinely matter.) The only missing ingredient is the gradient: we need \(\partial F_i / \partial w\) for <em>every weight in every layer</em>.</p>
+
+<p>Why not just estimate each derivative numerically? There is the finite-difference formula \(\frac{dF(w)}{dw} \approx \frac{F(w+\epsilon)-F(w-\epsilon)}{2\epsilon}\) — correct, but it costs a full forward pass <em>per weight</em>. A network with millions of weights would need millions of forward passes for a single gradient. (Finite differences survive as a <em>debugging</em> tool: hw3 P3.1.5 has you implement exactly this as a gradient checker for your backprop code.)</p>
+
+<div class="box intuition"><div class="box-title">Intuition</div>
+<p>Backprop is "a very efficient way to compute gradients of neural networks using an application of the chain rule (similar to dynamic programming)." Both halves of that sentence matter. <strong>Chain rule:</strong> the loss depends on an early weight only through everything downstream of it, so its derivative is a product of local derivatives along every downstream path. <strong>Dynamic programming:</strong> the paths from layer \(\ell\) to the loss all run <em>through layer \(\ell+1\)</em>, so if you compute gradients starting from the loss and sweep backward, each layer can reuse the work done for the layer after it. One forward pass plus one backward pass — about twice the cost of a single prediction — yields every derivative in the network.</p></div>
+
+<p>The chain rule you need is the multivariate (total-derivative) form: if \(f\) depends on \(w\) through intermediate quantities \(g_1, \dots, g_d\), then</p>
+
+$$ \frac{\partial f}{\partial w} = \sum_{i=1}^d \frac{\partial f}{\partial g_i}\,\frac{\partial g_i}{\partial w}. $$
+
+<p>Sum over <em>all</em> routes from \(w\) to the output, multiplying the local sensitivities along each route.</p>
+
+<h3>3.1 First pass: scalar form</h3>
+
+<p>Set it up as follows: fix one training example, call its loss simply \(F\), and temporarily drop layer subscripts. Picture one weight \(w_{ij}\), connecting neuron \(j\) in one layer (output \(o_j\)) to neuron \(i\) in the next. Neuron \(i\) computes pre-activation \(a_i = \sum_j w_{ij} o_j\) and output \(o_i = h_i(a_i)\), and feeds neurons \(k\) further downstream through weights \(w_{ki}\).</p>
+
+<p>The loss depends on \(w_{ij}\) only through \(a_i\), so</p>
+
+$$ \frac{\partial F}{\partial w_{ij}} = \frac{\partial F}{\partial a_i}\,\frac{\partial a_i}{\partial w_{ij}} = \frac{\partial F}{\partial a_i}\,\frac{\partial (w_{ij}\, o_j)}{\partial w_{ij}} = \frac{\partial F}{\partial a_i}\; o_j. $$
+
+<p>Read it aloud: <strong>the gradient for a weight = (error signal at the neuron it feeds) × (output of the neuron it comes from)</strong>. Everything difficult hides in the error signal \(\partial F / \partial a_i\). But the error signal obeys a recursion. The loss depends on \(a_i\) only through \(o_i = h_i(a_i)\), and depends on \(o_i\) only through the pre-activations \(a_k = \sum_i w_{ki} o_i\) of the next layer:</p>
+
+$$ \frac{\partial F}{\partial a_i} = \frac{\partial F}{\partial o_i}\,\frac{\partial o_i}{\partial a_i} = \left(\sum_k \frac{\partial F}{\partial a_k}\, w_{ki}\right) h_i'(a_i). $$
+
+<p>So if you already know the error signals one layer downstream, you get this layer's by a weighted sum followed by a multiplication with \(h_i'(a_i)\). That is the dynamic program.</p>
+
+<h3>3.2 Second pass: layered form</h3>
+
+<p>Restore the layer subscripts:</p>
+
+$$ \frac{\partial F}{\partial w_{\ell,ij}} = \frac{\partial F}{\partial a_{\ell,i}}\; o_{\ell-1,j}, \qquad
+\frac{\partial F}{\partial a_{\ell,i}} = \left(\sum_k \frac{\partial F}{\partial a_{\ell+1,k}}\, w_{\ell+1,ki}\right) h'_{\ell,i}(a_{\ell,i}). $$
+
+<p>Two features of this equation are worth internalizing. First, the bracketed sum, with \(w_{\ell+1,ki}\) inside it: <em>this is the term that couples layer \(\ell\) to layer \(\ell+1\)</em> — the recursion itself. Second, the \(h'_{\ell,i}(a_{\ell,i})\) factor — picture the ReLU \(h(a) = \max(0, a)\) here: a concrete reminder that an activation function's <em>derivative</em> gates every gradient flowing through it.</p>
+
+<p>The recursion needs a base case at the output layer. For squared loss with label \(y\):</p>
+
+$$ \frac{\partial F}{\partial a_{\mathsf{L},i}} = \frac{\partial\, (h_{\mathsf{L},i}(a_{\mathsf{L},i}) - y)^2}{\partial a_{\mathsf{L},i}} = 2\,\big(h_{\mathsf{L},i}(a_{\mathsf{L},i}) - y\big)\, h'_{\mathsf{L},i}(a_{\mathsf{L},i}). $$
+
+<p>The logistic-loss base case is left as an exercise (try to do it for logistic loss yourself) — it's in the checkpoint below, and hw3 P2 makes you do precisely this for a mini CNN.</p>
+
+<h3>3.3 Third pass: matrix form</h3>
+
+<p>Index gymnastics done, collapse everything into matrices — the form you'd actually implement, and the form that greatly simplifies presentation and implementation:</p>
+
+$$ \frac{\partial F}{\partial \boldsymbol{W}_\ell} = \frac{\partial F}{\partial \boldsymbol{a}_\ell}\; \boldsymbol{o}_{\ell-1}^{\mathrm{T}} \;\in\; \mathbb{R}^{d_\ell \times d_{\ell-1}}, $$
+
+$$ \frac{\partial F}{\partial \boldsymbol{a}_\ell} =
+\begin{cases}
+\left(\boldsymbol{W}_{\ell+1}^{\mathrm{T}}\, \dfrac{\partial F}{\partial \boldsymbol{a}_{\ell+1}}\right) \circ \boldsymbol{h}'_\ell(\boldsymbol{a}_\ell) &amp; \text{if } \ell \lt \mathsf{L}, \\[2ex]
+2\,(\boldsymbol{h}_{\mathsf{L}}(\boldsymbol{a}_{\mathsf{L}}) - \boldsymbol{y}) \circ \boldsymbol{h}'_{\mathsf{L}}(\boldsymbol{a}_{\mathsf{L}}) &amp; \text{if } \ell = \mathsf{L},
+\end{cases} $$
+
+<p>where \(\circ\) is the <strong>Hadamard (element-wise) product</strong>: \(\boldsymbol{v}_1 \circ \boldsymbol{v}_2 = (v_{11}v_{21}, \dots, v_{1d}v_{2d})\). Each symbol earns its place: \(\boldsymbol{W}_{\ell+1}^{\mathrm{T}}\frac{\partial F}{\partial \boldsymbol{a}_{\ell+1}}\) is the matrix version of "sum the downstream error signals weighted by \(w_{\ell+1,ki}\)" (the transpose routes errors <em>backward</em> through the same weights that routed activations forward), and \(\circ\, \boldsymbol{h}'_\ell(\boldsymbol{a}_\ell)\) is the per-neuron gating by the activation derivative.</p>
+
+<p>Verify it yourself — it's worth the effort. Start from the outer-product identity <strong>\(A = \boldsymbol{a}\boldsymbol{b}^{\mathrm{T}}\), \(A_{ij} = a_i b_j\)</strong>. \(\frac{\partial F}{\partial \boldsymbol{a}_\ell}\) is a column of height \(d_\ell\), \(\boldsymbol{o}_{\ell-1}^{\mathrm{T}}\) is a row of width \(d_{\ell-1}\), so their product is a \(d_\ell \times d_{\ell-1}\) matrix — exactly the shape of \(\boldsymbol{W}_\ell\), as it must be (entry \((i,j)\) is \(\frac{\partial F}{\partial a_{\ell,i}} o_{\ell-1,j}\), matching the scalar form). The recursion checks out the same way, sketched in Figure 2.</p>
+
+<figure>
+<svg viewBox="0 0 600 230" xmlns="http://www.w3.org/2000/svg">
+<!-- W^T matrix -->
+<rect x="30" y="70" width="120" height="80" fill="#f4f1ea" stroke="#999" stroke-width="1.5"/>
+<text x="90" y="115" font-size="14" text-anchor="middle">Wᵀ (layer ℓ+1)</text>
+<text x="90" y="62" font-size="13" fill="#0f766e" text-anchor="middle">dℓ₊₁ wide</text>
+<text x="16" y="115" font-size="13" fill="#0f766e" text-anchor="middle" transform="rotate(-90 16 115)">dℓ tall</text>
+<!-- times -->
+<text x="172" y="115" font-size="16" text-anchor="middle">×</text>
+<!-- tall vector -->
+<rect x="190" y="50" width="22" height="120" fill="#d9f2ee" stroke="#0f766e" stroke-width="1.5"/>
+<text x="201" y="190" font-size="13" text-anchor="middle" fill="#0f766e">∂F/∂a (ℓ+1)</text>
+<text x="228" y="115" font-size="13" fill="#555">dℓ₊₁</text>
+<!-- equals -->
+<text x="270" y="115" font-size="16" text-anchor="middle">=</text>
+<!-- result vector -->
+<rect x="288" y="70" width="22" height="80" fill="#f4f1ea" stroke="#999" stroke-width="1.5"/>
+<text x="299" y="170" font-size="13" text-anchor="middle" fill="#555">dℓ</text>
+<!-- hadamard -->
+<text x="340" y="115" font-size="16" text-anchor="middle">∘</text>
+<!-- h' vector -->
+<rect x="360" y="70" width="22" height="80" fill="#d9f2ee" stroke="#0f766e" stroke-width="1.5"/>
+<text x="371" y="170" font-size="13" text-anchor="middle" fill="#0f766e">h′(aℓ)</text>
+<!-- equals -->
+<text x="412" y="115" font-size="16" text-anchor="middle">=</text>
+<!-- final vector -->
+<rect x="430" y="70" width="22" height="80" fill="#d9f2ee" stroke="#0f766e" stroke-width="1.5"/>
+<text x="441" y="170" font-size="13" text-anchor="middle" fill="#0f766e">∂F/∂a (ℓ)</text>
+<text x="441" y="62" font-size="13" fill="#555" text-anchor="middle">dℓ</text>
+<text x="300" y="215" font-size="13" fill="#555" text-anchor="middle">every dimension matches — the "matrix police" check</text>
+</svg>
+<figcaption>Figure 2 — Shape verification of the backward recursion: \(\boldsymbol{W}_{\ell+1}^{\mathrm{T}}\) is \(d_\ell \times d_{\ell+1}\) (since \(\boldsymbol{W}_{\ell+1} \in \mathbb{R}^{d_{\ell+1} \times d_\ell}\)); multiplying the height-\(d_{\ell+1}\) error vector gives a height-\(d_\ell\) vector, which is Hadamard-multiplied entry-by-entry with \(\boldsymbol{h}'_\ell(\boldsymbol{a}_\ell)\), also of height \(d_\ell\).</figcaption>
+</figure>
+
+<div class="box warning"><div class="box-title">Common confusion</div>
+<p>A useful warning: it is easy to get caught by the <em>"matrix police"</em> doing illegal linear-algebra operations. <em>Whenever you see or write a matrix-matrix or matrix-vector product, double check to make sure the dimensions match.</em> Backprop is where this pays off. Three checks to run on any backprop expression before trusting it: (1) \(\frac{\partial F}{\partial \boldsymbol{W}_\ell}\) must have the same shape as \(\boldsymbol{W}_\ell\) (\(d_\ell \times d_{\ell-1}\)) — if your outer product comes out transposed, you wrote \(\boldsymbol{o}_{\ell-1} \frac{\partial F}{\partial \boldsymbol{a}_\ell}^{\mathrm{T}}\) by mistake; (2) the backward recursion needs \(\boldsymbol{W}_{\ell+1}^{\mathrm{T}}\), not \(\boldsymbol{W}_{\ell+1}\) — the un-transposed version doesn't even type-check; (3) \(\circ\) combines two vectors of identical length \(d_\ell\) — if the lengths differ, you grabbed the wrong layer's \(\boldsymbol{a}\).</p></div>
+
+<h3>3.4 The full algorithm</h3>
+
+<p>Assembling everything, here is SGD + backprop in full:</p>
+
+<ol>
+<li><strong>Initialize</strong> \(\boldsymbol{W}_1, \dots, \boldsymbol{W}_{\mathsf{L}}\) randomly. (Why randomly and not at zero? With all-zero weights, every neuron in a layer computes the same thing and receives the same gradient, so they stay identical forever — the <em>symmetry problem</em>. Random initialization breaks the tie; details and He/Xavier schemes in <a href="08-training-in-practice.html">Chapter 8</a>.)</li>
+<li><strong>Repeat:</strong> randomly pick a data point \(i \in [n]\).</li>
+<li><strong>Forward propagation:</strong> for \(\ell = 1, \dots, \mathsf{L}\): compute and <em>store</em> \(\boldsymbol{a}_\ell = \boldsymbol{W}_\ell \boldsymbol{o}_{\ell-1}\) and \(\boldsymbol{o}_\ell = \boldsymbol{h}_\ell(\boldsymbol{a}_\ell)\), with \(\boldsymbol{o}_0 = \boldsymbol{x}_i\).</li>
+<li><strong>Backward propagation:</strong> for \(\ell = \mathsf{L}, \dots, 1\): compute the error signal
+$$ \frac{\partial F_i}{\partial \boldsymbol{a}_\ell} = \begin{cases} \left(\boldsymbol{W}_{\ell+1}^{\mathrm{T}}\, \dfrac{\partial F_i}{\partial \boldsymbol{a}_{\ell+1}}\right) \circ \boldsymbol{h}'_\ell(\boldsymbol{a}_\ell) &amp; \text{if } \ell \lt \mathsf{L} \\[2ex] 2\,(\boldsymbol{h}_{\mathsf{L}}(\boldsymbol{a}_{\mathsf{L}}) - y_i) \circ \boldsymbol{h}'_{\mathsf{L}}(\boldsymbol{a}_{\mathsf{L}}) &amp; \text{if } \ell = \mathsf{L} \end{cases} $$
+and the update
+$$ \boldsymbol{W}_\ell \leftarrow \boldsymbol{W}_\ell - \eta\, \frac{\partial F_i}{\partial \boldsymbol{a}_\ell}\, \boldsymbol{o}_{\ell-1}^{\mathrm{T}}. $$</li>
+</ol>
+
+<div class="box warning"><div class="box-title">Common confusion</div>
+<p>A question lurks right inside the pseudocode: <em>should \(\boldsymbol{W}_\ell\) be overwritten immediately in the last step?</em> The answer is <strong>no</strong> — and this is a known exam trap. The backward recursion at layer \(\ell\) multiplies by \(\boldsymbol{W}_{\ell+1}^{\mathrm{T}}\), and that must be the <em>same</em> \(\boldsymbol{W}_{\ell+1}\) that produced the forward pass you are differentiating. If you overwrite \(\boldsymbol{W}_{\ell+1}\) before computing layer \(\ell\)'s error signal, you are back-propagating through a network that never ran. Correct implementations either compute all error signals first and update at the end, or stash the old weights before updating. You will see this concretely in the worked example below.</p></div>
+
+<p>Two footnotes that connect this pseudocode to real life. First, step 2 picks <em>one</em> example; in practice you average gradients over a <strong>mini-batch</strong> (common sizes are 32–128, with the rule of thumb "batch size such that the batch fits in GPU memory") — the mechanics live in <a href="08-training-in-practice.html">Chapter 8</a>. Second, there is a modular view of the same algorithm: a network is a <em>computation graph</em> of building blocks — Linear blocks, nonlinearity blocks, word-vector lookup blocks, pooling blocks — and backprop is "the chain rule applied through each block." Each block only needs to know how to map output-gradients to input-gradients and parameter-gradients; compose blocks freely and gradients come for free. This is what PyTorch does for us. When you call <code>loss.backward()</code>, the three derivations above are what runs.</p>
+
+<h3>3.5 Vanishing gradients: reading the recursion</h3>
+
+<p>Unroll the recursion from the output back to layer \(\ell\): the error signal picks up one factor of \(\boldsymbol{h}'\) (and one weight matrix) <em>per layer crossed</em>. That product structure is the origin of the <strong>vanishing gradient problem</strong>, and the slogan "gradients depend on \(h'_\ell(a_\ell)\)" is the key to every exam question about it. Concretely: the sigmoid's derivative is \(\sigma'(a) = \sigma(a)(1-\sigma(a))\), which is at most \(1/4\) (at \(a = 0\)) and nearly zero in the saturating tails. Cross 150 sigmoid layers and your gradient carries a factor of at most \((1/4)^{150}\) — numerically zero. Early layers receive no learning signal at all. This is precisely the scenario quiz2 Q3 walks you through: a 152-layer chain network where you derive the recursive gradient expressions, then explain what sigmoid activations do to early-layer gradients. ReLU fixes the <em>shrinking</em> problem — its derivative is exactly 1 for \(a \gt 0\) — but introduces a different failure the same quiz asks about: for \(a \lt 0\) the derivative is exactly 0, so a "dead" ReLU on the path zeroes the gradient outright.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Deep Residual Learning for Image Recognition</strong> (He et al., 2015) — <a href="https://arxiv.org/abs/1512.03385">arXiv</a>. Reformulates each layer to learn a residual \(F(\boldsymbol{x})\) added to an identity skip connection (output \(= F(\boldsymbol{x}) + \boldsymbol{x}\)), curing the degradation problem where deeper <em>plain</em> networks train worse than shallow ones; this enabled 152-layer networks and won ILSVRC 2015. The skip connection gives gradients an identity path through depth — the direct architectural answer to the vanishing \(h'\) products you just derived — and it sits inside every transformer block you will meet in <a href="16-transformers-pretraining.html">Chapter 16</a>.</p></div>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>Backprop is the one algorithm you will literally run every working day: every LLM, every fine-tune, every LoRA adapter is trained by exactly the loop in Section 3.4 (with Adam in place of plain SGD — Chapter 8). It is also one of the most reliably-examined topics: hw3 P2 asks you to hand-derive backprop for a mini CNN (a convolutional net — the weight-sharing twist is in the Section 5 checkpoint), hw3 P3.1 has you implement <code>backward_pass</code> plus a finite-difference gradient checker from scratch, and quiz2 Q3 (15 points) is the layered recursion plus vanishing gradients. Since the practice PDFs ship without solutions, the worked example in the next section — forward, backward, update, every number shown — is your reference for checking your own derivations. The exam-day routine: write the scalar chain rule first, convert to matrix form, then run the Figure-2 shape check before the matrix police do.</p></div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>We left the logistic-loss base case as an exercise. Do it: for a single output unit with identity activation, \(F = \ln(1 + e^{-y a_{\mathsf{L}}})\) with \(y \in \{-1,+1\}\). What is \(\partial F / \partial a_{\mathsf{L}}\)?</summary><p>By the chain rule, \(\frac{\partial F}{\partial a_{\mathsf{L}}} = \frac{-y\, e^{-y a_{\mathsf{L}}}}{1 + e^{-y a_{\mathsf{L}}}} = -y\,\sigma(-y a_{\mathsf{L}}) = -y\,(1 - \sigma(y a_{\mathsf{L}}))\). Sanity check: if the prediction is confidently correct (\(y a_{\mathsf{L}}\) large), \(\sigma(y a_{\mathsf{L}}) \approx 1\) and the gradient is near zero; if confidently wrong, the gradient magnitude approaches 1. This is the same form you need for hw3 P2.1.</p></details>
+<details><summary>In the backward pass, why exactly must the update to \(\boldsymbol{W}_{\ell+1}\) not happen before the error signal at layer \(\ell\) is computed?</summary><p>Because \(\frac{\partial F_i}{\partial \boldsymbol{a}_\ell} = (\boldsymbol{W}_{\ell+1}^{\mathrm{T}} \frac{\partial F_i}{\partial \boldsymbol{a}_{\ell+1}}) \circ \boldsymbol{h}'_\ell(\boldsymbol{a}_\ell)\) is the derivative of the loss <em>of the forward pass that was actually run</em>, which used the old \(\boldsymbol{W}_{\ell+1}\). Substituting the updated matrix computes a gradient of a different (hybrid) function — neither the old network's gradient nor the new one's.</p></details>
+<details><summary>Why does backprop need the forward pass to <em>store</em> all the \(\boldsymbol{a}_\ell\) and \(\boldsymbol{o}_\ell\)?</summary><p>The backward equations consume them: the weight gradient needs \(\boldsymbol{o}_{\ell-1}\) (outer product) and the error recursion needs \(\boldsymbol{h}'_\ell(\boldsymbol{a}_\ell)\) (Hadamard gate). This is also why training uses much more memory than inference — every layer's activations must be kept alive until the backward pass passes through.</p></details>
+<details><summary>A 100-layer network uses sigmoid activations everywhere. Roughly bound the gradient magnitude reaching layer 1, and name the fix ResNet introduced.</summary><p>Each layer contributes a factor \(h'(a) = \sigma(a)(1-\sigma(a)) \le 1/4\), so the error signal shrinks by at least \(4^{-100}\) from the activation derivatives alone — vanishing gradients. ResNet's skip connections (\(\text{output} = F(\boldsymbol{x}) + \boldsymbol{x}\)) give the gradient an identity path that bypasses the multiplicative gauntlet; switching to non-saturating ReLU also removes the \(\le 1/4\) cap for active units.</p></details>
+<p>Practice: hw3 P2 (2.1–2.3, backprop for a mini CNN), hw3 P3.1 (implement backward_pass + gradient checking), quiz2 Q3(a)–(d) (152-layer backprop and vanishing gradients), quiz2 Q7(2).</p>
+</div>
+
+<h2>4. A complete worked example: one SGD step by hand</h2>
+
+<p>Let's run everything from Section 3 through the 2–2–1 network of Figure 1, with every number shown. This is exactly the size of network you face on homework and quizzes (hw3 P2's mini CNN, quiz2 Q3's chain network), and since those practice sets ship with no solutions, treat this as your template for checking your own derivations.</p>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p><strong>Setup.</strong> Input \(\boldsymbol{x} = (1, 2)^{\mathrm{T}}\), label \(y = 1\), squared loss \(F = (f(\boldsymbol{x}) - y)^2\). Hidden activation \(\boldsymbol{h}_1 = \mathrm{ReLU}\) (so \(h'_1(a) = \mathbb{I}[a \gt 0]\)); output activation \(h_2(a) = a\) (identity, so \(h'_2(a) = 1\)). Weights:</p>
+$$ \boldsymbol{W}_1 = \begin{pmatrix} 1 &amp; -1 \\ 2 &amp; 1 \end{pmatrix}, \qquad \boldsymbol{W}_2 = \begin{pmatrix} 1 &amp; 0.5 \end{pmatrix}. $$
+<p><strong>Forward pass.</strong> With \(\boldsymbol{o}_0 = \boldsymbol{x}\):</p>
+$$ \boldsymbol{a}_1 = \boldsymbol{W}_1 \boldsymbol{o}_0 = \begin{pmatrix} 1\cdot 1 + (-1)\cdot 2 \\ 2\cdot 1 + 1\cdot 2 \end{pmatrix} = \begin{pmatrix} -1 \\ 4 \end{pmatrix}, \qquad \boldsymbol{o}_1 = \mathrm{ReLU}(\boldsymbol{a}_1) = \begin{pmatrix} 0 \\ 4 \end{pmatrix}, $$
+$$ a_2 = \boldsymbol{W}_2 \boldsymbol{o}_1 = 1\cdot 0 + 0.5\cdot 4 = 2, \qquad f(\boldsymbol{x}) = o_2 = 2, \qquad F = (2 - 1)^2 = 1. $$
+<p><strong>Backward pass.</strong> Base case at the output (\(\ell = 2\)):</p>
+$$ \frac{\partial F}{\partial a_2} = 2\,(o_2 - y)\, h'_2(a_2) = 2\,(2 - 1)\cdot 1 = 2. $$
+<p>Gradient for \(\boldsymbol{W}_2\) — error signal times upstream outputs (outer product):</p>
+$$ \frac{\partial F}{\partial \boldsymbol{W}_2} = \frac{\partial F}{\partial a_2}\, \boldsymbol{o}_1^{\mathrm{T}} = 2 \cdot \begin{pmatrix} 0 &amp; 4 \end{pmatrix} = \begin{pmatrix} 0 &amp; 8 \end{pmatrix} \in \mathbb{R}^{1 \times 2}. \checkmark $$
+<p>Error signal at the hidden layer — backward through \(\boldsymbol{W}_2^{\mathrm{T}}\), gated by the ReLU derivatives \(\boldsymbol{h}'_1(\boldsymbol{a}_1) = (\mathbb{I}[-1 \gt 0],\, \mathbb{I}[4 \gt 0])^{\mathrm{T}} = (0, 1)^{\mathrm{T}}\):</p>
+$$ \frac{\partial F}{\partial \boldsymbol{a}_1} = \left(\boldsymbol{W}_2^{\mathrm{T}}\, \frac{\partial F}{\partial a_2}\right) \circ \boldsymbol{h}'_1(\boldsymbol{a}_1) = \begin{pmatrix} 1 \\ 0.5 \end{pmatrix} \cdot 2 \;\circ\; \begin{pmatrix} 0 \\ 1 \end{pmatrix} = \begin{pmatrix} 2 \\ 1 \end{pmatrix} \circ \begin{pmatrix} 0 \\ 1 \end{pmatrix} = \begin{pmatrix} 0 \\ 1 \end{pmatrix}. $$
+<p>Gradient for \(\boldsymbol{W}_1\):</p>
+$$ \frac{\partial F}{\partial \boldsymbol{W}_1} = \frac{\partial F}{\partial \boldsymbol{a}_1}\, \boldsymbol{o}_0^{\mathrm{T}} = \begin{pmatrix} 0 \\ 1 \end{pmatrix} \begin{pmatrix} 1 &amp; 2 \end{pmatrix} = \begin{pmatrix} 0 &amp; 0 \\ 1 &amp; 2 \end{pmatrix} \in \mathbb{R}^{2 \times 2}. \checkmark $$
+<p><strong>Update</strong> with learning rate \(\eta = 0.05\):</p>
+$$ \boldsymbol{W}_2 \leftarrow \begin{pmatrix} 1 &amp; 0.5 \end{pmatrix} - 0.05 \begin{pmatrix} 0 &amp; 8 \end{pmatrix} = \begin{pmatrix} 1 &amp; 0.1 \end{pmatrix}, \qquad \boldsymbol{W}_1 \leftarrow \begin{pmatrix} 1 &amp; -1 \\ 2 &amp; 1 \end{pmatrix} - 0.05 \begin{pmatrix} 0 &amp; 0 \\ 1 &amp; 2 \end{pmatrix} = \begin{pmatrix} 1 &amp; -1 \\ 1.95 &amp; 0.9 \end{pmatrix}. $$
+<p><strong>Verify it worked.</strong> Re-run the forward pass with the new weights: \(\boldsymbol{a}_1 = (-1,\, 1.95 + 1.8)^{\mathrm{T}} = (-1, 3.75)^{\mathrm{T}}\), \(\boldsymbol{o}_1 = (0, 3.75)^{\mathrm{T}}\), \(a_2 = 1\cdot 0 + 0.1\cdot 3.75 = 0.375\), so \(F = (0.375 - 1)^2 = 0.390625\). The loss fell from \(1\) to \(\approx 0.39\) in one step.</p></div>
+
+<p>Three things to notice in those numbers, each tying back to a flagged exam emphasis:</p>
+
+<ul>
+<li><strong>The dead ReLU.</strong> Hidden unit 1 had \(a_{1,1} = -1 \lt 0\), so its activation derivative is 0, its error signal is zeroed by the Hadamard gate, and the entire first row of \(\partial F / \partial \boldsymbol{W}_1\) is zero — that unit's incoming weights learn nothing this step. This is "gradients depend on \(h'_\ell(\boldsymbol{a}_\ell)\)" made concrete, and it's the ReLU half of quiz2 Q3(d).</li>
+<li><strong>Old weights in the backward pass.</strong> Computing \(\partial F / \partial \boldsymbol{a}_1\) used \(\boldsymbol{W}_2 = (1, 0.5)\) — the matrix that ran the forward pass — even though we already knew its update. Overwrite first and you'd have multiplied by \((1, 0.1)^{\mathrm{T}}\) instead: a gradient of nothing in particular.</li>
+<li><strong>Error × output, visibly.</strong> The first entry of \(\partial F / \partial \boldsymbol{W}_2\) is 0 purely because \(o_{1,1} = 0\): a weight whose input neuron stayed silent gets no blame, no matter how large the downstream error.</li>
+</ul>
+
+<h2>5. Convolutional neural networks</h2>
+
+<p>This second half of the chapter draws heavily on Stanford's CS231n and trades formal math for empirical intuition (and cat pictures). The question it asks: what should the function class look like when the input is an image?</p>
+
+<h3>5.1 Why fully connected layers are wrong for images</h3>
+
+<p>To a computer, an image is "just a big grid of numbers between [0, 255]" — say \(800 \times 600 \times 3\) for an RGB photo (the gulf between that grid and the concept "cat" is the <strong>semantic gap</strong>). And the grid changes wholesale under viewpoint shifts, illumination, deformation, occlusion, background clutter, and intra-class variation — which is why there's no hand-codable rule and the approach must be data-driven, the same conclusion as Section 1.</p>
+
+<p>The naive move is to flatten: a \(32 \times 32 \times 3\) image becomes a \(3072\)-dimensional vector, and a fully connected layer with 10 outputs needs a \(10 \times 3072\) weight matrix, each output "the result of taking a dot product between a row of \(W\) and the input (a 3072-dimensional dot product)". Now run a devastating thought experiment: <em>shuffle the pixels with a fixed permutation</em>. For a fully connected network the shuffled task is exactly as easy — or rather, exactly as difficult — as the original, because nothing in the architecture knows which pixels are neighbors. A cat photo and its shuffled gray-noise twin are the same problem. Is this okay? It is not: locality is the single most useful fact about images, and the FC function class throws it away. The fix, in the language of the four-part recipe, is to choose <em>a function class with the right inductive bias</em>.</p>
+
+<h3>5.2 The convolution operation</h3>
+
+<p>A <strong>convolution</strong> slides a small <strong>filter</strong> (also called a <strong>kernel</strong>) — a little grid of learnable weights — across the input, computing a dot product at each placement. One placement, one output number.</p>
+
+<figure>
+<svg viewBox="0 0 560 220" xmlns="http://www.w3.org/2000/svg">
+<!-- input grid -->
+<rect x="30" y="30" width="80" height="80" fill="#d9f2ee" stroke="#0f766e" stroke-width="1.5"/>
+<rect x="30" y="30" width="120" height="120" fill="none" stroke="#999" stroke-width="1.5"/>
+<line x1="70" y1="30" x2="70" y2="150" stroke="#999"/><line x1="110" y1="30" x2="110" y2="150" stroke="#999"/>
+<line x1="30" y1="70" x2="150" y2="70" stroke="#999"/><line x1="30" y1="110" x2="150" y2="110" stroke="#999"/>
+<text x="50" y="55" font-size="14" text-anchor="middle">0</text><text x="90" y="55" font-size="14" text-anchor="middle">1</text><text x="130" y="55" font-size="14" text-anchor="middle">2</text>
+<text x="50" y="95" font-size="14" text-anchor="middle">3</text><text x="90" y="95" font-size="14" text-anchor="middle">4</text><text x="130" y="95" font-size="14" text-anchor="middle">5</text>
+<text x="50" y="135" font-size="14" text-anchor="middle">6</text><text x="90" y="135" font-size="14" text-anchor="middle">7</text><text x="130" y="135" font-size="14" text-anchor="middle">8</text>
+<text x="90" y="172" font-size="13" fill="#555" text-anchor="middle">input (3×3)</text>
+<!-- conv symbol -->
+<text x="185" y="96" font-size="18" text-anchor="middle">∗</text>
+<!-- kernel grid -->
+<rect x="215" y="50" width="80" height="80" fill="#f4f1ea" stroke="#999" stroke-width="1.5"/>
+<line x1="255" y1="50" x2="255" y2="130" stroke="#999"/>
+<line x1="215" y1="90" x2="295" y2="90" stroke="#999"/>
+<text x="235" y="75" font-size="14" text-anchor="middle">0</text><text x="275" y="75" font-size="14" text-anchor="middle">1</text>
+<text x="235" y="115" font-size="14" text-anchor="middle">2</text><text x="275" y="115" font-size="14" text-anchor="middle">3</text>
+<text x="255" y="172" font-size="13" fill="#555" text-anchor="middle">filter (2×2)</text>
+<!-- equals -->
+<text x="330" y="96" font-size="18" text-anchor="middle">=</text>
+<!-- output grid -->
+<rect x="360" y="50" width="40" height="40" fill="#d9f2ee" stroke="#0f766e" stroke-width="1.5"/>
+<rect x="360" y="50" width="80" height="80" fill="none" stroke="#999" stroke-width="1.5"/>
+<line x1="400" y1="50" x2="400" y2="130" stroke="#999"/>
+<line x1="360" y1="90" x2="440" y2="90" stroke="#999"/>
+<text x="380" y="75" font-size="14" text-anchor="middle">19</text><text x="420" y="75" font-size="14" text-anchor="middle">25</text>
+<text x="380" y="115" font-size="14" text-anchor="middle">37</text><text x="420" y="115" font-size="14" text-anchor="middle">43</text>
+<text x="400" y="172" font-size="13" fill="#555" text-anchor="middle">output (2×2)</text>
+<text x="280" y="205" font-size="13" fill="#0f766e" text-anchor="middle">highlighted window → 19 = 0·0 + 1·1 + 3·2 + 4·3</text>
+</svg>
+<figcaption>Figure 3 — The 2-D convolution worked out: the 2×2 filter visits each 2×2 window of the input; the highlighted top-left window produces the highlighted output 19.</figcaption>
+</figure>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p><strong>2-D convolution, all four numbers.</strong> Here are all four entries. Filter \(\begin{pmatrix} 0 &amp; 1 \\ 2 &amp; 3 \end{pmatrix}\) on the input of Figure 3, sliding one step at a time:</p>
+$$ 19 = 0\cdot 0 + 1\cdot 1 + 3\cdot 2 + 4\cdot 3, \qquad 25 = 1\cdot 0 + 2\cdot 1 + 4\cdot 2 + 5\cdot 3, $$
+$$ 37 = 3\cdot 0 + 4\cdot 1 + 6\cdot 2 + 7\cdot 3, \qquad 43 = 4\cdot 0 + 5\cdot 1 + 7\cdot 2 + 8\cdot 3. $$
+<p><strong>3-D (multi-channel) convolution.</strong> Real images have channels (RGB), so take an input of size \(3 \times 3 \times 2\) — channel 1 is \(\begin{pmatrix}1 &amp; 2 &amp; 3\\ 4 &amp; 5 &amp; 6\\ 7 &amp; 8 &amp; 9\end{pmatrix}\), channel 2 is the Figure-3 grid — and the filter has a matching \(2 \times 2\) slice per channel: \(\begin{pmatrix}1 &amp; 2\\ 3 &amp; 4\end{pmatrix}\) and \(\begin{pmatrix}0 &amp; 1\\ 2 &amp; 3\end{pmatrix}\). Convolve each channel with its slice, then — the key step — <em>add up the results for the two channels</em>. Top-left output: channel 1 gives \(1\cdot 1 + 2\cdot 2 + 4\cdot 3 + 5\cdot 4 = 37\), channel 2 gives \(19\) (same arithmetic as before), total \(37 + 19 = 56\). The full output is \(\begin{pmatrix}56 &amp; 72\\ 104 &amp; 120\end{pmatrix}\) — note it has depth 1: a multi-channel filter still produces <em>one number per placement</em>.</p></div>
+
+<p>One pedantic footnote worth flagging: what deep-learning libraries call "convolution" is technically <em>cross-correlation</em> (the filter isn't flipped). Nobody cares in practice, since the filter weights are learned either way. And to see why this operation is the right primitive for images: take a \(3 \times 3\) filter with 1s on the diagonal convolved over a handwritten digit — the response map lights up exactly where the image contains diagonal strokes. A filter is a <em>pattern detector</em>, applied everywhere.</p>
+
+<h3>5.3 Convolution layers: activation maps and feature hierarchies</h3>
+
+<p>A <strong>convolution layer</strong> keeps the image as a \(32 \times 32 \times 3\) volume instead of flattening — "preserve spatial structure" — and convolves it with \(K\) learnable filters. Two rules to remember: <strong>filters always extend the full depth of the input volume</strong> (a \(5 \times 5\) filter on a 3-channel input is really \(5 \times 5 \times 3\)), and each placement computes \(\boldsymbol{w}^{\mathrm{T}}\boldsymbol{x} + b\) — here a \(5 \cdot 5 \cdot 3 = 75\)-dimensional dot product plus a bias. Sliding one filter over all spatial positions of the \(32 \times 32\) input yields a \(28 \times 28 \times 1\) <strong>activation map</strong> (we'll verify that 28 in a moment). With 6 filters you get 6 maps, stacked into a "new image" of size \(28 \times 28 \times 6\) — which the next conv layer treats as its input volume, e.g. ten \(5 \times 5 \times 6\) filters producing \(24 \times 24 \times 10\). Note how the filter depth always matches the current input depth.</p>
+
+<p>Why stack? Because depth builds a <strong>feature hierarchy</strong> — the key idea is learning from low-level to high-level features, with Zeiler-and-Fergus-style visualizations as evidence: first-layer filters look like oriented edges and color blobs, middle layers respond to textures and corners, top layers to object-part-like patterns, until a linear classifier can finish the job. Learned features, layered — the Section 2 story with a spatial twist.</p>
+
+<h3>5.4 Stride, padding, and the output-size formula</h3>
+
+<p>Two hyperparameters control the sliding. The <strong>stride</strong> \(S\) is how many pixels the filter jumps per step. Walk a \(3 \times 3\) filter over a \(7 \times 7\) input: at stride 1 you count placements — 1, 2, 3, 4, 5 across the top, five down the side — ⇒ a 5×5 output. At stride 2 the count is three across ⇒ \(3 \times 3\) output. At stride 3? Count "1", "2", then "3?" — the third placement hangs off the edge. <em>Doesn't fit.</em> The general formula, worth memorizing:</p>
+
+$$ \text{output size} = \frac{N - F}{S} + 1, $$
+
+<p>with \(N\) the input's spatial size and \(F\) the filter's: \((7-3)/1 + 1 = 5\); \((7-3)/2 + 1 = 3\); \((7-3)/3 + 1 = 2.33\), a non-integer, hence invalid.</p>
+
+<p><strong>Zero padding</strong> adds a border of \(P\) zeros around the input, mainly so convolutions don't shrink the image. Pad the \(7 \times 7\) input with one ring of zeros and it becomes \(9 \times 9\); applying the formula to the padded size gives \((9-3)/1 + 1 = 7\) — a \(7 \times 7\) output, size preserved. In general the padded formula is</p>
+
+$$ \text{output size} = \frac{N + 2P - F}{S} + 1, $$
+
+<p>and you can check the "same padding" rule: with stride 1 and \(P = (F-1)/2\), the output is \((N + F - 1 - F) + 1 = N\). Hence the common settings \(F=3, P=1\); \(F=5, P=2\); \(F=7, P=3\).</p>
+
+<h3>5.5 Counting parameters — the canonical exam problem</h3>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p><strong>The canonical sizing problem.</strong> Input volume \(32 \times 32 \times 3\); ten \(5 \times 5\) filters with stride 1, pad 2. <em>Output volume?</em> Spatially, \((32 + 2\cdot 2 - 5)/1 + 1 = 32\); depth equals the number of filters; so \(\mathbf{32 \times 32 \times 10}\). <em>Number of parameters?</em> Each filter spans the full input depth and carries one bias: \(5 \cdot 5 \cdot 3 + 1 = 76\); ten filters give \(76 \times 10 = \mathbf{760}\). Notice what does <em>not</em> appear in the count: the input's spatial size. A conv layer's parameter count is independent of image resolution.</p>
+<p>The reference card generalizes: input \(W_1 \times H_1 \times D_1\); hyperparameters \(K\) filters of size \(F \times F\), stride \(S\), padding \(P\); output \(W_2 \times H_2 \times D_2\) with \(W_2 = (W_1 + 2P - F)/S + 1\) (same for \(H_2\)) and \(D_2 = K\); parameters \((F \cdot F \cdot D_1 + 1)\, K\).</p></div>
+
+<p>Why so few parameters? The answer is the claim that organizes the whole section: <strong>a convolutional layer is a special case of a fully connected layer</strong> — weights with <em>sparse connectivity</em> (each output touches only a small window of inputs, its local receptive field) plus <em>parameter sharing</em> (the same filter is reused at every spatial position). The payoff is easy to quantify against the row-vector-times-giant-matrix product it replaces: an FC layer mapping a \(32 \times 32 \times 3\) input to a \(28 \times 28\) map needs \((32 \cdot 32 \cdot 3) \times (28 \cdot 28) \approx 2.4\text{M}\) weights; the conv layer that does it needs \(5 \cdot 5 \cdot 3 = 75\) (both ignoring biases). Thirty-two thousand times fewer parameters, and — recalling <a href="04-generalization.html">Chapter 4</a> — a function class that small and that well-matched to the data generalizes far better than the flattened free-for-all.</p>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>Output-size and parameter-counting questions are about as close to a guaranteed exam item as it gets: exam2-practice §1 Q3 (which filter config maps \(4 \times 6 \times 3\) to \(3 \times 4 \times 8\)), Q4–Q5 (parameter count and final shape of a two-conv-plus-pool network), and quiz2 Q7(3) (a \(10 \times 10 \times 3\) input with five \(3 \times 3\) filters, including whether stride 2 even fits) are all direct applications of the two boxed formulas above. The habit transfers beyond CNNs: budgeting parameters and activation shapes layer-by-layer is exactly how you reason about transformer memory footprints and KV caches in modern LLM work, and the scale charts for the field (training compute for notable models doubling roughly every 5–6 months on a best-fit line) are why nobody gets to skip this arithmetic.</p></div>
+
+<h3>5.6 Pooling</h3>
+
+<p>A <strong>pooling layer</strong> shrinks each activation map to make the representation "smaller and more manageable". It is like a filter, except: it has depth 1 and operates on each activation map independently (so depth is preserved — \(224 \times 224 \times 64\) pools to \(112 \times 112 \times 64\)); it computes a fixed operation — max, average, or L2 norm — instead of a dot product; and consequently it has <strong>no parameters to learn</strong>. A worked example: max-pooling the Figure-3 input \(\begin{pmatrix}0 &amp; 1 &amp; 2\\ 3 &amp; 4 &amp; 5\\ 6 &amp; 7 &amp; 8\end{pmatrix}\) with a \(2 \times 2\) window at stride 1 gives \(\begin{pmatrix}4 &amp; 5\\ 7 &amp; 8\end{pmatrix}\) — top-left entry \(\max\{0, 1, 3, 4\} = 4\). (This example uses stride 1, but \(2 \times 2\) max pooling with stride 2 is the common setting in practice.)</p>
+
+<h3>5.7 The architecture template, and AlexNet</h3>
+
+<p>Every classic CNN compresses into one template:</p>
+
+$$ \text{Input} \to \big[[\text{Conv} \to \text{ReLU}] \times N \to \text{Pool?}\big] \times M \to [\text{FC} \to \text{ReLU}] \times Q \to \text{FC}, $$
+
+<p>with \(N \le 5\), \(Q \le 2\), and \(M\) large. And how are the filters learned? The answer is the punchline of this chapter: <em>essentially the same as fully connected NNs — apply SGD/backpropagation.</em> Nothing in Section 3 changes — a conv layer is just an FC layer with shared, mostly-zero weights, so the same chain rule applies (with gradients for a shared weight summed over every position where it's used — that's the hw3 P2 twist).</p>
+
+<p>The breakthrough that made all this mainstream is <strong>AlexNet</strong> (Krizhevsky, Sutskever &amp; Hinton, 2012): a deep CNN trained on the 1.2 million images of ImageNet across 1000 classes — 60 million parameters, 650,000 neurons, five conv layers (some max-pooled) and three FC layers into a 1000-way softmax — reaching top-5 error of 17.0% on LSVRC-2010, and 15.3% in the ILSVRC-2012 contest against 26.2% for the second-best entry. Read the ingredient list with this chapter's eyes: training was made fast by <em>non-saturating neurons</em> (ReLU — Section 2.4's saturation story) and a GPU implementation of convolution; overfitting in the FC layers was reduced with <em>dropout</em> (a regularizer you'll meet properly in <a href="08-training-in-practice.html">Chapter 8</a>). Every piece is something you can now derive or count.</p>
+
+<h3>5.8 The same trick on text</h3>
+
+<p>The same idea builds a CNN without ever mentioning images, and the construction is worth knowing because it's how convolutions entered NLP. Start from the word-vector classifier (full story in <a href="12-word-vectors.html">Chapter 12</a>): map each word to a learned vector, mean-pool the vectors, classify — the <strong>Deep Averaging Network</strong> of Iyyer et al., 2015 (<a href="https://aclanthology.org/P15-1162.pdf">ACL</a>), which beats Naive Bayes on sentiment despite being a bag of words. Mean pooling destroys word order, so here is something we can do first: train a little network (a linear block with \(d_{in} = 3d\) plus a nonlinearity) that reads a fixed window of 3 consecutive word vectors, run <em>that same network on every window</em> of the sentence, and mean-pool the resulting feature vectors. The punchline: <em>we just created a convolutional neural network.</em> Same recipe as images — local windows, parameter sharing across positions, pooling. The features act like a learned, neural <strong>bag of n-grams</strong>, with one decisive advantage over the discrete n-gram indicators of <a href="11-nlp-text-classification.html">Chapter 11</a>: because windows are built from word <em>vectors</em>, the network generalizes to n-grams it has never seen — and the chance of having seen any exact 3-to-5-word sequence is tiny. What CNNs still can't do is handle long-range order beyond the window; that's the cliffhanger here ("beyond fixed size"), picked up by recurrent networks in <a href="14-language-models-rnns.html">Chapter 14</a>.</p>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Work exam2-practice §1 Q4–Q5 (no solutions are provided, so check against the formulas here): an \(8 \times 8 \times 3\) input → conv with 4 filters of \(3 \times 3\), stride 1, pad 1 → conv with 3 filters of \(2 \times 2\), stride 2, no pad → \(2 \times 2\) max-pool, stride 2. No biases. How many learnable parameters, and what is the final output shape?</summary><p>Layer 1: filters span the input depth, so \(3 \cdot 3 \cdot 3 \cdot 4 = 108\) parameters; output spatial size \((8 + 2 - 3)/1 + 1 = 8\), giving \(8 \times 8 \times 4\). Layer 2: \(2 \cdot 2 \cdot 4 \cdot 3 = 48\) parameters; output \((8 - 2)/2 + 1 = 4\), giving \(4 \times 4 \times 3\). Max-pool: zero parameters; output \((4-2)/2 + 1 = 2\), giving \(\mathbf{2 \times 2 \times 3}\). Total parameters: \(108 + 48 = \mathbf{156}\).</p></details>
+<details><summary>In hw3 P2's mini CNN, the filter \((w_1, w_2)\) is shared across two positions: \(a_1 = x_1 w_1 + x_2 w_2\) and \(a_2 = x_2 w_1 + x_3 w_2\). What does weight sharing change when you derive \(\partial \ell / \partial w_1\)?</summary><p>You must apply the total-derivative chain rule and <em>sum over every position where \(w_1\) is used</em>: \(\frac{\partial \ell}{\partial w_1} = \frac{\partial \ell}{\partial \hat{y}}\big(v_1 H(a_1)\, x_1 + v_2 H(a_2)\, x_2\big)\), where \(H(a) = \mathbb{I}[a \gt 0]\) is the ReLU derivative and \(\frac{\partial \ell}{\partial \hat{y}} = -y\,\sigma(-y\hat{y})\) for the logistic loss (Section 3's checkpoint). One shared weight, two paths to the loss, one summed gradient.</p></details>
+<details><summary>Why does a pooling layer contribute zero to a parameter count, and what happens to the depth of the volume passing through it?</summary><p>Pooling computes a fixed function (max/average/L2) over each window — there is nothing to learn. It operates on each activation map independently, so depth is preserved exactly; only the spatial dimensions shrink.</p></details>
+<details><summary>Explain the pixel-shuffling thought experiment to a friend in two sentences, ending with the word "convolution".</summary><p>If you permute every image in the dataset with the same fixed shuffle, a fully connected network finds the task exactly as hard as before, because it never knew which pixels were adjacent — and that indifference to spatial structure is a wasted, powerful hint. Building locality and translation-reuse directly into the function class is convolution.</p></details>
+<p>Practice: hw3 P2 (mini-CNN backprop), hw3 P3.5 (MLP vs CNN parameter counts and OOD shifts), exam2-practice §1 Q3–Q5, quiz2 Q7(3).</p>
+</div>
+
+<h2>Summary</h2>
+
+<ul>
+<li>A neural network stacks linear maps and elementwise nonlinearities: \(\boldsymbol{a}_\ell = \boldsymbol{W}_\ell \boldsymbol{o}_{\ell-1}\), \(\boldsymbol{o}_\ell = \boldsymbol{h}_\ell(\boldsymbol{a}_\ell)\). The hidden activations are <em>learned features</em>; only the final layer changes across tasks. Without the nonlinearity, the stack collapses to a single linear model.</li>
+<li>Training is the same recipe as ever — pick a loss, minimize by (mini-batch) SGD — but the objective is now non-convex, and the gradient comes from <strong>backpropagation</strong>: the chain rule organized as dynamic programming.</li>
+<li>The three forms to know cold: scalar \(\frac{\partial F}{\partial w_{ij}} = \frac{\partial F}{\partial a_i} o_j\); layered recursion \(\frac{\partial F}{\partial a_{\ell,i}} = (\sum_k \frac{\partial F}{\partial a_{\ell+1,k}} w_{\ell+1,ki})\, h'_{\ell,i}(a_{\ell,i})\); matrix \(\frac{\partial F}{\partial \boldsymbol{W}_\ell} = \frac{\partial F}{\partial \boldsymbol{a}_\ell} \boldsymbol{o}_{\ell-1}^{\mathrm{T}}\) with the \(\boldsymbol{W}_{\ell+1}^{\mathrm{T}}(\cdot) \circ \boldsymbol{h}'_\ell\) recursion. Always run the shape check (outer product is \(d_\ell \times d_{\ell-1}\)).</li>
+<li>Two exam-flagged traps: never overwrite \(\boldsymbol{W}_\ell\) before the backward recursion has consumed it, and remember that <em>gradients depend on \(h'_\ell(\boldsymbol{a}_\ell)\)</em> — saturating sigmoids vanish gradients through depth (\(\sigma' \le 1/4\) per layer); ReLU is non-saturating but can die at \(a \lt 0\); residual connections (ResNet) give gradients an identity path.</li>
+<li>Fully connected layers are the wrong function class for images: they're permutation-invariant over pixels. Convolutions fix this with local receptive fields (sparse connectivity) and parameter sharing — 75 weights where an FC layer needs 2.4M.</li>
+<li>The two formulas that solve every CNN sizing problem: output size \((N + 2P - F)/S + 1\) (with "same" padding \(P = (F-1)/2\) at stride 1), and parameter count \((F \cdot F \cdot D_1 + 1)K\). Canonical instance: \(32 \times 32 \times 3\), ten \(5 \times 5\) filters, stride 1, pad 2 → output \(32 \times 32 \times 10\), 760 parameters. Pooling adds zero parameters and preserves depth.</li>
+<li>CNNs are trained by exactly the same SGD + backprop, with shared-weight gradients summed across positions; AlexNet (60M parameters, ReLU, dropout, GPUs) is the existence proof that this recipe scales.</li>
+<li>The same convolution idea applied to text — one small network slid over every 3-word window, then pooled — yields neural bag-of-n-gram features that generalize to unseen phrases.</li>
+</ul>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Closing drill (quiz2 Q7(3)): a conv layer takes a \(10 \times 10 \times 3\) input with five \(3 \times 3\) filters, stride 1, no padding. Output volume? Parameter count vs the equivalent FC layer? Could you use stride 2?</summary><p>Output: \((10-3)/1 + 1 = 8\), so \(8 \times 8 \times 5\). Conv parameters (no biases): \(3 \cdot 3 \cdot 3 \cdot 5 = 135\). An FC layer computing the same-shaped map would need \((10 \cdot 10 \cdot 3) \times (8 \cdot 8 \cdot 5) = 300 \times 320 = 96{,}000\) weights. Stride 2 gives \((10-3)/2 + 1 = 4.5\) — not an integer, so the filter doesn't fit; you'd need padding.</p></details>
+<details><summary>In one breath: why is backprop cheap when finite differences are not?</summary><p>Finite differences pay one forward pass per parameter. Backprop notices that all gradients share structure — every path from any weight to the loss runs through the layers downstream of it — so a single backward sweep computes every error signal \(\partial F / \partial \boldsymbol{a}_\ell\) once and reuses it for all weights feeding that layer: chain rule plus dynamic programming, total cost about two forward passes.</p></details>
+<details><summary>Your training loss is stuck and you suspect the gradient signal. Name three distinct culprits this chapter equips you to check.</summary><p>(1) Saturated activations: pre-activations deep in sigmoid/tanh tails make \(h' \approx 0\) and gradients vanish — inspect the \(\boldsymbol{a}_\ell\) distributions. (2) Dead ReLUs: units with \(a \lt 0\) everywhere pass exactly zero gradient — check what fraction of activations are zero. (3) A backprop bug — wrong transpose, wrong shape, or weights overwritten mid-backward-pass — which a finite-difference gradient check (hw3 P3.1.5) will catch.</p></details>
+<p>Practice: hw3 P2 and P3 (full MLP/CNN build), exam2-practice §1 Q1, Q3–Q5, quiz2 Q3 and Q7(2)–(4).</p>
+</div>
+
+<h2>Going deeper</h2>
+
+<ul>
+<li><a href="https://xnought.github.io/backprop-explainer/">Backprop Explainer</a> — an interactive demo: watch a ReLU network fit a sine curve while arrows show "the direction the output needs to change to lower loss" at each neuron. The error signal \(\partial F / \partial \boldsymbol{a}_\ell\), animated.</li>
+<li><a href="https://poloclub.github.io/cnn-explainer/">CNN Explainer</a> — an in-browser CNN where you can click any activation-map pixel and see the exact window, filter slices, and channel-summed dot product that produced it. The Section 5.2 arithmetic, live.</li>
+<li><a href="http://cs231n.stanford.edu/">Stanford CS231n</a> — the source this chapter's CNN treatment draws on; its notes flesh out conv-layer mechanics, pooling variants, and architecture case studies.</li>
+<li><a href="https://d2l.ai/">Dive into Deep Learning</a> — free executable notebooks; the source ([Zha+20]) of the 2-D and 3-D convolution worked examples here, with code you can step through for every layer type in this chapter.</li>
+<li><a href="https://www.3blue1brown.com/">3Blue1Brown's neural network series</a> — animated geometric intuition for what the layers, error signals, and gradient steps are doing; the best companion to Section 3 if the index-chasing ever feels mechanical.</li>
+</ul>
+
+</div>
+</main>
+<script>window.ROOT='../';</script>
+<script src="../assets/nav.js"></script>
+</body>
+</html>

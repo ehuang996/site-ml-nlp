@@ -1,0 +1,226 @@
+/* ===== Zero to Hero: Transformers — study site ===== */
+:root {
+  --bg: #fdfcf9;
+  --bg-sidebar: #f4f1ea;
+  --text: #1f2328;
+  --text-muted: #6b7280;
+  --accent: #0f766e;
+  --accent-soft: #d9f2ee;
+  --border: #e5e1d8;
+  --code-bg: #f3f1ec;
+  --intuition-bg: #fef9e7;
+  --intuition-border: #f0d264;
+  --example-bg: #eef6ee;
+  --example-border: #7fb37f;
+  --warning-bg: #fdf0ee;
+  --warning-border: #e08a7d;
+  --project-bg: #e8f4ef;
+  --project-border: #0f766e;
+  --math-bg: #f3f7f4;
+  --sidebar-w: 280px;
+}
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; }
+
+body {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  font-size: 17px;
+  line-height: 1.7;
+  color: var(--text);
+  background: var(--bg);
+}
+
+/* ----- Layout ----- */
+#sidebar {
+  position: fixed;
+  top: 0; left: 0; bottom: 0;
+  width: var(--sidebar-w);
+  overflow-y: auto;
+  background: var(--bg-sidebar);
+  border-right: 1px solid var(--border);
+  padding: 1.5rem 1rem 2rem;
+  font-size: 0.88rem;
+}
+#sidebar .site-title {
+  font-weight: 700;
+  font-size: 1.02rem;
+  margin-bottom: 1.2rem;
+  display: block;
+  color: var(--text);
+  text-decoration: none;
+  line-height: 1.3;
+}
+#sidebar .site-title span { color: var(--accent); }
+#sidebar .part-label {
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-size: 0.68rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  margin: 1.1rem 0 0.3rem;
+}
+#sidebar a.chapter-link {
+  display: block;
+  padding: 0.28rem 0.6rem;
+  border-radius: 6px;
+  color: var(--text);
+  text-decoration: none;
+  margin: 1px 0;
+}
+#sidebar a.chapter-link:hover { background: var(--accent-soft); }
+#sidebar a.chapter-link.active {
+  background: var(--accent);
+  color: #fff;
+  font-weight: 600;
+}
+
+main {
+  margin-left: var(--sidebar-w);
+  padding: 3rem 3rem 5rem;
+  max-width: calc(var(--sidebar-w) + 52rem);
+}
+.content { max-width: 46rem; margin: 0 auto; }
+
+@media (max-width: 900px) {
+  #sidebar { position: static; width: auto; border-right: none; border-bottom: 1px solid var(--border); }
+  main { margin-left: 0; padding: 1.5rem 1.2rem 4rem; }
+}
+
+/* ----- Typography ----- */
+h1 { font-size: 2.1rem; line-height: 1.2; margin: 0 0 0.4rem; letter-spacing: -0.02em; }
+h2 {
+  font-size: 1.45rem; margin-top: 2.8rem; letter-spacing: -0.01em;
+  border-bottom: 2px solid var(--border); padding-bottom: 0.3rem;
+}
+h3 { font-size: 1.15rem; margin-top: 2rem; }
+h4 { font-size: 1rem; margin-top: 1.5rem; }
+.chapter-meta {
+  color: var(--text-muted);
+  font-size: 0.92rem;
+  margin-bottom: 2.2rem;
+}
+a { color: var(--accent); }
+a:hover { text-decoration-thickness: 2px; }
+strong { font-weight: 650; }
+hr { border: none; border-top: 1px solid var(--border); margin: 2.5rem 0; }
+blockquote {
+  margin: 1.2rem 0; padding: 0.1rem 1.2rem;
+  border-left: 3px solid var(--accent);
+  color: #444; background: var(--accent-soft);
+  border-radius: 0 8px 8px 0;
+}
+ul, ol { padding-left: 1.4rem; }
+li { margin: 0.35rem 0; }
+
+/* ----- Code ----- */
+code {
+  font-family: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  font-size: 0.85em;
+  background: var(--code-bg);
+  padding: 0.12em 0.35em;
+  border-radius: 4px;
+}
+pre {
+  background: #23272e;
+  color: #e6e6e6;
+  padding: 1rem 1.2rem;
+  border-radius: 10px;
+  overflow-x: auto;
+  font-size: 0.82rem;
+  line-height: 1.55;
+}
+pre code { background: none; padding: 0; color: inherit; font-size: inherit; }
+
+/* ----- Callout boxes ----- */
+.box { border-radius: 10px; padding: 1rem 1.3rem; margin: 1.5rem 0; border: 1px solid; }
+.box .box-title { font-weight: 700; font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 0.4rem; }
+.box > :last-child { margin-bottom: 0.2rem; }
+.box > .box-title + * { margin-top: 0.2rem; }
+
+.intuition { background: var(--intuition-bg); border-color: var(--intuition-border); }
+.intuition .box-title { color: #8a6d1a; }
+.intuition .box-title::before { content: "💡 "; }
+
+.example { background: var(--example-bg); border-color: var(--example-border); }
+.example .box-title { color: #2e6b2e; }
+.example .box-title::before { content: "🧮 "; }
+
+.warning { background: var(--warning-bg); border-color: var(--warning-border); }
+.warning .box-title { color: #a13e2e; }
+.warning .box-title::before { content: "⚠️ "; }
+
+.project { background: var(--project-bg); border-color: var(--project-border); border-left-width: 4px; }
+.project .box-title { color: var(--accent); }
+.project .box-title::before { content: "🎯 "; }
+
+.mathbox { background: var(--math-bg); border-color: #cfe3d6; }
+.mathbox .box-title { color: var(--accent); }
+.mathbox .box-title::before { content: "📐 "; }
+
+.paper { background: #fff; border-color: var(--border); }
+.paper .box-title { color: var(--text-muted); }
+.paper .box-title::before { content: "📄 "; }
+
+/* ----- Checkpoint (check your understanding) ----- */
+.checkpoint {
+  background: #fff;
+  border: 2px dashed var(--accent);
+  border-radius: 10px;
+  padding: 1rem 1.3rem;
+  margin: 2rem 0;
+}
+.checkpoint .box-title { color: var(--accent); font-weight: 700; font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 0.4rem; }
+.checkpoint .box-title::before { content: "✅ "; }
+.checkpoint details { margin: 0.6rem 0; }
+.checkpoint summary { cursor: pointer; font-weight: 600; color: var(--accent); }
+.checkpoint details > p { margin: 0.5rem 0 0.3rem; padding-left: 1rem; border-left: 2px solid var(--border); }
+
+/* ----- Figures ----- */
+figure { margin: 2rem 0; text-align: center; }
+figure svg { max-width: 100%; height: auto; }
+figcaption { font-size: 0.85rem; color: var(--text-muted); margin-top: 0.6rem; line-height: 1.5; }
+
+/* ----- Tables ----- */
+table { border-collapse: collapse; width: 100%; margin: 1.5rem 0; font-size: 0.9rem; }
+th, td { border: 1px solid var(--border); padding: 0.5rem 0.8rem; text-align: left; vertical-align: top; }
+th { background: var(--bg-sidebar); font-weight: 650; }
+tr:nth-child(even) td { background: #faf9f5; }
+
+/* ----- Prev/next footer nav ----- */
+.page-nav {
+  display: flex; justify-content: space-between; gap: 1rem;
+  margin-top: 4rem; padding-top: 1.5rem; border-top: 1px solid var(--border);
+  font-size: 0.95rem;
+}
+.page-nav a {
+  text-decoration: none; padding: 0.7rem 1rem; border: 1px solid var(--border);
+  border-radius: 10px; max-width: 48%;
+}
+.page-nav a:hover { border-color: var(--accent); background: var(--accent-soft); }
+.page-nav .dir { display: block; font-size: 0.75rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.05em; }
+
+/* ----- Home page cards ----- */
+.card-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin: 1.5rem 0; }
+@media (max-width: 700px) { .card-grid { grid-template-columns: 1fr; } }
+.card {
+  border: 1px solid var(--border); border-radius: 12px; padding: 1.1rem 1.3rem;
+  text-decoration: none; color: var(--text); background: #fff;
+  transition: border-color 0.15s, transform 0.15s;
+  display: block;
+}
+.card:hover { border-color: var(--accent); transform: translateY(-2px); }
+.card .card-num { font-size: 0.75rem; font-weight: 700; color: var(--accent); text-transform: uppercase; letter-spacing: 0.06em; }
+.card h3 { margin: 0.25rem 0 0.4rem; font-size: 1.05rem; }
+.card p { margin: 0; font-size: 0.86rem; color: var(--text-muted); line-height: 1.5; }
+
+.hero-badge {
+  display: inline-block; background: var(--accent-soft); color: var(--accent);
+  font-weight: 700; font-size: 0.78rem; padding: 0.25rem 0.7rem; border-radius: 999px;
+  text-transform: uppercase; letter-spacing: 0.06em; margin-bottom: 1rem;
+}
+
+/* ----- KaTeX sizing ----- */
+.katex { font-size: 1.04em; }
+.katex-display { overflow-x: auto; overflow-y: hidden; padding: 0.3rem 0; }

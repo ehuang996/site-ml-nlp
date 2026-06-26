@@ -1,0 +1,710 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>8 · Training Deep Nets in Practice — Zero to Hero: ML & NLP</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+  onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'\\(',right:'\\)',display:false}]});"></script>
+</head>
+<body>
+<main>
+<div class="content">
+
+<h1>Training Deep Nets in Practice</h1>
+<p class="chapter-meta">Part I · ~55 min read · What this chapter assumes: backpropagation and the neural-network setup from <a href="07-neural-networks.html">Chapter 7</a>, gradient descent and SGD from <a href="02-linear-regression.html">Chapter 2</a>, and the overfitting/regularization vocabulary of <a href="04-generalization.html">Chapter 4</a> · What you'll be able to do after: choose an optimizer and learning-rate schedule and justify the choice, write a complete PyTorch training loop from memory, compute the memory budget of a training run, explain data/tensor/pipeline parallelism and ZeRO, and fine-tune a large model with LoRA on a single GPU.</p>
+
+<p><a href="07-neural-networks.html">Chapter 7</a> ended with a complete recipe in principle: define a network, compute gradients with backprop, take SGD steps. Implement exactly that on a real deep network and one of three things happens: the loss diverges to <code>NaN</code>, the loss sits flat for hours, or training works but takes ten times longer than it should. The gap between "backprop exists" and "my model trains" is filled by a toolbox of engineering ideas — momentum, Adam, warmup, initialization, normalization, dropout, mixed precision, parallelism — and this chapter is that toolbox. The optimization and regularization story builds directly on Chapter 7's backprop derivation; the PyTorch section works through the library hands-on; the scaling section combines the mechanics of distributed training with the field's standard papers.</p>
+
+<h2>1. Optimization in practice: from SGD to AdamW</h2>
+
+<h3>1.1 Mini-batch SGD</h3>
+
+<p>Recall from <a href="02-linear-regression.html">Chapter 2</a> that we minimize an average loss \(F(\boldsymbol{w}) = \frac{1}{n}\sum_{i=1}^n F_i(\boldsymbol{w})\), where \(F_i\) is the loss on the \(i\)-th training example. Plain SGD picks one example at random and steps along its gradient. A <strong>stochastic gradient</strong> is any random vector \(\nabla\tilde F(\boldsymbol{w})\) whose expectation equals the true gradient:</p>
+
+$$
+\mathbb{E}\big[\nabla\tilde F(\boldsymbol{w})\big] = \nabla F(\boldsymbol{w}).
+$$
+
+<p>In words: the estimate is noisy, but it points in the right direction <em>on average</em>, so the noise washes out over many steps. <strong>Mini-batch SGD</strong> reduces the noise by averaging over a randomly sampled batch \(S \subset \{1,\dots,n\}\):</p>
+
+$$
+\nabla\tilde F(\boldsymbol{w}) = \frac{1}{|S|}\sum_{j\in S} \nabla F_j(\boldsymbol{w}).
+$$
+
+<p>Here \(|S|\) is the <strong>batch size</strong>. Common batch sizes are 32, 64, 128, with two further points worth memorizing: with \(S = 1\) you recover plain SGD, and in real life you choose the <em>batch size such that the batch fits in GPU memory</em> — the hardware budget usually decides before theory gets a vote. (Section 5 covers what to do when even batch size 1 doesn't fit.)</p>
+
+<p>Why batches at all? Statistically, averaging \(|S|\) gradients shrinks the variance of the estimate, so you can take larger, more confident steps. Computationally, a batch turns \(|S|\) matrix–vector products into one matrix–matrix product, which GPUs execute at nearly the same cost — batching is almost free parallelism.</p>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>This is a literal exam question (exam2-practice §1 Q2). You train on \(n = 50{,}000\) examples with batch size 50 for 5 epochs (an <strong>epoch</strong> = one full pass through the training data). How many gradient updates happen?</p>
+<p>Each epoch contains \(50{,}000 / 50 = 1{,}000\) batches, hence 1,000 updates. Over 5 epochs: \(5 \times 1{,}000 = 5{,}000\) gradient updates. The distractor answers (50,000; 250,000) come from confusing examples-seen with updates-made — one update consumes a whole batch.</p>
+</div>
+
+<div class="box warning"><div class="box-title">Common confusion</div>
+<p>"Smaller batches mean each step is faster, so total training is fastest with batch size 1." This is a select-all trap on quiz2 Q7(2), and it's false. Tiny batches waste the GPU's parallelism (a batch of 1 and a batch of 64 take nearly the same wall-clock time per step) and give noisier gradients, so you need <em>more</em> steps. Conversely, "bigger batch ⇒ better accuracy" also fails — hw3 P3.2 has you sweep batch sizes \(\{1, 5, 50, 500, 5000\}\) on Fashion-MNIST and observe that the extremes both lose. There is a sweet spot, and in practice it's "as large as fits in memory, then tune the learning rate to match."</p>
+</div>
+
+<h3>1.2 The learning rate, schedules, and warmup</h3>
+
+<p>The <em>Deep Learning</em> book (Goodfellow, Bengio, Courville) puts it bluntly, and it is worth committing to memory:</p>
+
+<blockquote><p>"The learning rate is perhaps the most important hyperparameter. If you have time to tune only one hyperparameter, tune the learning rate."</p></blockquote>
+
+<p>Too large and the loss oscillates or explodes; too small and training crawls and can stall in bad regions. Worse, the <em>right</em> learning rate changes over training: early on you want big steps to cross the bad initial region quickly; late in training you want small steps so the iterates settle into a minimum instead of bouncing around it. That's a <strong>learning-rate schedule</strong>. Three classic decay shapes are common (piecewise-constant steps, exponential decay, polynomial decay); modern large-model practice has converged on a fourth shape with two phases:</p>
+
+<ul>
+<li><strong>Warmup:</strong> increase the learning rate linearly from near zero to its peak over the first few thousand steps. Goyal et al.'s "ImageNet in 1 Hour" paper (<a href="https://arxiv.org/abs/1706.02677">arXiv:1706.02677</a>) introduced gradual warmup to tame large-batch training, along with the <strong>linear scaling rule</strong>: if you multiply the batch size by \(k\), multiply the learning rate by \(k\) (more averaging ⇒ less noise ⇒ a larger step is statistically justified). Warmup matters even more with Adam, whose per-parameter statistics are unreliable in the first steps.</li>
+<li><strong>Cosine decay:</strong> after the peak, decay the rate along a half-cosine to roughly 10% of peak (or to zero). This comes from Loshchilov &amp; Hutter's SGDR paper (<a href="https://arxiv.org/abs/1608.03983">arXiv:1608.03983</a>) — usually used without its "warm restarts" component — and is the default schedule for LLM pretraining.</li>
+</ul>
+
+<figure>
+<svg viewBox="0 0 540 230" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="arr1" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<line x1="55" y1="185" x2="510" y2="185" stroke="#555" stroke-width="1.5" marker-end="url(#arr1)"/>
+<line x1="55" y1="185" x2="55" y2="28" stroke="#555" stroke-width="1.5" marker-end="url(#arr1)"/>
+<text x="430" y="208" font-size="13" fill="#333">training step</text>
+<text x="14" y="50" font-size="13" fill="#333" transform="rotate(-90 22 110)">learning rate</text>
+<line x1="55" y1="60" x2="150" y2="60" stroke="#999" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="60" y="50" font-size="13" fill="#666">peak LR</text>
+<line x1="150" y1="185" x2="150" y2="60" stroke="#999" stroke-width="1" stroke-dasharray="4 3"/>
+<line x1="55" y1="182" x2="150" y2="60" stroke="#0f766e" stroke-width="2.5"/>
+<path d="M150,60 C 255,62 345,168 480,170" fill="none" stroke="#0f766e" stroke-width="2.5"/>
+<line x1="430" y1="170" x2="510" y2="170" stroke="#999" stroke-width="1" stroke-dasharray="4 3"/>
+<text x="392" y="160" font-size="13" fill="#666">~10% of peak</text>
+<text x="68" y="130" font-size="13" fill="#0f766e">linear warmup</text>
+<text x="240" y="110" font-size="13" fill="#0f766e">cosine decay</text>
+</svg>
+<figcaption>Figure 1 — The warmup-then-cosine learning-rate schedule used in most modern pretraining runs: ramp linearly to the peak rate, then anneal along a half-cosine to a small fraction of it.</figcaption>
+</figure>
+
+<h3>1.3 Momentum: remembering where you were going</h3>
+
+<p>SGD's noisy steps zig-zag, especially in narrow "ravines" of the loss surface where the gradient oscillates across the valley instead of pointing along it. <strong>Momentum</strong> fixes this by maintaining a <strong>velocity</strong> — a running blend of past gradients — and stepping along the velocity instead of the raw gradient.</p>
+
+<div class="box intuition"><div class="box-title">Intuition</div>
+<p>The picture, as Murphy's <em>Probabilistic Machine Learning</em> book frames it: momentum lets you <em>"move faster along directions that were previously good, and to slow down along directions where the gradient has suddenly changed, just like a ball rolling downhill."</em> A rolling ball doesn't reverse course the instant the ground wiggles — its accumulated speed smooths over the wiggles while it keeps gathering pace down any long, consistent slope. The velocity vector is that accumulated speed.</p>
+</div>
+
+<div class="box mathbox"><div class="box-title">The math</div>
+<p>Initialize \(\boldsymbol{w}_0\) and velocity \(\boldsymbol{v} = \boldsymbol{0}\). At each step \(t\): estimate a stochastic gradient \(\boldsymbol{g}_t\), then</p>
+$$
+\boldsymbol{v} \leftarrow \alpha\boldsymbol{v} + \boldsymbol{g}_t,
+\qquad
+\boldsymbol{w}_t \leftarrow \boldsymbol{w}_{t-1} - \eta\,\boldsymbol{v},
+$$
+<p>where \(\alpha \in (0,1)\) is the momentum (discount) factor — typically \(0.9\) — and \(\eta\) is the learning rate. Unrolling the first rounds:</p>
+$$
+\boldsymbol{w}_1 = \boldsymbol{w}_0 - \eta\boldsymbol{g}_1, \qquad
+\boldsymbol{w}_2 = \boldsymbol{w}_1 - \alpha\eta\boldsymbol{g}_1 - \eta\boldsymbol{g}_2, \qquad
+\boldsymbol{w}_3 = \boldsymbol{w}_2 - \alpha^2\eta\boldsymbol{g}_1 - \alpha\eta\boldsymbol{g}_2 - \eta\boldsymbol{g}_3.
+$$
+<p>Working out the intermediate velocities explicitly: after round 2, \(\boldsymbol{v} = \alpha\boldsymbol{g}_1 + \boldsymbol{g}_2\); after round 3, \(\boldsymbol{v} = \alpha^2\boldsymbol{g}_1 + \alpha\boldsymbol{g}_2 + \boldsymbol{g}_3\). The velocity is an <strong>exponentially discounted sum of past gradients</strong>: every old gradient is still in there, shrunk by a factor \(\alpha\) per step. This expansion is worth being able to reproduce from scratch.</p>
+</div>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>Take \(\alpha = 0.9\) and suppose the gradient keeps pointing the same way with magnitude 1 (a long consistent slope): \(g_1 = g_2 = g_3 = \cdots = 1\). Then \(v_1 = 1\), \(v_2 = 0.9 + 1 = 1.9\), \(v_3 = 0.81 + 0.9 + 1 = 2.71\), and in the limit \(v_\infty = 1/(1-0.9) = 10\) (a geometric series). So along consistent directions, momentum effectively multiplies your learning rate by up to \(1/(1-\alpha) = 10\times\). Along oscillating directions, successive gradients have opposite signs and cancel inside \(\boldsymbol{v}\) — the zig-zag is damped. One mechanism, both benefits.</p>
+</div>
+
+<p>Sutskever et al. (ICML 2013, <a href="https://proceedings.mlr.press/v28/sutskever13.html">PMLR</a>) showed that momentum plus careful initialization is what made deep and recurrent nets trainable with first-order methods at all. The interactive distill.pub article <a href="https://distill.pub/2017/momentum/">"Why Momentum Really Works"</a> (Goh, 2017) adds an important caveat, which quiz2 Q7(2C) tests: momentum can create its <em>own</em> oscillations — too much \(\alpha\) is harmful. hw3 P3.4 has you sweep \(\alpha \in \{0.1, 0.3, 0.5, 0.7, 0.9\}\) and pick a value empirically.</p>
+
+<h3>1.4 Adaptive learning rates: Adagrad, RMSProp, Adam</h3>
+
+<p>Momentum still uses <em>one</em> learning rate for every parameter. But parameters are not symmetric: an embedding row updated once per epoch and a bias updated every step have wildly different gradient statistics. The fix, in one sentence: <strong>Adagrad</strong> and <strong>RMSProp</strong> scale the learning rate of each parameter based on some moving average of the magnitude of the gradients — parameters with consistently large gradients get their steps shrunk, parameters with small or rare gradients get relatively larger steps.</p>
+
+<p><strong>Adam</strong> (Kingma &amp; Ba, 2014) is the synthesis of both ideas — momentum's first-moment average <em>and</em> RMSProp-style second-moment scaling — and it is, in its AdamW form, the default optimizer for essentially all modern Transformer training.</p>
+
+<div class="box mathbox"><div class="box-title">The math — the full Adam update</div>
+<p>Adam keeps two exponential moving averages (EMAs) <em>per parameter</em>. With gradient \(g_t\) at step \(t\), and defaults \(\beta_1 = 0.9\), \(\beta_2 = 0.999\):</p>
+$$
+m_t = \beta_1 m_{t-1} + (1-\beta_1)\,g_t
+\qquad\text{(first moment: mean of gradients)}
+$$
+$$
+v_t = \beta_2 v_{t-1} + (1-\beta_2)\,g_t^2
+\qquad\text{(second moment: uncentered variance)}
+$$
+<p>Both start at zero, so early in training they are biased toward zero. <strong>Bias correction</strong> divides out exactly how much mass the EMA has accumulated so far:</p>
+$$
+\hat m_t = \frac{m_t}{1-\beta_1^t},
+\qquad
+\hat v_t = \frac{v_t}{1-\beta_2^t}.
+$$
+<p>The update normalizes each coordinate by its own RMS gradient magnitude (\(\epsilon \approx 10^{-8}\) prevents division by zero):</p>
+$$
+\theta_t = \theta_{t-1} - \eta\,\frac{\hat m_t}{\sqrt{\hat v_t} + \epsilon}.
+$$
+<p>Symbol by symbol: \(\theta\) is the parameter, \(\eta\) the learning rate, \(\hat m_t\) the smoothed gradient direction, \(\sqrt{\hat v_t}\) the typical recent gradient size for <em>this</em> coordinate. Because numerator and denominator scale together, each coordinate's step is bounded by roughly \(\eta\) regardless of the raw gradient scale — that robustness is why Adam tolerates the heterogeneous gradients of embeddings and attention layers so well.</p>
+</div>
+
+<div class="box example"><div class="box-title">Worked example — why bias correction matters</div>
+<p>First step, \(t = 1\), gradient \(g_1 = 2\), starting from \(m_0 = v_0 = 0\):</p>
+<p>\(m_1 = 0.9 \cdot 0 + 0.1 \cdot 2 = 0.2\) and \(v_1 = 0.999 \cdot 0 + 0.001 \cdot 4 = 0.004\).</p>
+<p><em>Without</em> correction the step size would be \(\eta \cdot 0.2/\sqrt{0.004} = \eta \cdot 0.2/0.0632 \approx 3.16\,\eta\) — more than triple the intended maximum step, on the very first update, when the model is at its most fragile. <em>With</em> correction: \(\hat m_1 = 0.2/(1-0.9) = 2\), \(\hat v_1 = 0.004/(1-0.999) = 4\), so the step is \(\eta \cdot 2/\sqrt{4} = \eta\). Exactly a unit-scale step. The mismatch arises because \(m\) and \(v\) fill up at different rates (\(0.1\) vs \(0.001\) per step) and \(v\) sits under a square root; bias correction repairs both at once.</p>
+</div>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Adam: A Method for Stochastic Optimization</strong> (Kingma &amp; Ba, 2014) — <a href="https://arxiv.org/abs/1412.6980">arXiv:1412.6980</a>. Combines first- and second-moment EMAs of the gradient with bias correction into a per-parameter adaptive step that is memory-light and robust to gradient rescaling. The starting point for nearly every modern training recipe.</p>
+</div>
+
+<h3>1.5 AdamW: decoupled weight decay</h3>
+
+<p>Here is a subtlety that took the field years to notice. In <a href="04-generalization.html">Chapter 4</a> you learned \(\ell_2\) regularization: add \(\lambda\|\boldsymbol{w}\|^2\) to the loss, which adds \(2\lambda\boldsymbol{w}\) to the gradient and shrinks weights every step ("weight decay"). For SGD, L2-in-the-loss and weight decay are the same thing. <strong>For Adam they are not.</strong> If the decay term rides inside the gradient \(g_t\), it gets divided by \(\sqrt{\hat v_t}\) like everything else — so parameters with large historical gradients receive <em>less</em> decay, which is backwards: regularization strength should not depend on gradient history.</p>
+
+<p>Loshchilov &amp; Hutter's fix, <strong>AdamW</strong>, decouples the decay from the adaptive machinery: compute the Adam step from the pure loss gradient, then shrink the weights directly,</p>
+
+$$
+\theta_t = \theta_{t-1} - \eta\,\frac{\hat m_t}{\sqrt{\hat v_t} + \epsilon} \;-\; \eta\,\lambda\,\theta_{t-1},
+$$
+
+<p>where \(\lambda\) is the weight-decay coefficient applied uniformly to every parameter. This restores Adam's generalization to match SGD-with-momentum on image benchmarks and decouples the best \(\lambda\) from the choice of \(\eta\). When an LLM paper's training section says "AdamW, \(\beta_2 = 0.95\), cosine schedule with warmup," you can now read every word: the lowered \(\beta_2\) makes the second-moment estimate react faster, which large-scale practice found more stable.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Decoupled Weight Decay Regularization</strong> (Loshchilov &amp; Hutter, 2017) — <a href="https://arxiv.org/abs/1711.05101">arXiv:1711.05101</a>. Shows that L2 regularization and weight decay are equivalent for SGD but not for adaptive optimizers, and that decoupling the decay from Adam's update (AdamW) recovers the lost generalization. The "W" in every modern pretraining recipe.</p>
+</div>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>This subsection <em>is</em> the modern pretraining recipe: AdamW + linear warmup + cosine decay is what GPT-style models, LLaMA-style models, and virtually every fine-tuning script you will ever run use, and you'll meet it again in <a href="16-transformers-pretraining.html">Chapter 16</a>. It is also the densest practice cluster around: hw3 P3.2 (batch-size sweep), hw3 P3.4 (momentum sweep), exam2-practice §1 Q2 (counting gradient updates), and quiz2 Q7(2) (batch size / momentum / early-stopping true-false traps). And remember the Goodfellow quote: if a question asks which hyperparameter to tune first, the answer is the learning rate.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>What property makes a mini-batch gradient a legitimate substitute for the full gradient, and what does increasing the batch size buy you?</summary><p>Unbiasedness: \(\mathbb{E}[\nabla\tilde F(\boldsymbol{w})] = \nabla F(\boldsymbol{w})\), so steps are correct on average. A larger batch reduces the variance of the estimate (averaging), allowing larger learning rates per the linear scaling rule — but costs more memory per step, which is why the practical rule is to pick the batch size that fits in GPU memory.</p></details>
+<details><summary>With momentum factor \(\alpha\) and gradients \(g_1, g_2, g_3\), what is the velocity after three steps?</summary><p>\(v = \alpha^2 g_1 + \alpha g_2 + g_3\) — the exponentially discounted sum worked out above. Each new gradient enters at full weight; everything older decays by \(\alpha\) per round.</p></details>
+<details><summary>Adam already adapts the step per parameter. Why does it still need warmup and bias correction?</summary><p>Both fix the same disease at different timescales: early in training \(v_t\) is estimated from very few samples, so the denominator \(\sqrt{\hat v_t}\) is unreliable. Bias correction fixes the deterministic zero-initialization bias exactly; warmup additionally keeps steps small while the moment estimates accumulate enough samples to be trustworthy.</p></details>
+<details><summary>Why is L2-in-the-loss not equivalent to weight decay under Adam?</summary><p>The L2 gradient term \(2\lambda\theta\) passes through Adam's division by \(\sqrt{\hat v_t}\), so coordinates with large historical gradients are decayed less. AdamW applies the decay \(-\eta\lambda\theta\) outside the adaptive update so every weight decays at the same rate.</p></details>
+<p>Practice: hw3 P3.2 (3.2.1–3.2.3), hw3 P3.4; exam2-practice §1 Q2; quiz2 Q7(2).</p>
+</div>
+
+<h2>2. Keeping gradients healthy: initialization, normalization, clipping</h2>
+
+<p>The optimizer chooses how to follow the gradient; this section is about making sure there is a usable gradient to follow. Recall the backprop recursion from <a href="07-neural-networks.html">Chapter 7</a>: the error signal at layer \(\ell\) is the next layer's signal multiplied by \(\boldsymbol{W}_{\ell+1}^{\mathrm{T}}\) and gated elementwise by \(\boldsymbol{h}'_\ell(\boldsymbol{a}_\ell)\). A product of many such factors can shrink to nothing (vanishing gradients) or blow up (exploding gradients). Initialization, normalization, and clipping are the three standard defenses.</p>
+
+<h3>2.1 Initialization and symmetry breaking</h3>
+
+<p>Start with the first point: for <em>convex</em> problems, initialization doesn't matter — you could start at zero, as we did for linear models. For the non-convex landscapes of neural nets, it can decide which valley you end up in. And there is a sharper problem: <strong>all-zeros initialization is broken</strong>, because the gradients for all weights in a layer will be the same. Every neuron in a layer then computes the identical function, receives the identical gradient, and stays identical forever — the layer behaves as if it had one neuron. This is the <strong>symmetry problem</strong>; the fix is random initialization.</p>
+
+<p>But random with what variance? Too large and activations saturate or explode through depth; too small and signals fade to zero. The classical answers keep the variance of activations (and gradients) roughly constant from layer to layer. For a linear map \(y = \boldsymbol{w}^{\mathrm{T}}\boldsymbol{x}\) summing over <code>fan_in</code> inputs, \(\mathrm{Var}(y) = \text{fan\_in} \cdot \mathrm{Var}(w)\,\mathrm{Var}(x)\), so you want \(\mathrm{Var}(w) \approx 1/\text{fan\_in}\):</p>
+
+<ul>
+<li><strong>Xavier/Glorot initialization</strong> (Glorot &amp; Bengio, AISTATS 2010, <a href="https://proceedings.mlr.press/v9/glorot10a.html">PMLR</a>), for symmetric activations like tanh: \(\mathrm{Var}(w) = \dfrac{2}{\text{fan\_in} + \text{fan\_out}}\) — a compromise that protects both the forward pass (fan-in) and the backward pass (fan-out).</li>
+<li><strong>He/Kaiming initialization</strong> (He et al., 2015, <a href="https://arxiv.org/abs/1502.01852">arXiv:1502.01852</a>), for ReLU: \(\mathrm{Var}(w) = \dfrac{2}{\text{fan\_in}}\). The extra factor of 2 compensates for ReLU zeroing out half its inputs, which halves the variance at every layer.</li>
+</ul>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>A ReLU layer with \(\text{fan\_in} = 100\) inputs and \(\text{fan\_out} = 100\) outputs. He init: \(\mathrm{Var}(w) = 2/100 = 0.02\), i.e. standard deviation \(\sqrt{0.02} \approx 0.141\). Xavier would give \(\mathrm{Var}(w) = 2/200 = 0.01\), std \(= 0.1\). Small-looking difference — but raised to the 50th power across a 50-layer ReLU stack, Xavier's missing factor of 2 per layer shrinks activation variance by \(2^{-50}\approx 10^{-15}\): the difference between a network that trains and one whose deep layers receive numerically zero signal. In PyTorch this is one line: <code>init.kaiming_uniform_(w, mode='fan_in', nonlinearity='relu')</code> — exactly the call the custom-module example uses in Section 4.</p>
+</div>
+
+<h3>2.2 Batch norm vs layer norm</h3>
+
+<p>The one-line idea behind <strong>batch normalization</strong>: normalize the inputs of each layer over the mini-batch to zero-mean and unit-variance (as in HW1's feature standardization), but applied <em>inside</em> the network and recomputed at every layer, every step. Concretely, <strong>BatchNorm</strong> (Ioffe &amp; Szegedy, 2015, <a href="https://arxiv.org/abs/1502.03167">arXiv:1502.03167</a>) computes the mean \(\mu\) and variance \(\sigma^2\) of each feature <em>across the examples in the batch</em>, normalizes \(\hat x = (x - \mu)/\sqrt{\sigma^2 + \epsilon}\), then applies a learned scale and shift \(\gamma\hat x + \beta\) so the network keeps its expressive power. Benefits: much higher usable learning rates and less sensitivity to initialization. (The original "internal covariate shift" explanation is now considered wrong — Santurkar et al., <a href="https://arxiv.org/abs/1805.11604">arXiv:1805.11604</a>, showed the real benefit is a smoother optimization landscape. The method works; the original story doesn't.)</p>
+
+<p>BatchNorm has practical pathologies: at test time there is no batch, so it switches to running averages collected during training (train and eval behavior <em>differ</em> — a classic bug source); it degrades with small per-device batches; and it's awkward for variable-length text. <strong>LayerNorm</strong> (Ba, Kiros &amp; Hinton, 2016, <a href="https://arxiv.org/abs/1607.06450">arXiv:1607.06450</a>) fixes all three by normalizing <em>across the feature dimension of each individual example</em>: no batch coupling, no running statistics, identical train/test behavior, works at batch size 1 and any sequence length. That is why Transformers (<a href="16-transformers-pretraining.html">Chapter 16</a>) use LayerNorm everywhere while CNNs historically used BatchNorm.</p>
+
+<div class="box warning"><div class="box-title">Common confusion</div>
+<p>The two norms differ only in <em>which axis they average over</em>: BatchNorm averages one feature over the batch; LayerNorm averages all the features of one example. A memory hook: <strong>Batch</strong>Norm needs a <strong>batch</strong> to compute statistics; LayerNorm doesn't. This also explains the PyTorch <code>model.train()</code> / <code>model.eval()</code> pair in Section 4: BatchNorm (and dropout) behave differently in the two modes, and forgetting to call <code>eval()</code> before validation silently corrupts your numbers.</p>
+</div>
+
+<h3>2.3 Gradient clipping</h3>
+
+<p>Loss landscapes contain occasional cliffs — regions where the gradient is enormous. One such step can catapult parameters into a divergent region and destroy hours of training. The standard fix is <strong>gradient norm clipping</strong>, from Pascanu, Mikolov &amp; Bengio's analysis of exploding/vanishing gradients in recurrent nets (<a href="https://arxiv.org/abs/1211.5063">arXiv:1211.5063</a> — a paper you'll meet again with RNNs in <a href="14-language-models-rnns.html">Chapter 14</a>): compute the global norm \(\|\boldsymbol{g}\|\) of all gradients stacked together; if \(\|\boldsymbol{g}\| \gt c\), rescale \(\boldsymbol{g} \leftarrow c\,\boldsymbol{g}/\|\boldsymbol{g}\|\). The direction is preserved; only the step length is capped. Typical \(c = 1.0\) for Transformer training.</p>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>Suppose the full gradient vector is \(\boldsymbol{g} = (3, 4)\), so \(\|\boldsymbol{g}\| = \sqrt{9+16} = 5\), and the clip threshold is \(c = 1\). Since \(5 \gt 1\), rescale by \(c/\|\boldsymbol{g}\| = 0.2\): the clipped gradient is \((0.6, 0.8)\) — same direction, norm exactly 1. A gradient with norm 0.7 would pass through untouched. Monitoring how often clipping fires is a standard health check: if it triggers constantly, your learning rate is too high or your data has a problem.</p>
+</div>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>quiz2 Q3 is a 15-point guided tour of exactly this section's failure modes: backprop through a 152-layer chain, the range of the sigmoid derivative, why early layers see vanishing gradients, and when ReLU gradients are exactly zero — it's the \(\circ\,\boldsymbol{h}'_\ell(\boldsymbol{a}_\ell)\) factor from Chapter 7's recursion, weaponized. And quiz2 Q7(2D) asks what happens if you scale all weights by 10 (hint: think about what that does to pre-activations and saturation). In modern practice, every LLM run logs its gradient norm, and a "loss spike" post-mortem almost always starts with that plot.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Why exactly does all-zeros initialization fail for a hidden layer but work fine for logistic regression?</summary><p>Logistic regression is convex with a single (vector) parameter — zero is just a starting point. In a hidden layer, identical weights make every neuron compute the same output and receive the same gradient, so they remain identical forever: the symmetry is never broken and the layer's effective width is 1. Random initialization breaks the tie.</p></details>
+<details><summary>Where does the factor of 2 in He initialization come from?</summary><p>ReLU zeroes the negative half of its (roughly symmetric) input distribution, cutting the variance of its output in half at each layer. Doubling the weight variance to \(2/\text{fan\_in}\) compensates exactly, keeping activation variance constant through depth.</p></details>
+<details><summary>Your Transformer trains fine but a colleague's BatchNorm version of it keeps misbehaving. Give two structural reasons.</summary><p>(1) Text batches have variable lengths and per-device batches are often tiny, so batch statistics are noisy or ill-defined; (2) BatchNorm's train/eval discrepancy (batch stats vs running averages) adds a failure mode LayerNorm simply doesn't have. LayerNorm normalizes within each token's feature vector, independent of the batch.</p></details>
+<p>Practice: quiz2 Q3(a)–(d) (vanishing gradients), quiz2 Q7(2).</p>
+</div>
+
+<h2>3. Regularization in practice</h2>
+
+<p>Neural nets are powerful enough to memorize their training sets, so <a href="04-generalization.html">Chapter 4</a>'s overfitting worry returns with force. Here is the practical arsenal, in order.</p>
+
+<p><strong>Data augmentation.</strong> The best way to prevent overfitting is to get more samples. When you can't, <em>exploit prior knowledge to add more training data</em>: one butterfly photo maps to six label-preserving variants (affine distortion, noise, elastic deformation, horizontal flip, random translation, hue shift). You are encoding invariances you know the task has.</p>
+
+<p><strong>\(\ell_2\) regularization.</strong> Exactly as in Chapter 4, but summed over every weight in the network:</p>
+
+$$
+G(\boldsymbol{W}_1, \dots, \boldsymbol{W}_{\mathsf{L}}) = F(\boldsymbol{W}_1, \dots, \boldsymbol{W}_{\mathsf{L}}) + \lambda \sum_{\text{all weights } w} w^2 ,
+$$
+
+<p>where \(F\) is the training loss and \(\lambda\) trades data fit against weight magnitude. (And as Section 1.5 warned: with Adam, implement this as AdamW's decoupled decay, not as a loss term.)</p>
+
+<p><strong>Dropout.</strong> During each training iteration, <em>independently delete each neuron</em> with some fixed probability (0.1 is a common choice) — zero its output and all its edges — and train the surviving subnetwork. At test time, nothing is dropped. It is very effective and popular in practice. The interpretation from Srivastava et al.'s JMLR paper: since a neuron can't rely on any particular partner existing, co-adapted fragile features are broken up, and you are implicitly training an exponential ensemble of \(2^n\) weight-sharing subnetworks whose predictions get averaged at test time.</p>
+
+<div class="box example"><div class="box-title">Worked example — inverted dropout's scaling</div>
+<p>Drop probability 0.1 means keep probability \(p = 0.9\). Suppose a neuron's activation is 2.0. If we drop during training but do nothing at test time, the next layer sees an expected input of \(0.9 \times 2.0 = 1.8\) during training but 2.0 at test — a systematic mismatch. <strong>Inverted dropout</strong> (the modern implementation, used by <code>nn.Dropout</code>) divides surviving activations by \(p\) during training: the neuron outputs \(2.0/0.9 \approx 2.22\) when kept, 0 when dropped, so the training-time expectation is \(0.9 \times 2.22 = 2.0\) — exactly matching test time, where dropout does nothing at all.</p>
+</div>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Dropout: A Simple Way to Prevent Neural Networks from Overfitting</strong> (Srivastava et al., 2014) — <a href="https://jmlr.org/papers/v15/srivastava14a.html">JMLR 15(56)</a>. Randomly dropping units during training prevents co-adaptation and approximates averaging an exponential ensemble of subnetworks. It powered AlexNet's fully connected layers and still appears (at rate ~0.1) in Transformer blocks, though web-scale single-epoch pretraining has reduced its importance.</p>
+</div>
+
+<p><strong>Early stopping.</strong> Stop training when the performance on the validation set stops improving. The classic picture: training loss decreases monotonically toward zero while validation loss falls, flattens, then creeps back up — and the stopping point sits at the validation minimum. Mechanically: evaluate every interval, keep the best checkpoint, stop after a <em>patience</em> budget of evaluations without improvement, restore the best weights. hw3 P3.3 has you run exactly this on Fashion-MNIST and asks the trick question: what's the risk of setting patience too small? (You stop on noise — a temporary validation plateau — and miss later improvement.)</p>
+
+<p>This section closes with a set of <strong>open mysteries</strong>: Why are certain architectures better for certain problems? Why do gradient methods work on these wildly non-convex objectives? Why do deep networks generalize despite having the capacity to overfit easily? What implicit regularization do gradient methods provide? This chapter's toolbox is empirically validated but theoretically half-understood — you already met a piece of the implicit-regularization mystery in hw2 P3.3, where unregularized SGD mysteriously matched ridge regression.</p>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>Two of the four regularizers here are also <em>switches you must remember to flip</em>: dropout and BatchNorm are why <code>model.train()</code> vs <code>model.eval()</code> exists in PyTorch, and forgetting <code>eval()</code> is the single most common bug in homework. On exams, early stopping is a reliable select-all item (quiz2 Q7(2B): it may worsen <em>training</em> accuracy while improving <em>test</em> accuracy — true). In LLM practice the emphasis inverts: pretraining on web-scale data for one epoch rarely overfits, so dropout is often off, and "early stopping" reappears as checkpoint selection during fine-tuning — which is where you'll actually use it as a researcher.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Dropout deletes neurons randomly — why does that <em>help</em> rather than just add noise?</summary><p>It prevents co-adaptation (no feature can depend on a specific partner feature being present), forcing redundant, individually useful features; and it implicitly trains an ensemble of \(2^n\) subnetworks sharing weights, whose test-time average is approximated by the full network with inverted-dropout scaling. It is only applied during training.</p></details>
+<details><summary>Why can early stopping improve test accuracy while hurting training accuracy?</summary><p>Continued training keeps reducing training loss by fitting noise; stopping at the validation minimum halts before that memorization phase, accepting higher training loss in exchange for better generalization. It acts as regularization by limiting how far parameters travel from initialization.</p></details>
+<details><summary>You double your augmented dataset by adding horizontally flipped images. For which task could this be harmful?</summary><p>Any task where the flip changes the label — e.g. classifying text characters or distinguishing left from right hands. Augmentation encodes an invariance assumption; it only helps when the task actually has that invariance.</p></details>
+<p>Practice: hw3 P3.3 (early stopping); quiz2 Q7(2B); hw2 P3.3 (implicit regularization of SGD).</p>
+</div>
+
+<h2>4. PyTorch: the training loop you'll actually write</h2>
+
+<p>Everything so far has been math; now we make it executable. PyTorch's API has <strong>three levels of abstraction</strong>, and the cleanest way to learn them is to implement the <em>same</em> two-layer network three times, removing boilerplate at each level:</p>
+
+<ol>
+<li><strong>Tensors</strong> — the data: multi-dimensional arrays, just like numpy arrays, but they can run on GPU.</li>
+<li><strong>Autograd</strong> — automatic differentiation on tensors.</li>
+<li><strong>Module</strong> — neural-network layers and models.</li>
+</ol>
+
+<h3>4.1 Level 1 — raw tensors, gradients by hand</h3>
+
+<p>A running example: a two-layer ReLU regression network with batch size \(N = 64\), input dimension 1000, hidden dimension 100, output dimension 10, trained for 500 steps with learning rate \(10^{-6}\). At this level <em>you</em> are the autograd engine — the backward pass is the matrix backprop of <a href="07-neural-networks.html">Chapter 7</a>, transcribed line by line:</p>
+
+<pre><code>import torch
+
+dtype = torch.float32
+device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+N, D_in, H, D_out = 64, 1000, 100, 10
+
+x = torch.randn(N, D_in, device=device, dtype=dtype)
+y = torch.randn(N, D_out, device=device, dtype=dtype)
+
+w1 = torch.randn(D_in, H, device=device, dtype=dtype)
+w2 = torch.randn(H, D_out, device=device, dtype=dtype)
+
+learning_rate = 1e-6
+
+for t in range(500):
+    # Forward Pass
+    h = x @ w1
+    h_relu = h.clamp(min=0)
+    y_pred = h_relu @ w2
+
+    # Compute Loss
+    loss = (y_pred - y).pow(2).sum().item()
+
+    # Backward Pass
+    grad_y_pred = 2.0 * (y_pred - y)
+    grad_w2 = h_relu.t() @ grad_y_pred
+    grad_h_relu = grad_y_pred @ w2.t()
+    grad_h = grad_h_relu.clone()
+    grad_h[h &lt; 0] = 0
+    grad_w1 = x.t() @ grad_h
+
+    # Update Weights
+    w1 -= learning_rate * grad_w1
+    w2 -= learning_rate * grad_w2</code></pre>
+
+<p>Read the backward block against Chapter 7's equations: <code>grad_y_pred</code> is \(\partial L/\partial \hat y = 2(\hat y - y)\) (the squared-loss base case), the transposed matmuls are the \(\boldsymbol{W}^{\mathrm{T}}\)-propagation, and <code>grad_h[h &lt; 0] = 0</code> is the Hadamard product with \(h'(\boldsymbol{a}) = \mathbf{1}[a \gt 0]\) — the ReLU gate. This is exactly what hw3 P3.1 makes you implement from scratch (linear layer, ReLU, backward pass, mini-batch SGD), plus a finite-difference gradient checker to verify it.</p>
+
+<h3>4.2 Level 2 — autograd</h3>
+
+<p>Manual gradients are slow to write and hopeless for complex models. Setting <code>requires_grad=True</code> on a tensor tells PyTorch to record every operation performed on it into a <strong>dynamic computational graph</strong>: nodes are tensors, edges are functions, and each operation's output carries a <code>grad_fn</code> pointer back to its inputs (leaf tensors have <code>grad_fn=None</code>). The graph is built forward as your Python executes — "define-by-run" — and destroyed during the backward pass. The whole hand-written backward block collapses to one line:</p>
+
+<pre><code>w1 = torch.randn(D_in, H, device=device,
+                 dtype=dtype, requires_grad=True)
+w2 = torch.randn(H, D_out, device=device,
+                 dtype=dtype, requires_grad=True)
+
+learning_rate = 1e-6
+
+for t in range(500):
+    # Forward Pass
+    h = x @ w1
+    h_relu = h.clamp(min=0)
+    y_pred = h_relu @ w2
+
+    # Compute Loss
+    loss = (y_pred - y).pow(2).sum()
+
+    # Backward Pass
+    loss.backward()
+
+    # Update Weights
+    with torch.no_grad():
+        w1 -= learning_rate * w1.grad
+        w2 -= learning_rate * w2.grad
+
+        w1.grad.zero_()
+        w2.grad.zero_()</code></pre>
+
+<p>Two details in the update block are worth pinning down. <strong>Why <code>torch.no_grad()</code>?</strong> Because of the dynamic graph: without it, the weight update itself would be recorded as an operation to differentiate through. <strong>Why <code>grad.zero_()</code>?</strong> Because PyTorch <em>accumulates</em> gradients into <code>.grad</code> rather than overwriting them — to prevent gradients from previous iterations from contaminating the current update, you must zero them every step. (Accumulation sounds like a nuisance now; in Section 5.3 it becomes a feature.)</p>
+
+<h3>4.3 Level 3 — <code>nn.Module</code> and <code>torch.optim</code>: the canonical loop</h3>
+
+<p>Raw autograd still leaves you managing weight tensors by hand. <code>torch.nn</code> packages layers (with their parameters and sensible initializations) into <strong>modules</strong>, and <code>torch.optim</code> packages update rules. The final version, with Adam — note the learning rate jumps from \(10^{-6}\) to \(10^{-4}\), since Adam's normalized steps tolerate (and need) a larger \(\eta\):</p>
+
+<pre><code>model = nn.Sequential(
+    nn.Linear(D_in, H),
+    nn.ReLU(),
+    nn.Linear(H, D_out),
+)
+model.to(device=device, dtype=dtype)
+
+loss_fn = nn.MSELoss(reduction='sum')
+
+learning_rate = 1e-4
+optimizer = torch.optim.Adam(model.parameters(),
+                             lr=learning_rate)
+
+for t in range(500):
+    # Forward Pass
+    y_pred = model(x)
+    loss = loss_fn(y_pred, y)
+
+    # Backward Pass
+    optimizer.zero_grad()
+    loss.backward()
+    optimizer.step()</code></pre>
+
+<p>That five-line loop body — <strong>forward → loss → <code>zero_grad()</code> → <code>backward()</code> → <code>step()</code></strong> — is the canonical PyTorch training step. You will type it hundreds of times. Inside <code>optimizer.step()</code>, Adam updates its first-moment and second-moment state (Section 1.4's \(m\) and \(v\)) and modifies each parameter in place.</p>
+
+<p>For anything non-trivial you subclass <code>nn.Module</code>: define submodules in <code>__init__</code>, computation in <code>forward</code>. This version also shows explicit initialization — including the He/Kaiming call from Section 2.1:</p>
+
+<pre><code>class TwoLayerNet(nn.Module):
+    def __init__(self, D_in, H, D_out):
+        super().__init__()
+        self.linear1 = nn.Linear(D_in, H)
+        self.relu = nn.ReLU()
+        self.linear2 = nn.Linear(H, D_out)
+        self._init_weights()
+
+    def _init_weights(self):
+        init.kaiming_uniform_(self.linear2.weight,
+                              mode='fan_in', nonlinearity='relu')
+        if self.linear2.bias is not None:
+            init.constant_(self.linear2.bias, 0)
+
+    def forward(self, x):
+        h = self.linear1(x)
+        h_relu = self.relu(h)
+        return self.linear2(h_relu)</code></pre>
+
+<h3>4.4 Dataset, DataLoader, and collate_fn</h3>
+
+<p>Feeding data is the last piece. A <code>Dataset</code> answers two questions — how many examples (<code>__len__</code>) and give me example \(i\) (<code>__getitem__</code>) — and exists for <strong>lazy loading</strong>: loading 50,000 images into RAM at once crashes; storing 50,000 file paths is cheap, and you load each image only when asked. A <code>DataLoader</code> then "wraps a Dataset and provides minibatching, shuffling, multithreading, etc. for you":</p>
+
+<pre><code>from torch.utils.data import DataLoader
+dataset = MyDataset(size=1000, length=100)
+
+loader = DataLoader(dataset=dataset,
+                    batch_size=64,
+                    shuffle=True,
+                    num_workers=8)
+
+for epoch in range(100):
+    for i, (batch_x, batch_y) in enumerate(loader):
+        batch_x, batch_y = batch_x.to(device), batch_y.to(device)
+        # forward / loss / zero_grad / backward / step</code></pre>
+
+<p>The NLP wrinkle: text examples have different lengths, and models cannot handle lists; they require uniform, rectangular Tensors. Take three tokenized sentences of lengths 5, 5, and 3 (<code>["PyTorch", "is", "cool"]</code> among them). The fix is a custom <strong><code>collate_fn</code></strong> — a merge function the DataLoader calls to turn a list of examples into one batch — which right-pads every sequence to the batch maximum with a <code>&lt;PAD&gt;</code> token (id 0):</p>
+
+<pre><code>def padding_collate_fn(batch):
+    inputs, labels = zip(*batch)
+    padded_inputs = pad_sequence(inputs, batch_first=True,
+                                 padding_value=0)
+    labels = torch.tensor(labels)
+    return padded_inputs, labels
+
+loader = DataLoader(MyDataset(raw_data, vocab),
+                    batch_size=2,
+                    collate_fn=padding_collate_fn)</code></pre>
+
+<p>Padding-and-batching is the bread and butter of every text pipeline you'll build from <a href="11-nlp-text-classification.html">Chapter 11</a> onward.</p>
+
+<h3>4.5 Debugging tips worth internalizing</h3>
+
+<ul>
+<li><strong><code>model.train()</code> / <code>model.eval()</code></strong>: dropout and BatchNorm behave differently in the two modes (Sections 2.2, 3); wrap validation in <code>model.eval()</code> plus <code>torch.no_grad()</code>.</li>
+<li><strong><code>loss.item()</code> matters</strong>: accumulating <code>total_loss += loss</code> keeps the loss <em>tensor</em> — and the entire graph behind it — alive, leading to out-of-memory. Use <code>total_loss += loss.item()</code> to extract the Python number.</li>
+<li><strong>Beware in-place ops</strong>: backward needs original values; overwriting a tensor in place can corrupt the recorded history so PyTorch can't travel back.</li>
+<li><strong>Fix all three seeds</strong> (<code>random</code>, <code>np.random</code>, <code>torch.manual_seed</code>) for reproducibility, and don't hardcode <code>.cuda()</code> — pass a <code>device</code> object around.</li>
+<li><strong>Prepare tiny/small/mid/full versions of your data</strong>: debug syntax on tiny, check model behavior on small, develop on mid, run final experiments on full.</li>
+</ul>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>The 4-stage evolution (raw tensors → autograd → <code>nn</code> → <code>optim</code>) is also the best mental model for debugging: when the high-level loop misbehaves, you can drop one level of abstraction and check the gradients yourself — exactly what hw3 P3.1.5's finite-difference gradient checker does, and a move that Karpathy's training recipe (see Going deeper) elevates to a philosophy: neural-net training "fails silently," so verify every layer of the stack. The <code>loss.item()</code> OOM and the forgotten <code>zero_grad()</code> are, empirically, the two bugs every new researcher writes in their first month.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Recite the five-line canonical training step, and explain what goes wrong if you delete the <code>zero_grad()</code> line.</summary><p>Forward (<code>y_pred = model(x)</code>), loss, <code>optimizer.zero_grad()</code>, <code>loss.backward()</code>, <code>optimizer.step()</code>. Without zeroing, gradients from every previous step accumulate into <code>.grad</code>, so each update uses the <em>sum</em> of all past gradients — effectively an unintended, ever-growing momentum that usually diverges.</p></details>
+<details><summary>Why must the weight update be wrapped in <code>torch.no_grad()</code> in the level-2 (autograd) version?</summary><p>PyTorch's define-by-run graph records every operation on <code>requires_grad</code> tensors. The update <code>w1 -= lr * w1.grad</code> is itself such an operation; without <code>no_grad()</code> it would be recorded into the next graph, polluting future gradients and leaking memory.</p></details>
+<details><summary>Your DataLoader returns a list instead of a tensor for a text dataset. What's happening, and what do you write to fix it?</summary><p>The examples have different lengths, so the default collation can't stack them into a rectangular tensor. Write a <code>collate_fn</code> that pads each batch to its max length (e.g. with <code>pad_sequence(..., batch_first=True, padding_value=0)</code>) and pass it to the DataLoader.</p></details>
+<p>Practice: hw3 P3.1 (3.1.1–3.1.6) is this section done by hand — implementing the layers, the backward pass, mini-batch SGD, and a gradient checker without <code>nn</code> or autograd.</p>
+</div>
+
+<h2>5. Training at scale: memory, precision, and parallelism</h2>
+
+<p>Everything above assumes the model and a batch fit on one GPU. For modern language models they do not — not even close. Take a concrete training recipe: a <strong>7B-parameter</strong> Transformer decoder, 32 blocks, model dimension \(d = 4096\), sequence length 4096, batch size 4 million tokens = 1,000 sequences, trained on A100/H100 GPUs with <strong>80 GB</strong> of memory each. Keep that 80 GB budget in mind; every number below is measured against it.</p>
+
+<div class="box example"><div class="box-title">Worked example — the activations alone don't fit</div>
+<p>One batch's activation tensor at a single layer has shape (data 1000) × (sequence 4096) × (model 4096):</p>
+$$
+1000 \times 4096 \times 4096 \approx 1.6\times 10^{10} \text{ elements}
+\;\Rightarrow\; 16\text{B} \times 4 \text{ bytes (float32)} \approx 64 \text{ GB}.
+$$
+<p>64 GB of activations against an 80 GB card — before counting parameters, gradients, or optimizer state. The organizing picture: this is a 3-D tensor, and each parallelism strategy slices a different axis. Cut the <em>data</em> axis → data parallelism. Cut the <em>model</em> axis → tensor parallelism. Cut along <em>depth/sequence</em> → pipeline (and sequence) parallelism.</p>
+</div>
+
+<h3>5.1 Mixed precision</h3>
+
+<p>The cheapest memory win is using fewer bytes per number. Compare three floating-point formats:</p>
+
+<table>
+<tr><th>Format</th><th>Sign</th><th>Exponent</th><th>Fraction</th><th>Range</th></tr>
+<tr><td><strong>FP32</strong></td><td>1 bit</td><td>8 bits</td><td>23 bits</td><td>~1e38</td></tr>
+<tr><td><strong>FP16</strong></td><td>1 bit</td><td>5 bits</td><td>10 bits</td><td>max 65,504</td></tr>
+<tr><td><strong>BF16</strong></td><td>1 bit</td><td>8 bits</td><td>7 bits</td><td>~1e38</td></tr>
+</table>
+
+<p>The exponent bits set the <em>range</em>, the fraction bits the <em>precision</em>. FP16 keeps decent precision but its tiny range (max 65,504) overflows easily and — worse — small gradients <em>underflow</em> to zero. <strong>Mixed precision training</strong> (Micikevicius et al., <a href="https://arxiv.org/abs/1710.03740">arXiv:1710.03740</a>) makes FP16 work with two tricks: keep an <strong>FP32 master copy of the weights</strong> for the update, and apply <strong>loss scaling</strong> — multiply the loss by a large factor before backward so gradients shift into FP16's representable range, then unscale before the optimizer step (skipping steps where inf/nan appears). <strong>BF16</strong> sidesteps the whole dance: it keeps FP32's 8-bit exponent (same range, no loss scaling needed) and pays with precision, and it is now the default on A100/H100-class hardware. Net win: roughly half the activation/gradient memory and several-fold matmul throughput on tensor cores.</p>
+
+<h3>5.2 Gradient checkpointing and gradient accumulation</h3>
+
+<p>Two more single-GPU levers, both trading something cheap for memory:</p>
+
+<ul>
+<li><strong>Activation/gradient checkpointing</strong> (Chen et al., <a href="https://arxiv.org/abs/1604.06174">arXiv:1604.06174</a>, implemented as <code>torch.utils.checkpoint</code>): backprop needs the forward activations, which is why they hog memory. Instead of storing all \(n\) layers' activations, store only \(\sqrt{n}\) checkpoints and <em>recompute</em> each segment during backward. Memory drops to \(O(\sqrt{n})\) for about one extra forward pass (~33% more compute). The paper's demo: a 1,000-layer ResNet from 48 GB down to 7 GB.</li>
+<li><strong>Gradient accumulation</strong>: PyTorch's gradient <em>accumulation</em> behavior (Section 4.2's nuisance) becomes the tool. Run \(k\) small "micro-batch" forward/backward passes without calling <code>step()</code> or <code>zero_grad()</code>; gradients sum in <code>.grad</code>; then step once. Mathematically identical to a \(k\times\) larger batch. Micro-batch 8 with \(k = 4\) gives an effective batch of 32 on a GPU that can only hold 8.</li>
+</ul>
+
+<h3>5.3 Data parallelism: DDP and the all-reduce</h3>
+
+<p>When you have multiple GPUs, the simplest strategy is <strong>Distributed Data Parallel (DDP)</strong>: every GPU keeps a complete copy of the model, each processes a disjoint shard of the batch (no data overlaps between shards), and after each backward pass the gradients are synchronized so every replica applies the identical update. With 4 GPUs, averaging the shard losses reproduces exactly the single-machine large-batch gradient:</p>
+
+$$
+L = \tfrac{1}{4}\left(L_1 + L_2 + L_3 + L_4\right).
+$$
+
+<p>The synchronization uses <strong>collective communication primitives</strong> (the vocabulary of NCCL, worth committing to memory):</p>
+
+<ul>
+<li><strong>All-gather:</strong> each GPU holds one shard → every GPU ends with the full concatenation.</li>
+<li><strong>Reduce-scatter:</strong> each GPU holds a full tensor → the tensors are summed elementwise, and each GPU keeps just one shard of the sum.</li>
+<li><strong>All-reduce:</strong> each GPU holds a full tensor → every GPU ends with the full elementwise sum. DDP does one all-reduce on gradients per step (PyTorch's implementation buckets gradients and overlaps communication with the backward computation — Li et al., <a href="https://arxiv.org/abs/2006.15704">arXiv:2006.15704</a>).</li>
+</ul>
+
+<p>And the key identity, which is best pictured as an equation:</p>
+
+$$
+\textbf{All-reduce} \;=\; \textbf{Reduce-scatter} \;+\; \textbf{All-gather}.
+$$
+
+<p>File that away — it is about to do real work. Every scheme is scored against <strong>three criteria</strong> worth keeping front of mind: minimal <em>redundant computation</em>, minimal <em>peak memory</em>, minimal <em>communication overhead</em>. DDP aces the first and third — and fails memory spectacularly.</p>
+
+<h3>5.4 The 16-bytes-per-parameter problem and ZeRO</h3>
+
+<div class="box example"><div class="box-title">Worked example — the 112 GB calculation</div>
+<p>Train the 7B model with Adam in float32 under DDP. Per GPU you must store:</p>
+<ul>
+<li>Parameters: 7B × 4 bytes = <strong>28 GB</strong></li>
+<li>Gradients (same shape as parameters): <strong>28 GB</strong></li>
+<li>Adam's optimizer state — the first moment \(m\) and second moment \(v\), each parameter-shaped: 2 × 28 GB = <strong>56 GB</strong></li>
+</ul>
+<p>Total: \(28 \times 4 = 112\) GB — <strong>16 bytes per parameter</strong> — on an 80 GB card, before a single activation. (The ZeRO paper's mixed-precision accounting lands on the same magic number by a different split: 2 bytes FP16 params + 2 bytes FP16 grads + 12 bytes of FP32 master weights, \(m\), and \(v\).) And under DDP, all four GPUs store all 112 GB and run the <em>identical</em> optimizer step on identical synchronized gradients — parameter optimization is entirely redundant.</p>
+</div>
+
+<figure>
+<svg viewBox="0 0 560 190" xmlns="http://www.w3.org/2000/svg">
+<text x="60" y="40" font-size="14" fill="#333">Memory per parameter (fp32 Adam): 16 bytes</text>
+<rect x="60" y="58" width="100" height="48" fill="#f4f1ea" stroke="#999"/>
+<rect x="160" y="58" width="100" height="48" fill="#f4f1ea" stroke="#999"/>
+<rect x="260" y="58" width="200" height="48" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="74" y="86" font-size="13" fill="#333">param 4 B</text>
+<text x="176" y="86" font-size="13" fill="#333">grad 4 B</text>
+<text x="282" y="86" font-size="13" fill="#0f766e">Adam m + v &nbsp;8 B</text>
+<line x1="60" y1="122" x2="460" y2="122" stroke="#555" stroke-width="1"/>
+<line x1="60" y1="116" x2="60" y2="128" stroke="#555" stroke-width="1"/>
+<line x1="460" y1="116" x2="460" y2="128" stroke="#555" stroke-width="1"/>
+<text x="80" y="148" font-size="13" fill="#333">× 7B params = 112 GB per GPU under DDP — vs 80 GB on an A100/H100</text>
+<text x="80" y="172" font-size="13" fill="#0f766e">ZeRO/FSDP shard all of this across N GPUs: 112 GB / 4 GPUs = 28 GB each</text>
+</svg>
+<figcaption>Figure 2 — The memory anatomy of one trained parameter under fp32 Adam. Optimizer state (highlighted) is half the bill, which is why ZeRO shards it first.</figcaption>
+</figure>
+
+<p><strong>ZeRO</strong> (Rajbhandari et al.) removes the redundancy by <em>sharding</em> the training state across the data-parallel GPUs, in three cumulative stages: stage 1 shards optimizer state, stage 2 also shards gradients, stage 3 also shards the parameters. Think of the first two stages as an improved DDP: each GPU owns one quarter of the parameters and Adam states, updates only its shard, then <strong>all-gathers</strong> the updated parameters for the next forward pass, while gradients are <strong>reduce-scattered</strong> so each GPU receives exactly the summed slice it owns. Now the key identity pays off: reduce-scatter + all-gather moves <em>exactly the same bytes</em> as DDP's single all-reduce — the sharding is communication-free relative to DDP. Scored on the three criteria: redundant optimizer compute, gone; redundant Adam memory, gone; extra communication, none. One weakness remains: during forward/backward each GPU still briefly materializes the <em>full</em> parameters and gradients.</p>
+
+<p><strong>FSDP</strong> (Fully Sharded Data Parallel; ZeRO stage 3 as implemented natively in PyTorch — Zhao et al., <a href="https://arxiv.org/abs/2304.11277">arXiv:2304.11277</a>) fixes that last weakness by sharding <em>per block</em>: every GPU permanently holds shard \(i\) of every Transformer block, and a block's full parameters are all-gathered <strong>just in time</strong> for its forward (and again for backward), then immediately freed. Peak parameter memory falls from "the whole model" to "my shard of everything, plus one fully-gathered block at a time," with prefetching to overlap the communication with compute.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>ZeRO: Memory Optimizations Toward Training Trillion Parameter Models</strong> (Rajbhandari et al., 2019) — <a href="https://arxiv.org/abs/1910.02054">arXiv:1910.02054</a>. Observes that data parallelism redundantly stores optimizer state, gradients, and parameters on every GPU, and shards them across ranks in three cumulative stages, cutting per-GPU memory up to linearly in the number of devices for modest extra communication. The memory arithmetic that powers DeepSpeed and enabled the 100B+ era.</p>
+</div>
+
+<h3>5.5 Tensor parallelism: slicing the model dimension</h3>
+
+<p>ZeRO shards <em>storage</em>, but each GPU still computes full layers. When a single layer's computation or activations are too big, you slice the <em>model</em> axis: <strong>tensor (model) parallelism</strong>, from NVIDIA's Megatron-LM (Shoeybi et al., <a href="https://arxiv.org/abs/1909.08053">arXiv:1909.08053</a>), which we can derive for the Transformer FFN. Write the FFN as two matmuls, \(\boldsymbol{H} = \boldsymbol{W}\boldsymbol{X}\) then \(\boldsymbol{Y} = \boldsymbol{W}'\boldsymbol{H}\), where the hidden dimension is \(d_{ff} = 4d\) (so \(\boldsymbol{H}\) is the big tensor). Split the first weight along its <em>output</em> axis and the second along its <em>input</em> axis:</p>
+
+$$
+\boldsymbol{W} = \begin{bmatrix} \boldsymbol{W}_1 \\ \boldsymbol{W}_2 \end{bmatrix}
+\;\Rightarrow\;
+\boldsymbol{H} = \begin{bmatrix} \boldsymbol{W}_1\boldsymbol{X} \\ \boldsymbol{W}_2\boldsymbol{X} \end{bmatrix}
+= \begin{bmatrix} \boldsymbol{H}_1 \\ \boldsymbol{H}_2 \end{bmatrix},
+\qquad
+\boldsymbol{W}' = [\,\boldsymbol{W}'_1 \;\; \boldsymbol{W}'_2\,]
+\;\Rightarrow\;
+\boldsymbol{Y} = \boldsymbol{W}'_1\boldsymbol{H}_1 + \boldsymbol{W}'_2\boldsymbol{H}_2 .
+$$
+
+<p>Read the data flow: stage 1 (<strong>column parallel</strong>) needs no communication at all — both GPUs hold the full input \(\boldsymbol{X}\) and each computes its own half of \(\boldsymbol{H}\). Stage 2 (<strong>row parallel</strong>) lets each GPU compute a partial output \(\boldsymbol{Y}_i = \boldsymbol{W}'_i\boldsymbol{H}_i\) locally from the half of \(\boldsymbol{H}\) it already owns; the partials are then summed with <strong>one all-reduce</strong>: \(\boldsymbol{Y} = \boldsymbol{Y}_1 + \boldsymbol{Y}_2\). The big \(4d\)-wide hidden tensor is never materialized in full on any GPU. The same recipe handles attention: column-parallel QKV projections (each GPU takes a subset of heads), attention computed per-head locally, row-parallel output projection — about two all-reduces per block per forward pass. Because those all-reduces sit on the critical path of <em>every layer</em>, the practical rule is firm: tensor parallelism is only applied to GPUs in the same computing node, where NVLink-class bandwidth is available.</p>
+
+<figure>
+<svg viewBox="0 0 640 260" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="arr2" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<text x="20" y="22" font-size="13" fill="#666">GPU 1</text>
+<text x="20" y="246" font-size="13" fill="#666">GPU 2</text>
+<rect x="20" y="108" width="48" height="44" fill="#f4f1ea" stroke="#999"/>
+<text x="36" y="135" font-size="14" fill="#333">X</text>
+<line x1="68" y1="118" x2="120" y2="62" stroke="#555" stroke-width="1.5" marker-end="url(#arr2)"/>
+<line x1="68" y1="142" x2="120" y2="198" stroke="#555" stroke-width="1.5" marker-end="url(#arr2)"/>
+<rect x="124" y="38" width="76" height="44" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="140" y="65" font-size="14" fill="#0f766e">W₁ X</text>
+<rect x="124" y="178" width="76" height="44" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="140" y="205" font-size="14" fill="#0f766e">W₂ X</text>
+<line x1="200" y1="60" x2="240" y2="60" stroke="#555" stroke-width="1.5" marker-end="url(#arr2)"/>
+<line x1="200" y1="200" x2="240" y2="200" stroke="#555" stroke-width="1.5" marker-end="url(#arr2)"/>
+<rect x="244" y="38" width="52" height="44" fill="#f4f1ea" stroke="#999"/>
+<text x="258" y="65" font-size="14" fill="#333">H₁</text>
+<rect x="244" y="178" width="52" height="44" fill="#f4f1ea" stroke="#999"/>
+<text x="258" y="205" font-size="14" fill="#333">H₂</text>
+<line x1="296" y1="60" x2="336" y2="60" stroke="#555" stroke-width="1.5" marker-end="url(#arr2)"/>
+<line x1="296" y1="200" x2="336" y2="200" stroke="#555" stroke-width="1.5" marker-end="url(#arr2)"/>
+<rect x="340" y="38" width="80" height="44" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="350" y="65" font-size="14" fill="#0f766e">W′₁ H₁</text>
+<rect x="340" y="178" width="80" height="44" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="350" y="205" font-size="14" fill="#0f766e">W′₂ H₂</text>
+<line x1="420" y1="60" x2="460" y2="60" stroke="#555" stroke-width="1.5" marker-end="url(#arr2)"/>
+<line x1="420" y1="200" x2="460" y2="200" stroke="#555" stroke-width="1.5" marker-end="url(#arr2)"/>
+<rect x="464" y="38" width="48" height="44" fill="#f4f1ea" stroke="#999"/>
+<text x="478" y="65" font-size="14" fill="#333">Y₁</text>
+<rect x="464" y="178" width="48" height="44" fill="#f4f1ea" stroke="#999"/>
+<text x="478" y="205" font-size="14" fill="#333">Y₂</text>
+<line x1="512" y1="62" x2="548" y2="112" stroke="#555" stroke-width="1.5" marker-end="url(#arr2)"/>
+<line x1="512" y1="198" x2="548" y2="148" stroke="#555" stroke-width="1.5" marker-end="url(#arr2)"/>
+<rect x="540" y="108" width="92" height="44" rx="8" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="550" y="127" font-size="13" fill="#0f766e">all-reduce</text>
+<text x="550" y="144" font-size="13" fill="#0f766e">Y = Y₁ + Y₂</text>
+<text x="124" y="135" font-size="13" fill="#666">column parallel: no comm</text>
+<text x="316" y="135" font-size="13" fill="#666">row parallel: one all-reduce</text>
+</svg>
+<figcaption>Figure 3 — Megatron-style tensor-parallel FFN across two GPUs. The column-parallel up-projection needs no communication; the row-parallel down-projection produces partial outputs summed by a single all-reduce. The full hidden tensor \(H\) never exists on one GPU.</figcaption>
+</figure>
+
+<h3>5.6 Pipeline parallelism and the bubble</h3>
+
+<p>The third axis: put different <em>layers</em> on different GPUs. Naively this is terrible — while GPU 2 computes layers 9–16, GPUs 1, 3, and 4 sit idle; with \(S\) stages, each device idles \((S-1)/S\) of the time. <strong>GPipe</strong> (Huang et al., <a href="https://arxiv.org/abs/1811.06965">arXiv:1811.06965</a>) fixes this by splitting each mini-batch into \(M\) <strong>micro-batches</strong> streamed through the stages like an assembly line, with gradients accumulated across all micro-batches and applied synchronously — mathematically identical to no pipelining at all. The pipeline still has to fill and drain, leaving an idle <strong>bubble</strong> fraction of roughly</p>
+
+$$
+\text{bubble} \;\approx\; \frac{S-1}{M+S-1},
+$$
+
+<p>where \(S\) is the number of stages and \(M\) the number of micro-batches: make \(M \gg S\) and the bubble amortizes away.</p>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>Four pipeline stages (\(S = 4\)), sixteen micro-batches (\(M = 16\)): bubble \(\approx \frac{3}{16+3} = \frac{3}{19} \approx 15.8\%\) idle time. With only \(M = 4\) micro-batches it would be \(3/7 \approx 43\%\) — nearly half the cluster doing nothing. This is why pipeline parallelism and gradient accumulation are natural partners: the micro-batches you accumulate are the same micro-batches that keep the pipeline full. (GPipe also re-materializes activations at stage boundaries — Section 5.2's checkpointing, recycled.)</p>
+</div>
+
+<p>Production systems compose all three axes — ZeRO-style data parallelism × tensor parallelism (within nodes) × pipeline parallelism (across nodes) — the "3D parallelism" laid out across a 32-GPU grid in Microsoft's DeepSpeed work.</p>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>This section is the working vocabulary of every LLM infrastructure conversation, paper "training details" appendix, and systems interview: when LLaMA-class reports say "FSDP with activation recomputation and BF16," you can now decode every term and — using 16 bytes/param and the bubble formula — sanity-check their hardware arithmetic yourself. For the exam, the rubric is explicit: score each scheme on redundant computation, peak memory, and communication; know the 112 GB derivation cold; and be ready to explain why all-reduce = reduce-scatter + all-gather makes ZeRO-style sharding communication-free relative to DDP.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Compute the per-GPU memory for a 13B-parameter model under plain DDP with fp32 Adam. Does it fit on an 80 GB A100?</summary><p>16 bytes/param × 13B = 208 GB per GPU (52 GB params + 52 GB grads + 104 GB Adam states) — over 2.5× the card, before activations. You need sharding (ZeRO/FSDP), lower precision, or both.</p></details>
+<details><summary>Why does sharding the optimizer state across GPUs cost no extra communication compared to DDP?</summary><p>DDP performs one all-reduce on gradients. The sharded scheme performs one reduce-scatter (each GPU gets its summed gradient slice) plus one all-gather (updated parameters redistributed) — and all-reduce = reduce-scatter + all-gather, so the total bytes moved are identical.</p></details>
+<details><summary>In tensor-parallel FFN, why is the first matmul split "column-wise" and the second "row-wise" rather than both the same way?</summary><p>Splitting \(W\) along its output axis lets each GPU produce a disjoint slice \(H_i\) with no communication. Splitting \(W'\) along its input axis means each GPU can consume exactly the \(H_i\) it already holds, producing partial outputs that need only one summing all-reduce. Matching the splits is what confines communication to a single collective per FFN.</p></details>
+<details><summary>A pipeline has 8 stages. How many micro-batches do you need to keep the bubble under 10%?</summary><p>Solve \((S-1)/(M+S-1) \lt 0.1\) with \(S = 8\): \(7/(M+7) \lt 0.1 \Rightarrow M \gt 63\), so at least 64 micro-batches.</p></details>
+</div>
+
+<h2>6. Fine-tuning on a budget: LoRA and QLoRA</h2>
+
+<p>You will rarely pretrain a 7B model; you will constantly <em>fine-tune</em> one. Section 5.4's arithmetic explains why even that is hard: full fine-tuning with Adam needs the same 16 bytes per parameter as pretraining. <strong>LoRA</strong> (Low-Rank Adaptation; Hu et al.) attacks the problem at its root: don't update the big matrices at all.</p>
+
+<div class="box mathbox"><div class="box-title">The math</div>
+<p>Freeze each pretrained weight matrix \(\boldsymbol{W}_0 \in \mathbb{R}^{d\times k}\) and learn only a low-rank update \(\Delta \boldsymbol{W} = \boldsymbol{B}\boldsymbol{A}\), with \(\boldsymbol{B} \in \mathbb{R}^{d\times r}\), \(\boldsymbol{A} \in \mathbb{R}^{r\times k}\), and rank \(r \ll \min(d,k)\) (typically 4–64). The forward pass becomes</p>
+$$
+\boldsymbol{h} = \boldsymbol{W}_0\boldsymbol{x} + \frac{\alpha}{r}\,\boldsymbol{B}\boldsymbol{A}\boldsymbol{x},
+$$
+<p>where \(\alpha\) is a scaling hyperparameter (the \(\alpha/r\) factor keeps the update's magnitude comparable across choices of \(r\)). \(\boldsymbol{A}\) is initialized with random Gaussian values and \(\boldsymbol{B}\) at <strong>zero</strong>, so \(\Delta\boldsymbol{W} = 0\) at the start — training begins exactly at the pretrained model. Only \(\boldsymbol{A}\) and \(\boldsymbol{B}\) (and <em>their</em> Adam states) are trained; the bet, which holds remarkably well in practice, is that fine-tuning updates have low intrinsic rank. After training you can merge \(\boldsymbol{W} = \boldsymbol{W}_0 + \boldsymbol{B}\boldsymbol{A}\) — <strong>zero added inference latency</strong> — or keep adapters separate and swap them per task.</p>
+</div>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>One attention projection in our 7B recipe: \(\boldsymbol{W}_0 \in \mathbb{R}^{4096\times 4096}\) has \(4096^2 \approx 16.8\)M parameters. LoRA with \(r = 8\): \(\boldsymbol{B}\) has \(4096 \times 8 = 32{,}768\) and \(\boldsymbol{A}\) has \(8 \times 4096 = 32{,}768\) — together \(65{,}536\) trainable parameters, about <strong>0.39%</strong> of the original matrix. The memory win compounds: the frozen 16.8M parameters need no gradients and no Adam states (saving 12 of their 16 bytes each), while the optimizer's 16-bytes-per-param bill applies only to the 65K adapter weights. Across a whole model, the LoRA paper reports up to a 10,000× reduction in trainable parameters on GPT-3 175B with quality matching full fine-tuning.</p>
+</div>
+
+<p><strong>QLoRA</strong> (Dettmers et al.) pushes the budget to a single workstation card by also shrinking the frozen base model: store it quantized to 4 bits and backpropagate <em>through</em> the quantized weights into the LoRA adapters. Its three ingredients: <strong>NF4</strong> (NormalFloat-4), a 4-bit data type whose 16 levels are the quantiles of a standard normal — information-theoretically matched to the roughly Gaussian distribution of trained weights; <strong>double quantization</strong>, which quantizes the per-block quantization constants themselves (saving ~0.37 bits/param); and <strong>paged optimizers</strong>, which page optimizer state to CPU RAM during memory spikes. The headline result: fine-tuning a 65B model on a single 48 GB GPU, with its Guanaco models approaching ChatGPT-level performance on the Vicuna benchmark after 24 hours of single-GPU training.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>LoRA: Low-Rank Adaptation of Large Language Models</strong> (Hu et al., 2021) — <a href="https://arxiv.org/abs/2106.09685">arXiv:2106.09685</a>. Freezes pretrained weights and learns low-rank updates \(\Delta W = BA\), cutting trainable parameters by orders of magnitude with no inference overhead since \(BA\) merges into \(W\). The dominant parameter-efficient fine-tuning method.</p>
+</div>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>QLoRA: Efficient Finetuning of Quantized LLMs</strong> (Dettmers et al., 2023) — <a href="https://arxiv.org/abs/2305.14314">arXiv:2305.14314</a>. Backpropagates through a frozen 4-bit NF4-quantized base model into LoRA adapters, with double quantization and paged optimizers; fine-tunes 65B parameters on one 48 GB GPU. The reason "fine-tune a big model on the lab's one GPU" is a sentence you can say.</p>
+</div>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>For an NLP researcher this is the most load-bearing section of the chapter: virtually every academic fine-tuning experiment on open-weight models — instruction tuning, task adaptation, building baselines for an evaluation — runs LoRA or QLoRA via the HuggingFace <code>peft</code> library, precisely because the Section 5.4 memory arithmetic rules out full fine-tuning on lab hardware. Knowing the \(h = W_0 x + (\alpha/r)BAx\) form also tells you the knobs you'll actually tune (\(r\), \(\alpha\), which modules get adapters) and the caveat: low-rank updates can underperform full fine-tuning when the task demands large representational shifts.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Why is \(B\) initialized to zero and \(A\) randomly, rather than both random or both zero?</summary><p>With \(B = 0\), the product \(BA = 0\), so training starts exactly at the pretrained model (no random perturbation of a good model). Both-zero would recreate the symmetry problem of Section 2.1 — gradients through a zero \(A\) and zero \(B\) couldn't break the tie; random \(A\) gives the gradient a direction to work with from step one.</p></details>
+<details><summary>Where exactly do LoRA's memory savings come from, given the full frozen model is still in memory?</summary><p>From gradients and optimizer state. Frozen weights need their forward-pass bytes only; they carry no <code>.grad</code> and no Adam \(m, v\) — which were 12 of the 16 bytes/param. Only the tiny adapter matrices pay the full training tax. QLoRA additionally shrinks the frozen weights themselves to ~4 bits.</p></details>
+<details><summary>After training a LoRA adapter, what does deployment cost at inference time?</summary><p>Nothing extra: merge \(W = W_0 + BA\) once, and the deployed model has identical architecture and latency to the original. Alternatively keep adapters unmerged to hot-swap multiple tasks over one shared base model.</p></details>
+</div>
+
+<h2>Summary</h2>
+
+<ul>
+<li><strong>Mini-batch SGD</strong> averages gradients over a batch sized to fit GPU memory; the estimate is unbiased, and batching trades noise against memory. Updates per epoch = \(n/|S|\).</li>
+<li>The <strong>learning rate is the most important hyperparameter</strong> (the Goodfellow quote); modern recipes use linear <strong>warmup</strong> then <strong>cosine decay</strong>. <strong>Momentum</strong> keeps an exponentially discounted gradient sum (\(v = \alpha^2 g_1 + \alpha g_2 + g_3\) after three steps); <strong>Adam</strong> adds per-parameter scaling by the second moment, with bias correction; <strong>AdamW</strong> decouples weight decay from the adaptive update.</li>
+<li><strong>Healthy gradients</strong> need symmetry-breaking random init at the right scale (Xavier \(2/(\text{fan\_in}+\text{fan\_out})\), He \(2/\text{fan\_in}\) for ReLU), normalization (BatchNorm across the batch for CNNs; LayerNorm across features for Transformers), and norm clipping (rescale when \(\|g\| \gt c\)).</li>
+<li><strong>Regularization in practice</strong>: more data beats everything (augmentation manufactures it), then \(\ell_2\)/weight decay, dropout (inverted scaling matches train and test), and early stopping at the validation minimum — but <em>why</em> deep nets generalize remains one of the field's open mysteries.</li>
+<li>The <strong>canonical PyTorch loop</strong>: forward → loss → <code>zero_grad()</code> → <code>backward()</code> → <code>step()</code>, on top of Dataset/DataLoader (with a padding <code>collate_fn</code> for text). Know the classic bugs: missing <code>zero_grad()</code>, missing <code>model.eval()</code>, accumulating <code>loss</code> instead of <code>loss.item()</code>.</li>
+<li><strong>Training memory</strong> is 16 bytes/param under Adam (7B ⇒ 112 GB), plus activations (the 64 GB batch above). Levers: mixed precision (BF16's FP32-range exponent avoids FP16's loss scaling), checkpointing (\(O(\sqrt n)\) memory for one extra forward), gradient accumulation.</li>
+<li><strong>Parallelism slices a 3-D tensor</strong>: data axis → DDP, then ZeRO/FSDP shard optimizer/grads/params at no extra communication (all-reduce = reduce-scatter + all-gather); model axis → Megatron tensor parallelism (\(Y = W'_1H_1 + W'_2H_2\), one all-reduce, same node only); depth → GPipe pipelining with bubble \((S-1)/(M+S-1)\).</li>
+<li><strong>LoRA</strong> fine-tunes by learning \(h = W_0x + (\alpha/r)BAx\) with frozen \(W_0\); <strong>QLoRA</strong> quantizes the frozen base to NF4, putting 65B-scale fine-tuning on one 48 GB GPU.</li>
+</ul>
+
+<div class="checkpoint"><div class="box-title">Check your understanding — chapter capstone</div>
+<details><summary>Write the complete modern training recipe for fine-tuning a 7B model on one 80 GB GPU, justifying each choice with this chapter's arithmetic.</summary><p>Full fine-tuning needs 7B × 16 B = 112 GB of states — doesn't fit, so use LoRA (only adapters get gradients/Adam states), with the base in BF16 (half the bytes, no loss scaling) or NF4 (QLoRA) if still tight. Optimizer: AdamW (decoupled decay) with warmup + cosine schedule; gradient clipping at norm 1.0; batch size as large as fits, with gradient accumulation to reach the target effective batch; activation checkpointing if sequence length pushes activation memory over budget; <code>model.eval()</code> + early stopping against a validation set for checkpoint selection.</p></details>
+<details><summary>Your training loss suddenly spikes to NaN at step 40,000. Using this chapter, list the first four things you'd check.</summary><p>(1) Gradient-norm logs: was clipping firing increasingly often before the spike (learning rate too high for this phase, or a data anomaly)? (2) Precision: FP16 overflow (max 65,504) — is loss scaling configured, or can you switch to BF16? (3) Schedule: did warmup end (peak LR hit) right before the spike? (4) A bad batch: inspect the data at that step — augmentation or padding bugs produce outlier inputs. Karpathy's recipe applies: training fails silently, so verify rather than guess.</p></details>
+<details><summary>Connect the chapter backward: which Chapter 7 equation explains why both saturating activations and bad initialization kill training, and how does each fix in Section 2 relate to it?</summary><p>The backprop recursion \(\partial F/\partial \boldsymbol{a}_\ell = (\boldsymbol{W}_{\ell+1}^{\mathrm{T}}\,\partial F/\partial \boldsymbol{a}_{\ell+1}) \circ \boldsymbol{h}'_\ell(\boldsymbol{a}_\ell)\): gradients are repeatedly multiplied by weights and gated by activation derivatives. Saturating \(h\) makes \(h' \approx 0\) (vanishing); badly scaled \(\boldsymbol{W}\) makes the product shrink or explode geometrically. Init (Xavier/He) sets the weight scale so the product stays \(O(1)\); normalization keeps pre-activations out of saturating regions; clipping caps the rare explosion that slips through.</p></details>
+<p>Practice: hw3 P3 (all parts — the full pipeline from backprop to batch sizes, early stopping, and momentum); exam2-practice §1 Q1–Q2; quiz2 Q3, Q7(2).</p>
+</div>
+
+<h2>Going deeper</h2>
+
+<ul>
+<li><strong><a href="https://karpathy.github.io/2019/04/25/recipe/">Andrej Karpathy, "A Recipe for Training Neural Networks" (2019)</a></strong> — the single best practical document on training and debugging, and the spiritual companion to this chapter. Its thesis: neural-net training <em>fails silently</em>, so proceed defensively — become one with the data; build an end-to-end skeleton with dumb baselines (fix seeds, verify the loss at initialization, overfit a single batch); then overfit a big model; then regularize (more data, augmentation, dropout, weight decay); then tune (random search beats grid search); then squeeze (ensembles, train longer). The overfit-one-batch test alone will save you weeks over your career.</li>
+<li><strong><a href="https://distill.pub/2017/momentum/">Gabriel Goh, "Why Momentum Really Works" (Distill, 2017)</a></strong> — the interactive article behind Section 1.3: drag the step-size and momentum sliders on a 2-D quadratic and watch the zig-zag damping, the enlarged stable step-size range, and momentum's own oscillations appear.</li>
+<li><strong><a href="https://xnought.github.io/backprop-explainer/">Backprop Explainer</a></strong> — an in-browser demo: watch a small ReLU network fit a sine curve while gradients flow, and toy with the learning rate to see Section 1.2's failure modes live.</li>
+<li><strong><a href="https://pytorch.org/tutorials/">PyTorch official tutorials</a></strong> — the canonical reference for the library; the basics track retraces Section 4's tensors → autograd → <code>nn</code> → <code>optim</code> ladder with runnable notebooks, and the recipes cover TensorBoard logging (<code>SummaryWriter</code> + <code>add_scalar</code>) and <a href="https://pytorch.org/docs/stable/checkpoint.html">activation checkpointing</a>.</li>
+</ul>
+
+<p>Next, Part I turns to learning <em>without</em> labels: <a href="09-unsupervised.html">Chapter 9</a> covers clustering, EM, and PCA — where the optimization instincts you built here (alternating updates, local minima, initialization mattering) all reappear.</p>
+
+</div>
+</main>
+<script>window.ROOT='../';</script>
+<script src="../assets/nav.js"></script>
+</body>
+</html>

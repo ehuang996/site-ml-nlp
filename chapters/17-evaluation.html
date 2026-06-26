@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>17 · Evaluation &amp; Benchmarks — Zero to Hero: ML &amp; NLP</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+  onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'\\(',right:'\\)',display:false}]});"></script>
+</head>
+<body>
+<main>
+<div class="content">
+
+<h1>Evaluation &amp; Benchmarks</h1>
+<p class="chapter-meta">Part III · ~55 min read · What this chapter assumes: language models and the cross-entropy view of next-word prediction from <a href="14-language-models-rnns.html">Chapter 14</a>, BLEU and machine translation from <a href="15-seq2seq-attention.html">Chapter 15</a>, pretraining and the GLUE-era ecosystem from <a href="16-transformers-pretraining.html">Chapter 16</a>, and precision/recall/F1 from <a href="11-nlp-text-classification.html">Chapter 11</a> · What you'll be able to do after: compute perplexity, macro/micro-F1, BLEU, BERTScore recall, and pass@k by hand on tiny examples; choose a sensible metric and dataset for a given task and audience; name the documented biases of LLM judges and the standard fixes; and audit a leaderboard claim for contamination, gaming, and statistical power before you believe it.</p>
+
+<p>Every previous chapter of this site ended with a number: a test accuracy, a perplexity, a BLEU score. This chapter is about where those numbers come from, what they actually measure, and how often they lie. It is the methodological backbone of everything in Part III — before you can study retrieval (<a href="18-retrieval-rag.html">Chapter 18</a>), agents (<a href="19-agents.html">Chapter 19</a>), or safety (<a href="22-risks-safety.html">Chapter 22</a>), you need to be able to answer the deceptively simple question: <em>how do you know whether a language model is any good?</em></p>
+
+<p>The chapter is organized around the core evaluation questions (with a research deep-dive midway through), enriched with the modern meta-evaluation literature: contamination studies, judge-bias catalogs, and the statistics of leaderboard claims.</p>
+
+<h2>1. The field's hardest unsolved problem</h2>
+
+<p>Start with a framing that looks bureaucratic and turns out to be load-bearing. Every evaluation has exactly <strong>two ingredients</strong>:</p>
+
+<ul>
+<li>an <strong>evaluation metric</strong> — <em>how</em> do you decide if a given output is good or bad?</li>
+<li>a <strong>dataset</strong> — <em>what</em> scenarios do you test on?</li>
+</ul>
+
+<p>And there are <strong>three audiences</strong> asking, each with a different question. <em>LLM developers</em> (OpenAI, Anthropic, Google) want the overall quality of a model; <em>NLP researchers</em> want to know whether a new technique beats old ones at some <em>type</em> of task, say machine translation; <em>model deployers</em> want to know whether a system works for <em>their use case</em> — say, translating medical instructions. This three-way split is the organizing question of the whole subject, and worth committing to memory. Most evaluation disasters trace back to using a number built for one audience to answer a different audience's question.</p>
+
+<p>Why is this hard at all? For the classification tasks of Part I and Part II, evaluation felt trivial: compare the predicted label to the true label, count. The trouble starts with <em>generation</em>. For machine translation and summarization, one sentence frames this whole chapter: <strong>"Evaluating NLG has historically been one of the very hard problems in NLP."</strong> The reason is structural: for most language tasks there is <em>no single correct output</em>. A translation, a summary, or a chat reply can be correct in millions of different surface forms, so "compare to the answer key" stops being well-defined. Every method in this chapter is a different compromise along four axes: intrinsic vs. extrinsic (fit the text distribution vs. succeed at a downstream task), reference-based vs. reference-free (compare against gold human outputs vs. score the output directly), automatic vs. human, and static benchmark vs. live evaluation.</p>
+
+<p>It helps to see the field as four historical eras, each one a reaction to the failures of the last:</p>
+
+<ol>
+<li><strong>Perplexity era (1970s–2000s):</strong> score a language model by how well it predicts held-out text — an idea imported from speech recognition.</li>
+<li><strong>N-gram overlap era (2002–2018):</strong> BLEU, ROUGE, METEOR, chrF make MT and summarization evaluation cheap and scalable, while the field slowly documents how far these proxies drift from human judgment.</li>
+<li><strong>Benchmark-suite era (2016–2022):</strong> SQuAD → GLUE → SuperGLUE → MMLU → BIG-bench → HELM. Leaderboards drive astonishing progress — and each suite saturates within a few years of release.</li>
+<li><strong>Generative-LLM era (2022–now):</strong> open-ended chat breaks every reference-based metric, so the field turns to LLM judges and preference arenas — and inherits a meta-evaluation crisis: contamination, judge biases, gamed leaderboards, and chronic statistical sloppiness.</li>
+</ol>
+
+<div class="box intuition"><div class="box-title">Intuition</div>
+<p>The thread connecting all four eras is <strong>Goodhart's law</strong>: when a measure becomes a target, it ceases to be a good measure. Every metric in this chapter is a <em>proxy</em> for "the output is good," and every proxy in the history of the field has eventually been gamed — by models, by researchers tuning against it, or by labs optimizing a leaderboard. The skill you are building here is not "memorize the formulas" (though you will) but <em>triangulation</em>: never trust a single number, and always ask what the number can and cannot see.</p>
+</div>
+
+<p>One more point worth tattooing somewhere: model accuracy varies enormously with which inputs you test on, so a claim like <em>"our model has 90% accuracy in question answering"</em> is, bluntly, <strong>meaningless</strong>. Which dataset? Which questions? Hold that thought; Section 5 is about datasets.</p>
+
+<h2>2. Intrinsic evaluation: perplexity</h2>
+
+<p>Start with the one metric that needs no references, no judges, and no datasets beyond raw text. You met it in <a href="14-language-models-rnns.html">Chapter 14</a> as the standard yardstick for language models; here we make it precise and then spend equal time on its failure modes. (A scoping note: perplexity is intrinsic to language models rather than a task-evaluation metric, so this section draws on Chapter 14 and the broader literature.)</p>
+
+<div class="box mathbox"><div class="box-title">The math</div>
+<p>For a language model \(p\) and a held-out token sequence \(x_1, \dots, x_N\), <strong>perplexity</strong> is the exponentiated average negative log-likelihood per token:</p>
+$$
+\mathrm{PPL}(x) = \exp\!\left( -\frac{1}{N} \sum_{i=1}^{N} \log p(x_i \mid x_{\lt i}) \right).
+$$
+<p>Symbol by symbol: \(p(x_i \mid x_{\lt i})\) is the probability the model assigned to the token that actually came next, given everything before it; the sum of \(-\log p\) terms is the total surprise (the same cross-entropy loss you trained with in Chapter 14); dividing by \(N\) makes it per-token; exponentiating undoes the log. If you work in base 2, \(\mathrm{PPL} = 2^{H}\) where \(H\) is the cross-entropy in bits per token. Lower is better.</p>
+</div>
+
+<p>The exponentiation is what gives perplexity its lovely interpretation as an <strong>effective branching factor</strong>: a perplexity of 20 means the model is, on average, exactly as uncertain as if it were choosing uniformly among 20 equally likely tokens at every step. A perfect model that always assigns probability 1 has perplexity 1; a model that has learned nothing about a vocabulary of 50,000 types has perplexity 50,000.</p>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>Suppose your model reads a held-out 4-token sentence and assigns the actual next token these probabilities, step by step: \(0.25,\ 0.5,\ 0.125,\ 0.25\). In base-2 logs the surprisals are \(2, 1, 3, 2\) bits, so the average is \(H = (2+1+3+2)/4 = 2\) bits per token, and</p>
+$$
+\mathrm{PPL} = 2^{2} = 4.
+$$
+<p>The model is as confused, on average, as if it were picking uniformly among 4 tokens. Now the tokenizer-independence trick: suppose those 4 tokens spell out 16 bytes of text. The same 8 total bits of surprise become \(8/16 = 0.5\) <strong>bits per byte</strong> — a number you can compare against a model with a completely different tokenizer, as long as it's scored on the same text.</p>
+</div>
+
+<p>Now the pitfalls, because perplexity is the single most misused number in language modeling:</p>
+
+<ul>
+<li><strong>It is not comparable across tokenizers or vocabularies.</strong> Per-token perplexity depends on what a "token" is: larger vocabularies take fewer, harder steps per sentence and mechanically tend toward higher per-token PPL, and old closed-vocabulary models gained an unfair edge from <code>&lt;unk&gt;</code> tokens (map everything to <code>&lt;unk&gt;</code> and "prediction" becomes trivial). The fix is the worked example's: normalize to <strong>bits-per-byte</strong> or bits-per-character, or fix one vocabulary across all compared models.</li>
+<li><strong>It is domain-dependent.</strong> PPL on one corpus says little about fit elsewhere; the <a href="https://arxiv.org/abs/2312.10523">Paloma benchmark</a> (Magnusson et al., 2023) measures LM fit across 546 English and code domains and shows single-domain results do not generalize.</li>
+<li><strong>It is weakly linked to downstream usefulness.</strong> Perplexity rewards calibrated probability mass, not usable generations; models with similar PPL differ wildly in instruction following and factuality, and RLHF-tuned chat models often have <em>worse</em> raw-text perplexity while being far more useful.</li>
+<li><strong>It is protocol-sensitive.</strong> Context length, document boundaries, and sliding-window stride all change the number, and papers often fail to specify them — one of the reproducibility headaches documented by Biderman et al. (2024), whom you'll meet in Section 8.</li>
+<li><strong>It is inapplicable</strong> to closed APIs that hide log-probabilities, and meaningless against non-probabilistic systems.</li>
+</ul>
+
+<div class="box warning"><div class="box-title">Common confusion</div>
+<p>"Model A reports perplexity 8.3 and Model B reports 11.7, so A is the better language model." Not unless they share a tokenizer, a test corpus, <em>and</em> an evaluation protocol. Across different tokenizers, raw per-token perplexities are not even the same units — it's comparing surprise-per-step when the steps differ. Convert to bits-per-byte on identical text, or don't compare.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>A model assigns each token of a test set probability exactly \(0.1\). What is its perplexity, and what does that number mean?</summary><p>The average negative log probability is \(-\log(0.1) = \log 10\), so \(\mathrm{PPL} = e^{\log 10} = 10\) — for a constant-probability model, perplexity is just the reciprocal of that probability. The model is as uncertain as a uniform choice among 10 tokens at every step.</p></details>
+<details><summary>Why would a bigger vocabulary tend to raise per-token perplexity even for an equally good model?</summary><p>With a larger vocabulary, each prediction step must spread probability over more alternatives and each token carries more information (fewer tokens per sentence), so the per-token surprise rises mechanically. The total surprise of the <em>text</em> may be identical — which is why bits-per-byte, which normalizes by the text rather than the tokens, is the fair unit.</p></details>
+</div>
+
+<h2>3. When there is a right answer: accuracy, F1, exact match</h2>
+
+<p>Before generation metrics, review the workhorses for tasks where outputs <em>can</em> be checked against a key — classification, tagging, span extraction. You know these from <a href="03-linear-classification.html">Chapter 3</a> and <a href="11-nlp-text-classification.html">Chapter 11</a>, so this is a fast recap with two worked examples — exactly the kind of thing exams love.</p>
+
+<p><strong>Accuracy</strong> = #correct / #total. Fine when labels are balanced, uninformative when they aren't — consider hate-speech detection where 99% of posts are benign, so a trivial "never hate speech" classifier scores 99%. That's when you switch to <strong>precision</strong> \(= \frac{TP}{TP+FP}\) (when you predict positive, how often are you right?), <strong>recall</strong> \(= \frac{TP}{TP+FN}\) (of all true positives, how many did you find?), and their harmonic mean <strong>F1</strong> \(= \frac{2PR}{P+R}\).</p>
+
+<p>For structured outputs like named entity recognition (<a href="13-sequence-labeling.html">Chapter 13</a>), the convention is strict: a predicted span counts as correct <em>only if it exactly matches a gold span in both boundaries and type</em>, you compute an F1 per entity type, and then you must choose how to average — and the choice changes the number.</p>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>Walk through this NER example carefully — it is worth memorizing. Sentence: <em>"Sarah Jordan was born in California, then moved to New York."</em> Gold: PERSON = "Sarah Jordan"; LOCATION = "California", "New York". Predicted: PERSON = "Sarah"; LOCATION = "Jordan", "California", "York".</p>
+<p><strong>PERSON:</strong> "Sarah" ≠ "Sarah Jordan" (not an exact span match), so precision \(=0/1\), recall \(=0/1\), F1 \(=0\).</p>
+<p><strong>LOCATION:</strong> of the three predictions only "California" is right ("York" misses gold's "New York"), so precision \(=1/3\), recall \(=1/2\), and \(F1 = \frac{2\cdot\frac13\cdot\frac12}{\frac13+\frac12} = 0.4\).</p>
+<p><strong>Macro-F1</strong> averages the per-type scores: \((0 + 0.4)/2 = 0.2\) — every entity type counts equally. <strong>Micro-F1</strong> pools all predictions first: precision \(=1/4\) (4 predictions, 1 correct), recall \(=1/3\) (3 gold entities, 1 found), so \(F1 = \frac{2\cdot\frac14\cdot\frac13}{\frac14+\frac13} \approx 0.286\) — common classes dominate. Same predictions, two defensible numbers: 0.2 vs. 0.286. Always say which average you report.</p>
+</div>
+
+<p>For short-form QA (the SQuAD style you'll meet in Section 5), there are two standard options. <strong>Exact match (EM)</strong>: full credit only for a verbatim match — clean but brutal on "mostly correct" answers. <strong>Word-level F1</strong> between predicted and gold answer strings: with gold "black comedy thriller" and prediction "black comedy", precision \(=2/2\), recall \(=2/3\), F1 \(= \frac{2\cdot 1\cdot\frac23}{1+\frac23} = 0.8\). Generous for partial answers — sometimes too generous, since "York" gets partial credit against "New York" despite being a different place.</p>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>This is the one part of the chapter exams test directly. Quiz 2's Q6.1 gives you a disease affecting 0.1% of the population and asks whether you can call the model good given (a) 99.9% accuracy, (b) precision 0.1% with recall 100%, (c) precision 10% with recall 90% — pure base-rate reasoning of exactly the hate-speech kind. And since the practice problems ship with no solutions, treat the worked example above and the checkpoint below as your answer key.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Work quiz 2's Q6.1: disorder prevalence 0.1%. Is the model good if (a) accuracy is 99.9%? (b) precision 0.1%, recall 100%? (c) precision 10%, recall 90%?</summary><p>(a) No conclusion possible: predicting "healthy" for everyone already achieves 99.9% accuracy at this prevalence, so the number carries no information about finding sick patients. (b) No: precision 0.1% equals the base rate, which is what you'd get by predicting "positive" for <em>everyone</em> — recall 100% is then automatic and worthless. (c) Yes, plausibly good: precision 10% is 100× the base rate, and the model catches 90% of true cases; for a cheap screening test whose positives get a follow-up diagnostic, that trade-off is genuinely useful.</p></details>
+<details><summary>In the Sarah Jordan example, why is micro-F1 higher than macro-F1, and when would you prefer each?</summary><p>Micro pools predictions, so the better-performing, more populous LOCATION class (3 gold entities) outweighs the catastrophic PERSON class (1 entity); macro gives PERSON's 0 a full half of the weight. Prefer macro when you care about every class equally (rare entity types matter); micro when you care about overall per-prediction quality.</p></details>
+<p><strong>Practice:</strong> quiz2 Q6.1(a)–(c) (accuracy/precision/recall under class imbalance).</p>
+</div>
+
+<h2>4. When there are many right answers: generation metrics</h2>
+
+<h3>4.1 N-gram overlap: BLEU, ROUGE, METEOR, chrF</h3>
+
+<p>You met <strong>BLEU</strong> (Papineni et al., 2002, <a href="https://aclanthology.org/P02-1040/">ACL</a>) in <a href="15-seq2seq-attention.html">Chapter 15</a>; here's a recap. BLEU measures <strong>n-gram precision</strong>: what fraction of the <em>predicted</em> n-grams also occur in the reference? Precision rather than recall because we don't want the model to "hallucinate" things that aren't in the reference. For \(n = 1,2,3,4\),</p>
+
+$$
+p_n = \frac{\#(\text{common } n\text{-grams})}{\#(\text{predicted } n\text{-grams})},
+\qquad
+\mathrm{BLEU} = BP \cdot \left( p_1\, p_2\, p_3\, p_4 \right)^{1/4},
+$$
+
+<p>where the geometric mean forces every order of n-gram to be non-terrible, and the <strong>brevity penalty</strong> \(BP = \min\!\left(1,\ e^{\,1 - \mathrm{ref\_len}/\mathrm{pred\_len}}\right)\) blocks the obvious exploit: output only your few most confident n-grams and collect perfect precision. (The full Papineni recipe also <em>clips</em> each n-gram's count at its maximum count in any single reference — blocking the degenerate "the the the the" trick — and is designed as a corpus-level statistic; sentence-level BLEU is unstable.) With multiple references, an n-gram counts if it appears in <em>any</em> reference, which is how BLEU gives partial credit for paraphrase: some human said it that way.</p>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>A running example. Reference: <em>"I took the applied natural language processing class."</em> (8 words). Prediction: <em>"I enrolled in applied natural language processing."</em> (7 words). Matching n-grams: \(p_1 = 5/7\) (I, applied, natural, language, processing), \(p_2 = 3/6\), \(p_3 = 2/5\), \(p_4 = 1/4\) ("applied natural language processing"). The prediction is shorter than the reference, so \(BP = e^{1 - 8/7} = e^{-1/7} \approx 0.867\). The final value: \(0.867 \times \mathrm{geomean}(5/7, 3/6, 2/5, 1/4) = 0.422\). A respectable score for a perfectly good paraphrase — and now watch it break.</p>
+</div>
+
+<p>A single counterexample is the whole critique of overlap metrics. Change the prediction to <em>"I <strong>taught</strong> the natural language processing class."</em> This scores <em>higher</em> BLEU than the "enrolled in" paraphrase — it shares more n-grams with the reference — while meaning something completely different. Word overlap is a rough signal, not a meaning detector.</p>
+
+<p>Three siblings round out the lexical family:</p>
+
+<ul>
+<li><strong>ROUGE</strong> (Lin, 2004, <a href="https://aclanthology.org/W04-1013/">ACL</a>) is BLEU's mirror image: <strong>ROUGE-N is n-gram recall</strong> — what fraction of the <em>reference's</em> n-grams did you produce? — which suits summarization, where the question is "did you cover the content?" (ROUGE-L swaps n-grams for longest-common-subsequence.) Failure mode: it rewards extractive copying, punishes valid abstraction, and scores fluent, factually wrong summaries high.</li>
+<li><strong>METEOR</strong> (Banerjee &amp; Lavie, 2005, <a href="https://aclanthology.org/W05-0909/">ACL</a>) aligns unigrams in stages — exact, then stem, then WordNet synonym match — combines unigram precision and recall with a recall-weighted harmonic mean, and adds a <strong>fragmentation penalty</strong>: fewer, longer contiguous matched chunks (better word order) means a smaller penalty. Better sentence-level correlation than BLEU, at the cost of language-specific resources (WordNet ≈ English-only) and tunable knobs that overfit.</li>
+<li><strong>chrF</strong> (Popović, 2015, <a href="https://aclanthology.org/W15-3049/">ACL</a>) drops words entirely: a <strong>character n-gram F-score</strong> (default character 6-grams, recall-weighted). Morphological variants share most characters, so chrF is robust for morphologically rich languages and needs no tokenizer; WMT meta-evaluations consistently find it correlates with humans better than BLEU, and it's the recommended lexical baseline today.</li>
+</ul>
+
+<div class="box warning"><div class="box-title">Common confusion</div>
+<p>"BLEU is BLEU — I can compare my 27.3 against the 26.1 in that 2019 paper." You usually can't. Post (2018, <a href="https://arxiv.org/abs/1804.08771">arXiv:1804.08771</a>) showed that unreported tokenization, casing, and smoothing choices make cross-paper BLEU comparisons meaningless, and built <strong>sacreBLEU</strong> with versioned signature strings to fix it. Worse, the validity ceiling is real: Callison-Burch et al. (2006, <a href="https://aclanthology.org/E06-1032/">EACL</a>) showed you can raise BLEU without improving translation; Mathur et al. (2020, <a href="https://arxiv.org/abs/2006.06264">arXiv</a>) showed that among <em>strong</em> systems, BLEU differences of a few points often don't reflect real quality differences; and Reiter's structured review of 284 correlation results (2018, <a href="https://aclanthology.org/J18-3002/">Computational Linguistics</a>) concluded BLEU is defensible only as a system-level diagnostic for MT — "does not support using BLEU outside of MT."</p>
+</div>
+
+<h3>4.2 Embedding-based metrics: BERTScore and COMET</h3>
+
+<p>If word overlap can't see that "took" and "enrolled in" are close while "took" and "taught" are far, use representations that can: the contextual embeddings of <a href="16-transformers-pretraining.html">Chapter 16</a>. <strong>BERTScore</strong> (Zhang et al., 2019, <a href="https://arxiv.org/abs/1904.09675">arXiv:1904.09675</a>) is the cleanest bridge from counting to embedding. Encode reference and candidate with BERT; build the full pairwise <strong>cosine-similarity matrix</strong> between their tokens; then do <strong>greedy matching</strong>:</p>
+
+<ul>
+<li>For each <em>reference</em> token, take its maximum similarity over candidate tokens; average these maxima → <strong>BERTScore recall</strong> (did the candidate cover everything in the reference?).</li>
+<li>For each <em>candidate</em> token, take its maximum over reference tokens; average → <strong>BERTScore precision</strong> (is everything in the candidate supported?).</li>
+<li>Harmonic mean → <strong>BERTScore F1</strong>. Optional IDF weighting down-weights common words; baseline rescaling maps scores to a readable range.</li>
+</ul>
+
+<figure>
+<svg viewBox="0 0 560 270" role="img" aria-label="BERTScore greedy matching diagram">
+<defs><marker id="arr1" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<text x="105" y="28" font-size="14" text-anchor="middle" fill="#333" font-weight="bold">Reference tokens</text>
+<text x="455" y="28" font-size="14" text-anchor="middle" fill="#333" font-weight="bold">Candidate tokens</text>
+<rect x="50" y="44" width="110" height="28" fill="#f4f1ea" stroke="#999"/><text x="105" y="63" font-size="13" text-anchor="middle">the</text>
+<rect x="50" y="86" width="110" height="28" fill="#f4f1ea" stroke="#999"/><text x="105" y="105" font-size="13" text-anchor="middle">weather</text>
+<rect x="50" y="128" width="110" height="28" fill="#f4f1ea" stroke="#999"/><text x="105" y="147" font-size="13" text-anchor="middle">is</text>
+<rect x="50" y="170" width="110" height="28" fill="#f4f1ea" stroke="#999"/><text x="105" y="189" font-size="13" text-anchor="middle">cold</text>
+<rect x="50" y="212" width="110" height="28" fill="#f4f1ea" stroke="#999"/><text x="105" y="231" font-size="13" text-anchor="middle">today</text>
+<rect x="400" y="58" width="110" height="28" fill="#d9f2ee" stroke="#0f766e"/><text x="455" y="77" font-size="13" text-anchor="middle">it</text>
+<rect x="400" y="110" width="110" height="28" fill="#d9f2ee" stroke="#0f766e"/><text x="455" y="129" font-size="13" text-anchor="middle">is</text>
+<rect x="400" y="162" width="110" height="28" fill="#d9f2ee" stroke="#0f766e"/><text x="455" y="181" font-size="13" text-anchor="middle">freezing</text>
+<rect x="400" y="214" width="110" height="28" fill="#d9f2ee" stroke="#0f766e"/><text x="455" y="233" font-size="13" text-anchor="middle">today</text>
+<line x1="160" y1="58" x2="398" y2="72" stroke="#555" marker-end="url(#arr1)"/><text x="270" y="55" font-size="13" fill="#0f766e">0.713</text>
+<line x1="160" y1="100" x2="398" y2="172" stroke="#555" marker-end="url(#arr1)"/><text x="232" y="118" font-size="13" fill="#0f766e">0.515</text>
+<line x1="160" y1="142" x2="398" y2="126" stroke="#555" marker-end="url(#arr1)"/><text x="270" y="125" font-size="13" fill="#0f766e">0.858</text>
+<line x1="160" y1="184" x2="398" y2="178" stroke="#555" marker-end="url(#arr1)"/><text x="270" y="172" font-size="13" fill="#0f766e">0.796</text>
+<line x1="160" y1="226" x2="398" y2="229" stroke="#555" marker-end="url(#arr1)"/><text x="270" y="218" font-size="13" fill="#0f766e">0.913</text>
+</svg>
+<figcaption>Figure 1 — BERTScore's greedy matching on the paper's own example (reference <em>"the weather is cold today"</em>, candidate <em>"it is freezing today"</em>). Each reference token is matched to its most cosine-similar candidate token in contextual-embedding space; the average of the five maxima is BERTScore recall. Note "cold" happily matches "freezing" — the match n-gram metrics can never make.</figcaption>
+</figure>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>Read the recall straight off Figure 1: the per-reference-token maxima are \(0.713, 0.515, 0.858, 0.796, 0.913\), so</p>
+$$
+R_{\mathrm{BERT}} = \frac{0.713 + 0.515 + 0.858 + 0.796 + 0.913}{5} = \frac{3.795}{5} = 0.759.
+$$
+<p>Precision repeats the procedure column-wise (max over reference tokens for each candidate token), and F1 is their harmonic mean. The paper's optional IDF weights (e.g. 7.94 for "weather" vs. 1.27 for "the") would up-weight the rare, contentful words before averaging.</p>
+</div>
+
+<p>BERTScore correlates with human judgment better than n-gram metrics on MT and captioning and is more robust on adversarial paraphrases — but it is not magic: scores depend on the encoder checkpoint and layer (report the hash), it inherits the encoder's biases and languages, and it will still happily reward fluent text that is factually wrong.</p>
+
+<p>The next step up is to <em>learn</em> the metric from human judgments. <strong>COMET</strong> (Rei et al., 2020, <a href="https://arxiv.org/abs/2009.09025">arXiv:2009.09025</a>) is the standard for MT: a cross-lingual encoder (XLM-R) jointly encodes <em>the source sentence, the hypothesis, and the reference</em> — note that BLEU never even looks at the source — and a regression head trained on human judgments produces the score. State-of-the-art human correlation at WMT 2019; reference-free variants (COMET-QE/CometKiwi) drop the reference entirely. (BLEURT, Sellam et al. 2020, <a href="https://arxiv.org/abs/2004.04696">arXiv:2004.04696</a>, is the same idea with a synthetic-perturbation pretraining stage.) The generic costs of learned metrics: opaque, drift on unseen domains and language pairs, blind spots for numbers, named entities, and negation, and a circularity risk once people tune against them — Goodhart again.</p>
+
+<h3>4.3 Factuality metrics: a cautionary tale</h3>
+
+<p>One family of learned metrics matters enough to RAG and summarization (see <a href="18-retrieval-rag.html">Chapter 18</a>) to deserve its own deep dive: <strong>factuality metrics</strong>, which judge whether a generated claim is supported by a grounding document. A good entry point is <strong>MiniCheck</strong> (Tang, Laban &amp; Durrett, EMNLP 2024): train a small binary classifier on cleverly built synthetic data — use an LLM to generate documents that support only <em>some</em> of a set of claims, so the unsupported-but-on-topic claims become hard negatives — and use the model's probability of "supported" as the score.</p>
+
+<p>Now the deep dive itself: <em>“Verify with Caution: The Pitfalls of Relying on Imperfect Factuality Metrics”</em> (Godbole et al.). On the LLM-AggreFact benchmark (11 datasets spanning summarization, RAG-style QA, and post-hoc verification), the best metrics — prompting GPT-4, or the fine-tuned Bespoke-7B — reach only 76–77% balanced accuracy, and the pitfalls compound from there:</p>
+
+<ul>
+<li><strong>They disagree about which examples are errors:</strong> the error sets flagged by GPT-4 vs. Bespoke-7B have intersection-over-union below 50% on 5 of 14 datasets — your error analysis depends on which judge you picked.</li>
+<li><strong>Balanced accuracy hides an asymmetry:</strong> true-negative rate (catching actual hallucinations) is often far below true-positive rate — on one dataset TPR ≈ 0.95 but TNR ≈ 0.3.</li>
+<li><strong>System-level scores skew:</strong> aggregated error rates over- or under-estimate a system's true error rate depending on dataset, so the apparent <em>headroom</em> for improvement is often a metric artifact.</li>
+<li><strong>The mechanism is surface similarity bias:</strong> metrics implicitly assume "high word overlap with the source ⇔ factual." Binned by ROUGE-2 precision against the source, they penalize correct paraphrases (low TPR at low overlap) and miss copy-heavy subtle errors (low TNR at high overlap) — the Section 4.1 lesson reborn inside a neural judge.</li>
+<li><strong>Partial fix:</strong> calibrate the decision threshold per dataset with a few gold labels — on one dataset this cuts system-level bias from 14.4 to 3.4 points. The takeaway for metric <em>users</em>: never trust absolute error rates from an automatic factuality metric; do some manual validation.</li>
+</ul>
+
+<h3>4.4 A twist: measuring diversity with Self-BLEU</h3>
+
+<p>One last metric, because it inverts everything above. For open-ended tasks (story generation, synthetic data) you also care whether the model produces <em>varied</em> outputs — and RL post-training tends to collapse diversity (for example: ask for a coffee joke five times, get the identical "it got mugged!" joke five times). <strong>Self-BLEU</strong>: sample \(K\) outputs for the same prompt; score each one with BLEU using the other \(K-1\) as references; average. Here <strong>lower is better</strong> — low similarity between your own samples means high diversity. The inverted polarity is exactly the kind of gotcha that shows up on quizzes.</p>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>BLEU is precision-oriented and ROUGE is recall-oriented. Match each to its task (MT vs. summarization) and explain why the orientation fits.</summary><p>BLEU→MT: precision punishes hallucinated content ("don't say things that aren't in the reference"), and the brevity penalty patches the resulting incentive to say almost nothing. ROUGE→summarization: recall asks "did your summary cover the reference content?", which is the point of a summary; precision matters less when outputs are deliberately short.</p></details>
+<details><summary>Why does BERTScore handle the "cold"/"freezing" pair correctly but still score a fluent, factually wrong summary highly?</summary><p>Cosine similarity of contextual embeddings captures meaning <em>similarity</em>, so synonyms and paraphrases match. But the metric only compares the candidate to the reference token-by-token; a candidate that is semantically close to the reference while flipping one critical fact (a name, a number, a negation) still achieves high average similarity. Semantic similarity is not factual correctness — that's what factuality metrics attempt, with the Section 4.3 caveats.</p></details>
+<details><summary>You compute Self-BLEU = 0.92 for one model and 0.45 for another on the same prompt. Which is more diverse?</summary><p>The second. Self-BLEU measures how much each sample overlaps the model's <em>other</em> samples, so high values mean near-duplicate outputs (mode collapse) and low values mean diversity. Polarity is inverted relative to ordinary BLEU.</p></details>
+</div>
+
+<h2>5. Datasets and the benchmark treadmill</h2>
+
+<h3>5.1 What makes a dataset</h3>
+
+<p>Metrics are half the recipe; the other half is <em>what you evaluate on</em>. Here is a checklist of design dimensions for any dataset: <strong>task</strong>, <strong>domain</strong>, <strong>style/length</strong>, <strong>level of challenge</strong>, label <strong>noise</strong>, <strong>size</strong> — and the one to keep returning to, <strong>ecological validity</strong>: does this dataset match a real-world use case? Datasets are either <em>found</em> (data with natural labels, or tests designed for humans) or <em>created</em> (by crowdworkers, experts, or language models), and the case studies below expose a pattern worth stating as a law: <strong>ecological validity and challenge tend to trade off.</strong> EuroParl (EU parliament proceedings, translated into all member languages by law) and Natural Questions (real Google queries paired with Wikipedia) are ecologically valid and not designed to be hard; MMLU, GSM8K, and GPQA (expert-written science questions designed to <em>not</em> be Google-able by non-experts in 30 minutes) are deliberately hard and ecologically artificial — nobody's real use case is multiple-choice exams. The three audiences return: developers want a large suite including hard capability showcases; researchers want several datasets for <em>their task</em> to show generality; deployers need ecologically valid data, full stop.</p>
+
+<h3>5.2 The lineage: SQuAD to HELM</h3>
+
+<figure>
+<svg viewBox="0 0 760 215" role="img" aria-label="Timeline of NLP benchmarks 2016 to 2023">
+<defs><marker id="arr2" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<line x1="25" y1="105" x2="745" y2="105" stroke="#555" stroke-width="1.5" marker-end="url(#arr2)"/>
+<rect x="38" y="38" width="90" height="42" fill="#f4f1ea" stroke="#999"/><text x="83" y="56" font-size="13" text-anchor="middle">SQuAD</text><text x="83" y="72" font-size="12" text-anchor="middle" fill="#666">2016</text>
+<line x1="83" y1="80" x2="83" y2="103" stroke="#999"/>
+<rect x="138" y="128" width="90" height="42" fill="#f4f1ea" stroke="#999"/><text x="183" y="146" font-size="13" text-anchor="middle">GLUE</text><text x="183" y="162" font-size="12" text-anchor="middle" fill="#666">2018</text>
+<line x1="183" y1="128" x2="183" y2="107" stroke="#999"/>
+<rect x="238" y="38" width="96" height="42" fill="#f4f1ea" stroke="#999"/><text x="286" y="56" font-size="13" text-anchor="middle">SuperGLUE</text><text x="286" y="72" font-size="12" text-anchor="middle" fill="#666">2019</text>
+<line x1="286" y1="80" x2="286" y2="103" stroke="#999"/>
+<rect x="344" y="128" width="90" height="42" fill="#f4f1ea" stroke="#999"/><text x="389" y="146" font-size="13" text-anchor="middle">MMLU</text><text x="389" y="162" font-size="12" text-anchor="middle" fill="#666">2020</text>
+<line x1="389" y1="128" x2="389" y2="107" stroke="#999"/>
+<rect x="444" y="38" width="110" height="42" fill="#f4f1ea" stroke="#999"/><text x="499" y="56" font-size="13" text-anchor="middle">GSM8K · HumanEval</text><text x="499" y="72" font-size="12" text-anchor="middle" fill="#666">2021</text>
+<line x1="499" y1="80" x2="499" y2="103" stroke="#999"/>
+<rect x="564" y="128" width="110" height="42" fill="#f4f1ea" stroke="#999"/><text x="619" y="146" font-size="13" text-anchor="middle">BIG-bench · HELM</text><text x="619" y="162" font-size="12" text-anchor="middle" fill="#666">2022</text>
+<line x1="619" y1="128" x2="619" y2="107" stroke="#999"/>
+<rect x="630" y="38" width="118" height="42" fill="#d9f2ee" stroke="#0f766e"/><text x="689" y="56" font-size="13" text-anchor="middle">MT-Bench · Arena</text><text x="689" y="72" font-size="12" text-anchor="middle" fill="#666">2023</text>
+<line x1="689" y1="80" x2="689" y2="103" stroke="#0f766e"/>
+<text x="183" y="196" font-size="12" text-anchor="middle" fill="#b91c1c">"superhuman" in ~1 yr</text>
+<text x="389" y="196" font-size="12" text-anchor="middle" fill="#b91c1c">chance → ~90% in 3 yrs</text>
+<text x="619" y="196" font-size="12" text-anchor="middle" fill="#0f766e">multi-metric / live evals</text>
+</svg>
+<figcaption>Figure 2 — the benchmark treadmill, 2016–2023. Each static suite saturates ("superhuman" scores that don't survive adversarial probing), prompting a harder successor; by 2022 the field pivots from harder datasets to multi-metric frameworks (HELM) and live preference evaluation (Chatbot Arena).</figcaption>
+</figure>
+
+<p>Walk the timeline. <strong>SQuAD</strong> (Rajpurkar et al., 2016, <a href="https://arxiv.org/abs/1606.05250">arXiv:1606.05250</a>): 100,000+ crowd-written questions over Wikipedia paragraphs, extractive-span answers, scored with the EM and word-F1 of Section 3. It launched the leaderboard era — and systems blew past the human 86.8 F1, partly by exploiting annotation artifacts. <strong>SQuAD 2.0</strong> (<a href="https://arxiv.org/abs/1806.03822">arXiv:1806.03822</a>) responded with 50k+ adversarial <em>unanswerable</em> questions so models must learn to abstain — for example, asking "What was the name of the 1937 treaty?" of a passage that mentions a 1937 treaty without naming it.</p>
+
+<p><strong>GLUE</strong> (Wang et al., 2018, <a href="https://arxiv.org/abs/1804.07461">arXiv:1804.07461</a>) bundled nine sentence-level understanding tasks into one aggregate score to reward <em>task-general</em> models — you saw in <a href="16-transformers-pretraining.html">Chapter 16</a> how BERT smashed it. The leaderboard exceeded the human baseline within roughly a year: the canonical saturation. <strong>SuperGLUE</strong> (Wang et al., 2019, <a href="https://arxiv.org/abs/1905.00537">arXiv:1905.00537</a>) was the explicit reaction — "a stickier benchmark" of harder tasks — and was itself effectively saturated by T5/PaLM-era models. Benchmark lifespans were shrinking.</p>
+
+<p><strong>MMLU</strong> (Hendrycks et al., 2020, <a href="https://arxiv.org/abs/2009.03300">arXiv:2009.03300</a>) changed what was tested: 57 multiple-choice subjects from elementary to professional level, evaluated few-shot or zero-shot — probing knowledge absorbed <em>in pretraining</em>. GPT-3 was barely above chance in 2020; by 2023–24 frontier models reported ~86–90%, amid known answer-key errors and contamination disputes. It remains the most-quoted "general capability" number of the LLM era. (A sample item: "How many numbers are in the list 25, 26, …, 100?" — answer 76.)</p>
+
+<p><strong>BIG-bench</strong> (Srivastava et al., 2022, <a href="https://arxiv.org/abs/2206.04615">arXiv:2206.04615</a>) crowd-sourced 204 tasks from 450 authors to probe beyond-current capabilities; its findings — some tasks improve smoothly with scale, others jump abruptly; social bias often <em>increased</em> with scale — and its distilled hard subset BBH became standard. <strong>HELM</strong> (Liang et al., 2022, <a href="https://arxiv.org/abs/2211.09110">arXiv:2211.09110</a>) is the capstone: not a dataset but a framework — a taxonomy of scenarios × metrics, measuring every scenario on <em>seven</em> axes (accuracy, calibration, robustness, fairness, bias, toxicity, efficiency) precisely because single-number leaderboards hide trade-offs.</p>
+
+<p>Two 2021 benchmarks changed <em>how</em> we score, not just what we ask. <strong>GSM8K</strong> (Cobbe et al., 2021, <a href="https://arxiv.org/abs/2110.14168">arXiv:2110.14168</a>): 8.5k crowdworker-written grade-school math word problems with rationales (for example: Mary's vacuum lasts 10 minutes per charge, 4 minutes per room, 5 rooms → 20 minutes → 2 charges). Its method contribution — training <em>verifiers</em> to rank many sampled solutions — was an early demonstration that test-time compute can beat fine-tuning, and the dataset became the arithmetic-reasoning yardstick (and later the central exhibit in contamination studies; Section 7). <strong>HumanEval</strong> (Chen et al., 2021, <a href="https://arxiv.org/abs/2107.03374">arXiv:2107.03374</a>, the Codex paper): 164 hand-written Python problems where generated code is judged by <strong>functional correctness against unit tests</strong> — explicitly rejecting BLEU for code. Execution-based evaluation needed a new metric, and the one they defined is now everywhere.</p>
+
+<div class="box mathbox"><div class="box-title">The math</div>
+<p><strong>pass@k</strong> is the probability that at least one of \(k\) sampled completions solves the problem. The naive estimate — sample \(k\), check if any passes — is high-variance, and plugging an empirical solve rate into \(1-(1-\hat{p})^k\) is biased. The Codex paper's unbiased estimator: sample \(n \ge k\) completions per problem, count the number \(c\) that pass, and compute</p>
+$$
+\widehat{\text{pass@}k} \;=\; 1 - \frac{\binom{n-c}{\,k\,}}{\binom{n}{\,k\,}},
+$$
+<p>averaged over problems. The fraction is the probability that a random size-\(k\) subset of your \(n\) samples contains <em>none</em> of the \(c\) passing ones — exact combinatorics instead of a plug-in approximation.</p>
+</div>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>One problem, \(n = 5\) samples, \(c = 2\) pass, and you want pass@2. Unbiased estimator: \(\binom{3}{2} = 3\) ways to pick 2 samples that both fail, \(\binom{5}{2} = 10\) ways to pick any 2, so</p>
+$$
+\widehat{\text{pass@}2} = 1 - \frac{3}{10} = 0.7.
+$$
+<p>The naive plug-in \(1 - (1 - 2/5)^2 = 1 - 0.36 = 0.64\) underestimates — it pretends draws are independent with replacement when your \(k\) picks are actually without replacement from a finite sample. With this machinery, the Codex paper reports 70.2% pass@100: sample enough candidates and <em>some</em> completion usually works, which is exactly the observation that launched best-of-N inference.</p>
+</div>
+
+<h3>5.3 Stress testing: finding the failures on purpose</h3>
+
+<p>This brings us to the deployer's question: before trusting a model, can you find its weaknesses? (The motivation is thoroughly real-world: the Air Canada chatbot whose invented refund policy a court made the airline honor, and a tracker of AI-in-court cases exploding after 2023.) Three strategies:</p>
+
+<ul>
+<li><strong>Adversarial examples:</strong> hypothesize a shortcut the model uses, then construct inputs that break it. The classic case is the adversarial-SQuAD attack: append the distractor <em>"Quarterback Jeff Dean had jersey number 37 in Champ Bowl XXXIV"</em> to a Super Bowl passage and ask which quarterback was 38 in Super Bowl XXXIII — the answer flips from the correct John Elway to Jeff Dean. The model was matching surface words (quarterback, Bowl, numbers), not reading.</li>
+<li><strong>Adversarial data collection:</strong> put humans in the loop to <em>continuously</em> hunt for fooling examples — <strong>Dynabench</strong> (Kiela et al., 2021, <a href="https://arxiv.org/abs/2104.14337">arXiv:2104.14337</a>), a moving-target benchmark that can't be memorized (at the cost of drifting toward adversarial weirdness).</li>
+<li><strong>Long-tail probing:</strong> the "Embers of Autoregression" examples show GPT-4 succeeding on common task variants and failing on rare ones <em>of identical algorithmic difficulty</em>: it counts 30 i's correctly but calls 29 i's "30"; decodes rot-13 (common online) but not shift-12; computes "multiply by 9/5 and add 32" (the Fahrenheit formula) but botches "multiply by 7/5 and add 31." LLMs fail when the task or output is improbable under the pretraining distribution — a non-human failure pattern that random test sets won't surface.</li>
+</ul>
+
+<p>Safety stress-testing — jailbreaks, refusal robustness, targeted persuasion — is the same logic aimed at harm, and gets its full treatment in <a href="22-risks-safety.html">Chapter 22</a>.</p>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>Every model release you'll read this year — and every model card you'll skim before choosing an API — leads with exactly the numbers in Figure 2: MMLU, GSM8K, HumanEval pass@k, arena scores. This section is the decoder ring: when a release notes "92% GSM8K," you now know that's crowdworker-written grade-school math, scored by final answer, historically contaminated (Section 7), and ecologically nothing like your use case. And if you ever build a benchmark yourself, the design checklist — task, ecological validity, domain, challenge, noise, size — is the rubric reviewers will hold you to.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Why are ecological validity and challenge a trade-off? Give one example of each extreme.</summary><p>Found data that reflects real needs (EuroParl translations, Natural Questions from real searches) wasn't constructed to be hard, so strong models saturate it; datasets built to be hard (GPQA's expert questions designed to resist 30 minutes of Googling) test capabilities nobody exercises in deployment. A deployer needs validity; a developer chasing capability headroom needs challenge; confusing the two audiences produces meaningless claims.</p></details>
+<details><summary>With \(n=10\) samples of which \(c=3\) pass, compute pass@1 with the unbiased estimator. Sanity-check it against intuition.</summary><p>\(1 - \binom{7}{1}/\binom{10}{1} = 1 - 7/10 = 0.3\) — for \(k=1\) the estimator reduces to the empirical pass rate \(c/n\), exactly as it should.</p></details>
+<details><summary>What does "benchmark saturation" look like, mechanically, and why doesn't a saturated score mean the task is solved?</summary><p>Leaderboard scores exceed the human baseline and the benchmark stops discriminating between systems (GLUE "superhuman" within a year; SuperGLUE next; MMLU from chance to ~90% in three years). But the score measures performance on <em>that dataset's distribution</em>, artifacts included — SQuAD-era systems were "superhuman" yet collapsed when the adversarial-SQuAD attack appended one distractor sentence. Saturation means the dataset has run out of headroom, not that the underlying capability is complete.</p></details>
+</div>
+
+<h2>6. LLM-as-judge</h2>
+
+<p>By 2022, chat models produced open-ended responses with no references to compare against: reference-based metrics had nothing to grab. The field's answer was disarmingly direct: <em>just ask an LLM</em> whether the output is good. This buys reference-free evaluation, applicable to any task, customizable to any rubric. The paper that made it respectable is <strong>"Judging LLM-as-a-Judge with MT-Bench and Chatbot Arena"</strong> (Zheng et al., 2023, <a href="https://arxiv.org/abs/2306.05685">arXiv:2306.05685</a>), which contributed both benchmarks <em>and</em> the validation: GPT-4's judgments agree with human preferences over 80% of the time — about the rate at which humans agree with each other.</p>
+
+<p>The judging protocols, in decreasing order of reliability:</p>
+
+<ul>
+<li><strong>Pairwise comparison:</strong> the judge sees the prompt and two answers, outputs A/B/tie. Most discriminative. Verdicts aggregate into win rates or, at scale, a <strong>Bradley–Terry</strong> model: each system \(i\) gets a strength \(\beta_i\), and the probability \(i\) beats \(j\) is \(\frac{e^{\beta_i}}{e^{\beta_i} + e^{\beta_j}}\) — fit the \(\beta\)'s to millions of battles by maximum likelihood (the logistic machinery of <a href="03-linear-classification.html">Chapter 3</a>) and a ranking emerges. <strong>Chatbot Arena</strong> does exactly this with anonymized human votes between two hidden models. A worked number: if \(\beta_A - \beta_B = \ln 2 \approx 0.69\), model A wins \(\frac{2}{2+1} = 2/3\) of battles against B.</li>
+<li><strong>Pointwise (single-answer) grading:</strong> the judge scores each answer 1–10 (MT-Bench's mode, over its 80 curated multi-turn questions). Scales linearly with the number of systems, but calibration across prompts is poor — scores famously cluster around 7/10.</li>
+<li><strong>Reference-guided grading:</strong> give the judge a gold solution, as MT-Bench does for math and code. Judges are bad at grading reasoning they couldn't do themselves; without the reference they confidently bless wrong arithmetic.</li>
+<li><strong>G-Eval</strong> (Liu et al., 2023, <a href="https://arxiv.org/abs/2303.16634">arXiv:2303.16634</a>) refines pointwise grading: the judge auto-generates chain-of-thought evaluation steps from your criteria, then the final score is the <em>probability-weighted sum over score tokens</em>, giving continuous fine-grained values instead of integer clumps.</li>
+</ul>
+
+<h3>6.1 The bias catalog</h3>
+
+<p>LLM judges are not neutral instruments, and the biases are documented with numbers you should know:</p>
+
+<ul>
+<li><strong>Position bias.</strong> Judges favor an answer because of <em>where it appears in the prompt</em>. Wang et al. (2023, <a href="https://arxiv.org/abs/2305.17926">arXiv:2305.17926</a>, "Large Language Models are not Fair Evaluators") showed that manipulating answer order <em>alone</em> could make Vicuna-13B "beat" ChatGPT on 66 of 80 test queries. Fixes: judge both orders and aggregate; count inconsistent verdicts as ties (Zheng et al.'s mitigation); escalate disagreements to humans.</li>
+<li><strong>Verbosity bias.</strong> Judges prefer longer answers at equal quality. Saito et al. (2023, <a href="https://arxiv.org/abs/2310.10076">arXiv:2310.10076</a>) quantify it for GPT-4 preference labeling; Zheng et al. show judges fail "repetitive list" attacks. The standard fix is <strong>length-controlled AlpacaEval</strong> (Dubois et al., 2024, <a href="https://arxiv.org/abs/2404.04475">arXiv:2404.04475</a>): regress the length effect out of win rates — which raised correlation with Chatbot Arena from 0.94 to 0.98. When debiasing a metric makes it agree <em>better</em> with humans, the bias was real.</li>
+<li><strong>Self-preference.</strong> Judges favor their own (or stylistically similar) generations. Panickssery et al. (2024, <a href="https://arxiv.org/abs/2404.13076">arXiv:2404.13076</a>, "LLM Evaluators Recognize and Favor Their Own Generations") provide the smoking gun: GPT-4 and Llama-2 can <em>recognize</em> their own outputs, and there is a <strong>linear correlation between self-recognition ability and self-preference strength</strong> — evidence the bias flows through recognition, not coincidence. Corollary: never use the model being evaluated (or its sibling) as the sole judge.</li>
+<li><strong>Weak reasoning grading,</strong> plus assorted fragilities: rubric-wording sensitivity, score compression, and vulnerability to "judge-charming" adversarial text.</li>
+</ul>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Judging LLM-as-a-Judge with MT-Bench and Chatbot Arena</strong> (Zheng et al., 2023) — <a href="https://arxiv.org/abs/2306.05685">arXiv:2306.05685</a>. Validates GPT-4 as a judge (&gt;80% agreement with humans, on par with human–human agreement), introduces both MT-Bench and Chatbot Arena, and names the position/verbosity/self-enhancement bias taxonomy that every later mitigation targets. The single most load-bearing paper in modern LLM evaluation.</p>
+</div>
+
+<div class="box warning"><div class="box-title">Common confusion</div>
+<p>"GPT-4 gave my system 8.2/10, so it's an 82%-quality system." Judge scores are <em>relative, ordinal</em> signals, not absolute measurements: they compress toward the top of the scale, drift with the rubric prompt, and carry every bias above. The defensible uses are comparisons under a fixed judge and protocol — with order randomization, length control, a reference answer where reasoning is involved, and a periodic human audit. The same warning applied to factuality metrics in Section 4.3: automatic judges rank; humans calibrate.</p>
+</div>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>LLM-as-judge isn't only an evaluation tool — it is the labeling engine inside modern alignment pipelines (RLAIF, preference-data generation for the DPO/RLHF stage you saw in <a href="16-transformers-pretraining.html">Chapter 16</a>). Every judge bias in this section becomes a <em>training signal</em> bias downstream: verbosity bias in the judge produces verbose models, self-preference produces style monocultures. If you run automatic evals in research, the Section 8 checklist plus order-swapping and length control are the minimum bar reviewers now expect.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Your judge prefers answer A when A is shown first, and answer B when B is shown first. What do you report?</summary><p>That's position bias caught in the act. Following Zheng et al., either average over both orders or record the pair as a tie; if many pairs are order-inconsistent, your judge lacks the discrimination to call these comparisons at all, and you should escalate to a stronger judge or to humans.</p></details>
+<details><summary>Why is the Panickssery et al. result (linear self-recognition/self-preference correlation) stronger evidence than just observing that GPT-4-as-judge prefers GPT-4 outputs?</summary><p>The raw preference could be benign — maybe GPT-4's outputs really are better, so any good judge prefers them. Tying preference strength to <em>recognition ability</em>, dose-dependently, shows the judge favors outputs <em>because</em> it identifies them as its own (or its style), which is a property of the judge, not the answers' quality.</p></details>
+<details><summary>Two models have Bradley–Terry strengths \(\beta_A = 1.5\), \(\beta_B = 0.5\). What win probability for A does the model predict?</summary><p>\(P(A \text{ beats } B) = e^{1.5}/(e^{1.5}+e^{0.5}) = 1/(1+e^{-1}) \approx 0.73\). Only the <em>difference</em> \(\beta_A-\beta_B = 1\) matters — Bradley–Terry strengths, like Elo, are defined up to an additive constant.</p></details>
+</div>
+
+<h2>7. Contamination: when the model has seen the test</h2>
+
+<p>Static benchmarks have a fatal interaction with web-scale pretraining: the test set is on the web, so the test set is in the training data. This is <strong>contamination</strong>, and it converts "capability" numbers into memorization numbers. (It is the web-scale sequel to the dataset story above, and no honest 2026 treatment of benchmarks can skip it.) Three studies define the state of the art:</p>
+
+<ul>
+<li><strong>The natural experiment.</strong> Roberts et al. (2023, <a href="https://arxiv.org/abs/2310.10628">arXiv:2310.10628</a>, "Data Contamination Through the Lens of Time") exploit training cutoffs: GPT models score significantly better on Codeforces and Project Euler problems <em>released before</em> their cutoff than after, with the gap tracking each problem's GitHub popularity. Same task, same difficulty, different release date — clean longitudinal evidence that contamination inflates scores.</li>
+<li><strong>The statistical test.</strong> Oren et al. (2023, <a href="https://arxiv.org/abs/2310.17623">arXiv:2310.17623</a>, "Proving Test Set Contamination in Black Box Language Models") turn detection into hypothesis testing via <strong>exchangeability</strong>: a benchmark is an unordered set, so an uncontaminated model should assign the same likelihood to the dataset in its canonical file order as in random shuffles. If the canonical order is systematically more likely, the model memorized the file — a provable guarantee needing no training-data access, sensitive even to datasets seen a few times. (Their audit of five popular open models found little widespread contamination; the method matters more than that verdict.)</li>
+<li><strong>The replication.</strong> Zhang et al. (2024, <a href="https://arxiv.org/abs/2405.00332">arXiv:2405.00332</a>) commissioned <strong>GSM1k</strong> — a from-scratch clone of GSM8K, matched on difficulty and human solve rates. Several model families dropped by <strong>up to 8%</strong> on GSM1k relative to GSM8K, with systematic overfitting across sizes — and a model's gap correlated with its probability of <em>generating GSM8K test items verbatim</em>. Frontier models showed minimal gaps: capability and contamination are distinguishable, if someone checks.</li>
+</ul>
+
+<p>The defense you'll see in model cards — n-gram overlap "decontamination" of training data — is necessary but insufficient: paraphrased test items and benchmark-derived fine-tuning data sail through n-gram filters.</p>
+
+<p>The obvious remedy is live evaluation: Chatbot Arena's prompts arrive fresh from real users, so there is nothing to memorize. But <strong>The Leaderboard Illusion</strong> (Singh et al., 2025, <a href="https://arxiv.org/abs/2504.20879">arXiv:2504.20879</a>) audited the Arena and found the gaming had moved up a level: undisclosed <em>private testing</em> lets favored providers submit many variants and publish only the best (best-of-N selection bias on the leaderboard itself); battle data flows asymmetrically (roughly 19–20% of all battles each to Google and OpenAI models, versus 29.7% <em>shared across 83 open-weight models</em>); and silent deprecations distort rankings. Arena-data access confers gains the authors characterize as overfitting to Arena-specific dynamics, not quality. Goodhart's law does not care whether your benchmark is static or live — when a measure becomes a target, <em>someone</em> will optimize the measure.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>A Careful Examination of Large Language Model Performance on Grade School Arithmetic</strong> (Zhang et al., 2024) — <a href="https://arxiv.org/abs/2405.00332">arXiv:2405.00332</a>. Built GSM1k, a difficulty-matched fresh clone of GSM8K, and found up-to-8% drops with overfitting that correlates with verbatim memorization of test items. The constructive template for contamination auditing: don't argue about the old test set — replicate it.</p>
+</div>
+
+<h2>8. Human evaluation and statistics, done right</h2>
+
+<p>Human evaluation is the <strong>gold standard</strong> — ask real people whether the output is good — and in principle it is. In practice, the meta-evaluation literature shows the gold tarnishes fast:</p>
+
+<ul>
+<li><strong>Untrained crowds can't see quality.</strong> Clark et al. (2021, <a href="https://arxiv.org/abs/2107.00061">arXiv:2107.00061</a>, "All That's 'Human' Is Not Gold") found crowd evaluators distinguished GPT-3 text from human text at <em>chance level</em>; three training interventions raised accuracy only to ~55%. Karpinska et al. (2021, <a href="https://arxiv.org/abs/2109.06835">arXiv:2109.06835</a>) found the same on Mechanical Turk even with qualification filters — expert raters and side-by-side designs worked far better — and their survey of 45 papers found chronic under-reporting of who rated what, with what instructions, for what pay.</li>
+<li><strong>Experts and crowds disagree — trust the experts.</strong> Freitag et al. (2021, <a href="https://arxiv.org/abs/2104.14478">arXiv:2104.14478</a>, "Experts, Errors, and Context") ran a large-scale <strong>MQM</strong> (Multidimensional Quality Metrics) study: professional translators annotate typed error <em>spans</em> with severities, yielding weighted error scores instead of gut ratings. The expert MQM rankings <strong>overturned the WMT crowd rankings</strong> — and several automatic metrics correlated with the experts better than the crowd raters did. Read that twice: badly designed human evaluation is <em>worse</em> than good automatic evaluation.</li>
+<li><strong>Most comparisons are underpowered.</strong> Card et al. (2020, <a href="https://arxiv.org/abs/2010.06595">arXiv:2010.06595</a>, "With Little Power Comes Great Responsibility") ran power analyses across NLP: typical test sets are too small to reliably detect the ~0.5–1-point improvements papers routinely claim — many GLUE tasks are underpowered for small effects, SQuAD comparisons near the top of the leaderboard are underpowered, and most human studies severely so. An underpowered comparison that comes out "significant" is quite likely an exaggerated fluke.</li>
+</ul>
+
+<p>Which brings us to significance testing, the part of evaluation the field most consistently skips. Two tools cover most NLP cases. For corpus-level metrics like BLEU/chrF/COMET, <strong>paired bootstrap resampling</strong> (Koehn, 2004, <a href="https://aclanthology.org/W04-3250/">EMNLP</a>): resample test sentences with replacement many times, recompute both systems' scores per resample, and report the fraction of resamples where A beats B — an empirical p-value plus confidence intervals. For everything else, the decision protocol of Dror et al. (2018, <a href="https://aclanthology.org/P18-1128/">ACL</a>, "The Hitchhiker's Guide to Testing Statistical Significance in NLP"): parametric tests only when score distributions justify them; otherwise sign/McNemar for paired classification decisions, permutation or bootstrap for arbitrary metrics. Their survey finding — significance testing in ACL papers is "often ignored or misused" — is the quiet scandal behind every leaderboard.</p>
+
+<p>Finally, reproducibility. Biderman et al. (2024, <a href="https://arxiv.org/abs/2405.14782">arXiv:2405.14782</a>, "Lessons from the Trenches on Reproducible Evaluation of Language Models"), distilling three years of maintaining the LM Evaluation Harness, show that seemingly trivial details — prompt formatting, few-shot example choice, answer extraction, per-token vs. per-byte likelihood normalization for multiple choice — swing reported scores by whole points. That is why your locally reproduced MMLU number doesn't match the paper. Prescriptions: standardized, versioned eval code; exact configs; and variance across prompts and seeds instead of single numbers.</p>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>Card et al. is the paper that will permanently change how you read "+0.8 over SOTA" — and how you write your own results sections. When you report an evaluation in a course project or a paper, the minimum credible kit is: a significance test appropriate to the metric (bootstrap for corpus metrics, McNemar for paired accuracy), a power-informed test-set size, and variance over prompts/seeds for LLM evals. None of this is exotic; all of it is routinely omitted, which is exactly why doing it makes your claims stand out.</p>
+</div>
+
+<h2>9. The honest-evaluation checklist</h2>
+
+<p>Everything in this chapter, compressed into the procedure you should actually run the next time you need to claim "my system is better."</p>
+
+<div class="box example"><div class="box-title">Worked example — evaluating your own system, start to finish</div>
+<p><strong>1. Name your audience and claim.</strong> Developer, researcher, or deployer (Section 1)? "Better overall," "better at task X," or "good enough for use case Y" require different datasets.</p>
+<p><strong>2. Pick datasets deliberately.</strong> Use the checklist — task, ecological validity, domain, style, challenge, noise, size. Multiple datasets per task; for deployment, at least one ecologically valid set that matches your real inputs.</p>
+<p><strong>3. Pick metrics that can see your failure mode.</strong> Right-answer tasks: accuracy/EM/F1, with macro vs. micro stated. Generation: a lexical metric (chrF or sacreBLEU with its signature string) <em>plus</em> a semantic one (BERTScore/COMET); for grounded generation, a factuality metric you have manually spot-validated (Section 4.3); for open-ended generation, a diversity check (Self-BLEU — lower is better).</p>
+<p><strong>4. If using an LLM judge:</strong> pairwise where possible, both presentation orders, length control, reference answers for math/code, a judge that isn't your model's sibling, and a periodic human audit of verdicts.</p>
+<p><strong>5. Check contamination.</strong> Compare performance on pre- vs. post-cutoff items where possible (Roberts), run an exchangeability probe on suspect benchmarks (Oren), and treat any score on a famous static benchmark as an upper bound (GSM1k).</p>
+<p><strong>6. Do the statistics.</strong> Paired bootstrap or permutation test for the headline comparison; a power sanity-check before claiming ~1-point gains; variance over prompts and seeds, not one run.</p>
+<p><strong>7. If running human eval:</strong> trained or expert raters, side-by-side comparative design, randomized order, measured inter-annotator agreement, and report instructions, population, and pay.</p>
+<p><strong>8. Stress test before you ship.</strong> Hypothesize shortcuts and attack them (adversarial examples), probe the long tail, and red-team safety behavior.</p>
+<p><strong>9. Report so others can reproduce:</strong> exact eval code version, configs, prompts, and metric signatures.</p>
+</div>
+
+<h2>Summary</h2>
+
+<ul>
+<li>Every evaluation is a <strong>metric × dataset</strong> pair, judged relative to an <strong>audience</strong> (developer / researcher / deployer); "90% accuracy at QA" with no dataset named is meaningless, and the field's history is four eras of proxies being gamed — Goodhart's law is the chapter's only true constant.</li>
+<li><strong>Perplexity</strong> \(= \exp(-\frac1N \sum_i \log p(x_i \mid x_{\lt i}))\) is the effective branching factor of a language model; it is incomparable across tokenizers (use bits-per-byte), domain-dependent, protocol-sensitive, and only weakly tied to downstream usefulness.</li>
+<li>For right-answer tasks: accuracy fails under class imbalance; use precision/recall/F1, know <strong>macro vs. micro</strong> averaging (the NER example: 0.2 vs. 0.286 on identical predictions), and EM vs. word-F1 for span QA.</li>
+<li>Generation metrics climb a ladder of semantics: <strong>BLEU</strong> (clipped n-gram precision × brevity penalty) and <strong>ROUGE</strong> (n-gram recall) → <strong>METEOR/chrF</strong> → <strong>BERTScore</strong> (greedy cosine matching of contextual embeddings) → learned metrics like <strong>COMET</strong>; every rung still rewards fluent text that is subtly wrong, and even neural factuality metrics inherit a surface-overlap bias.</li>
+<li>The benchmark lineage SQuAD → GLUE → SuperGLUE → MMLU → BIG-bench → HELM is a saturation treadmill; <strong>GSM8K</strong> and <strong>HumanEval</strong> (with the unbiased pass@k estimator \(1 - \binom{n-c}{k}/\binom{n}{k}\)) added reasoning and execution-based scoring; HELM's answer is multi-metric measurement rather than harder questions.</li>
+<li><strong>LLM judges</strong> agree with humans ~80% of the time but carry position bias (66/80 verdict flips from reordering alone), verbosity bias (fixed by length-controlled AlpacaEval), and self-preference that scales linearly with self-recognition — mitigate with order swaps, length control, references, and human audits.</li>
+<li><strong>Contamination</strong> is measurable (cutoff natural experiments, exchangeability tests) and material (up-to-8% GSM8K→GSM1k drops); even live arenas get Goodharted via private testing and asymmetric data access (the Leaderboard Illusion).</li>
+<li>Human evaluation is only a gold standard when designed: expert MQM overturned crowd rankings, untrained crowds judge fluent LLM text at chance, and most test sets are statistically <strong>underpowered</strong> for the ~1-point claims built on them — so test significance (paired bootstrap), check power, and report variance.</li>
+</ul>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>A startup claims its 7B model "beats GPT-4 on GSM8K." Using this chapter, list four specific questions you'd ask before believing the headline.</summary><p>(1) Contamination: does the model show a gap on a fresh replication like GSM1k, or generate GSM8K items verbatim? Was any GSM8K-derived data in fine-tuning? (2) Protocol: same prompts, few-shot examples, and answer-extraction code for both models (Biderman et al. show these swing scores by points)? (3) Statistics: is the gap significant under a paired test on the 1.3k test items, and is the test even powered for a gap that size? (4) Construct: GSM8K is crowd-written grade-school arithmetic with low ecological validity — does "beats GPT-4" generalize to any task you care about, or to a single saturated, famous benchmark?</p></details>
+<details><summary>Why can't BLEU, BERTScore, and an LLM judge — all three — be safely replaced by just the strongest one?</summary><p>Because their blind spots differ, and triangulation is the only defense against proxy gaming. BLEU/chrF are transparent and ungameable-by-style but meaning-blind; BERTScore sees paraphrase but not factuality; judges see instruction-following and tone but carry position/verbosity/self-preference biases and can be charmed. A system that wins on all three for the right reasons is far more likely to be genuinely better than one optimized against any single proxy — Goodhart's law applies to each metric individually, and triangulation raises the cost of gaming.</p></details>
+<details><summary>Design, in three sentences, an honest human evaluation comparing two summarization systems.</summary><p>Recruit trained or expert raters (not unfiltered crowdworkers) and show summaries side-by-side in randomized order, blind to system identity, with a precise rubric — comparative judgments, per Karpinska et al. and Freitag et al. Run a power analysis first (Card et al.) to size the study for the effect you expect, and measure inter-annotator agreement. Report the comparison with a paired significance test plus instructions, rater population, and pay.</p></details>
+<p><strong>Practice:</strong> quiz2 Q6.1(a)–(c) (evaluation metrics under class imbalance); quiz2 Q6.2 and Q7(1) exercise the same "match the method to the deployment scenario" judgment this chapter's audience framing trains.</p>
+</div>
+
+<h2>Going deeper</h2>
+
+<ul>
+<li><strong>Judging LLM-as-a-Judge with MT-Bench and Chatbot Arena</strong> — Zheng et al., 2023 (<a href="https://arxiv.org/abs/2306.05685">arXiv:2306.05685</a>). The foundational modern-eval paper: read it for the bias taxonomy as much as the benchmarks.</li>
+<li><strong>Holistic Evaluation of Language Models (HELM)</strong> — Liang et al., 2022 (<a href="https://arxiv.org/abs/2211.09110">arXiv:2211.09110</a>). The best conceptual map of what to measure and why single-number leaderboards mislead; the taxonomy sections alone are worth it.</li>
+<li><strong>Lessons from the Trenches on Reproducible Evaluation of Language Models</strong> — Biderman et al., 2024 (<a href="https://arxiv.org/abs/2405.14782">arXiv:2405.14782</a>). The practitioner's manual: why your MMLU number differs from the paper's, and how to report evals others can reproduce.</li>
+<li><strong>With Little Power Comes Great Responsibility</strong> — Card et al., 2020 (<a href="https://arxiv.org/abs/2010.06595">arXiv:2010.06595</a>). Pair with Dror et al., 2018 (<a href="https://aclanthology.org/P18-1128/">ACL</a>) for choosing the right significance test.</li>
+<li><strong>AI and the Everything in the Whole Wide World Benchmark</strong> — Raji et al., 2021 (<a href="https://arxiv.org/abs/2111.15366">arXiv:2111.15366</a>). The construct-validity critique of benchmark culture — the essential counterweight to everything a leaderboard tempts you to believe. (More annotated picks in <a href="23-papers.html">Chapter 23</a>.)</li>
+</ul>
+
+
+</div>
+</main>
+<script>window.ROOT='../';</script>
+<script src="../assets/nav.js"></script>
+</body>
+</html>

@@ -1,0 +1,483 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>4 · Generalization &amp; Regularization — Zero to Hero: ML &amp; NLP</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+  onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'\\(',right:'\\)',display:false}]});"></script>
+</head>
+<body>
+<main>
+<div class="content">
+
+<h1>Generalization &amp; Regularization</h1>
+<p class="chapter-meta">Part I · ~45 min read · What this chapter assumes: the risk/ERM framing and i.i.d. data model from <a href="01-learning-problem.html">Chapter 1</a>, least squares and GD/SGD from <a href="02-linear-regression.html">Chapter 2</a>, and linear classifiers from <a href="03-linear-classification.html">Chapter 3</a>. · What you'll be able to do after: diagnose under/overfitting from train–test curves, state and use the finite-class generalization theorem, derive ridge regression and explain why \(\ell_1\) gives sparsity while \(\ell_2\) doesn't, run a clean train/validation/test workflow, and explain double descent — why enormous neural networks generalize anyway.</p>
+
+<p>Everything you've done so far — least squares in <a href="02-linear-regression.html">Chapter 2</a>, logistic regression and the perceptron in <a href="03-linear-classification.html">Chapter 3</a> — was about fitting the training data. This chapter asks the question the whole field hangs on: <strong>why should a model that fits the data you have say anything true about data you haven't seen?</strong> Supervised learning rests on four pillars — loss, representation, optimization, and <em>generalization</em> — and they are <em>all related, with the fuel that powers everything being data.</em> The first three pillars were Chapters 1–3. This chapter is the fourth, and it is the conceptual heart of Part I.</p>
+
+<p>The plan: first we make overfitting concrete and visible. Then we prove (yes, actually prove) a theorem saying generalization is possible, and extract its famous rule of thumb. We reframe the phenomenon as the bias–variance trade-off, then build the classical toolkit against overfitting — \(\ell_2\), \(\ell_0\), and \(\ell_1\) regularization, implicit regularization, and validation-based model selection. And then we confront the modern embarrassment: deep networks violate the rule of thumb by orders of magnitude and generalize beautifully. The chapter ends with double descent, the picture that reconciles the two worlds.</p>
+
+<h2>Overfitting, made concrete</h2>
+
+<p>Linear models are limited: a straight line can't fit an arch. Here is the standard fix, which you'll meet again in <a href="05-kernels-svm.html">Chapter 5</a> on kernels:</p>
+
+<ol>
+<li>Apply a <strong>nonlinear feature map</strong> \(\phi(x) : \mathbb{R}^d \to \mathbb{R}^M\) that transforms each input into a richer feature space.</li>
+<li>Run plain linear regression <em>on the transformed features</em>.</li>
+</ol>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>Work this out: take the arch \(y = 1 - x^2\) on \(x \in [-1, 1]\) — hopeless for a line in \(x\). Now map \(x\) to three features,</p>
+$$\phi(x) = \begin{pmatrix} 1 \\ x \\ x^2 \end{pmatrix} \in \mathbb{R}^3 .$$
+<p>With weights \(w = (1, 0, -1)\), the <em>linear</em> model in the new space computes \(w^{\mathsf T}\phi(x) = 1\cdot 1 + 0\cdot x + (-1)\cdot x^2 = 1 - x^2\) — exactly the truth. A nonlinear function of \(x\) is a linear function of \(\phi(x)\).</p>
+</div>
+
+<p>The general recipe for one-dimensional inputs is the <strong>polynomial basis</strong>: \(\phi(x) = (1, x, x^2, \ldots, x^M)^{\mathsf T}\), so that \(f(x) = w_0 + \sum_{m=1}^{M} w_m x^m\). Put another way: learning a linear model in the new space = learning an <em>M-degree polynomial</em> in the original space. (One warning: a <em>linear</em> feature map \(\phi(x) = Ax\) does nothing — a linear function of a linear function is still linear in the original features. The nonlinearity is the whole point.)</p>
+
+<p>So why not crank \(M\) up forever? Run the classic experiment (the Bishop sine-fitting setup, which there's a Colab notebook for): sample 10 noisy points from a sine curve, then fit polynomials of degree \(M = 0, 1, 3, 9\). Degree 0 and 1 are too rigid. Degree 3 tracks the sine nicely. Degree 9 passes through <em>every single training point</em> — zero training error — while oscillating wildly between them. This distills into definitions worth memorizing verbatim:</p>
+
+<ul>
+<li>\(M \le 2\) is <strong>underfitting</strong>: large training error <em>and</em> large test error.</li>
+<li>\(M \ge 9\) is <strong>overfitting</strong>: small training error but <strong>large test error</strong>.</li>
+</ul>
+
+<figure>
+<svg viewBox="0 0 500 320" role="img" aria-label="Training and test error versus polynomial degree M">
+<defs><marker id="arr1" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<line x1="60" y1="260" x2="455" y2="260" stroke="#555" stroke-width="1.5" marker-end="url(#arr1)"/>
+<line x1="60" y1="260" x2="60" y2="35" stroke="#555" stroke-width="1.5" marker-end="url(#arr1)"/>
+<text x="250" y="295" font-size="13" fill="#333" text-anchor="middle">M (polynomial degree)</text>
+<text x="30" y="150" font-size="13" fill="#333" transform="rotate(-90 30 150)" text-anchor="middle">error (E&#8201;RMS)</text>
+<text x="60" y="276" font-size="12" fill="#666" text-anchor="middle">0</text>
+<text x="186" y="276" font-size="12" fill="#666" text-anchor="middle">3</text>
+<text x="312" y="276" font-size="12" fill="#666" text-anchor="middle">6</text>
+<text x="438" y="276" font-size="12" fill="#666" text-anchor="middle">9</text>
+<polyline points="60,132 102,161 144,161 186,201 228,201 270,201 312,201 354,202 396,203 438,62" fill="none" stroke="#c0392b" stroke-width="2.5"/>
+<circle cx="60" cy="132" r="3.5" fill="#c0392b"/><circle cx="102" cy="161" r="3.5" fill="#c0392b"/><circle cx="144" cy="161" r="3.5" fill="#c0392b"/><circle cx="186" cy="201" r="3.5" fill="#c0392b"/><circle cx="228" cy="201" r="3.5" fill="#c0392b"/><circle cx="270" cy="201" r="3.5" fill="#c0392b"/><circle cx="312" cy="201" r="3.5" fill="#c0392b"/><circle cx="354" cy="202" r="3.5" fill="#c0392b"/><circle cx="396" cy="203" r="3.5" fill="#c0392b"/><circle cx="438" cy="62" r="3.5" fill="#c0392b"/>
+<polyline points="60,161 102,187 144,187 186,234 228,235 270,235 312,236 354,236 396,237 438,260" fill="none" stroke="#0f766e" stroke-width="2.5"/>
+<circle cx="60" cy="161" r="3.5" fill="#0f766e"/><circle cx="102" cy="187" r="3.5" fill="#0f766e"/><circle cx="144" cy="187" r="3.5" fill="#0f766e"/><circle cx="186" cy="234" r="3.5" fill="#0f766e"/><circle cx="228" cy="235" r="3.5" fill="#0f766e"/><circle cx="270" cy="235" r="3.5" fill="#0f766e"/><circle cx="312" cy="236" r="3.5" fill="#0f766e"/><circle cx="354" cy="236" r="3.5" fill="#0f766e"/><circle cx="396" cy="237" r="3.5" fill="#0f766e"/><circle cx="438" cy="260" r="3.5" fill="#0f766e"/>
+<rect x="80" y="42" width="180" height="48" fill="#f4f1ea" stroke="#999" rx="4"/>
+<line x1="92" y1="58" x2="116" y2="58" stroke="#0f766e" stroke-width="2.5"/><text x="122" y="62" font-size="13" fill="#333">Training error</text>
+<line x1="92" y1="78" x2="116" y2="78" stroke="#c0392b" stroke-width="2.5"/><text x="122" y="82" font-size="13" fill="#333">Test error</text>
+<text x="438" y="48" font-size="12" fill="#c0392b" text-anchor="end">overfit</text>
+<text x="78" y="120" font-size="12" fill="#666">underfit</text>
+</svg>
+<figcaption>Figure 1 — Training vs. test error as polynomial degree \(M\) grows (Bishop-style plot). Training error falls monotonically to 0 at \(M=9\); test error falls, plateaus around \(M=3\)–\(8\), then explodes. The takeaway: <em>more complicated models ⇒ larger gap between training and test error.</em></figcaption>
+</figure>
+
+<p>What does the degree-9 fit actually look like numerically? The fitted least-squares coefficients are spectacular:</p>
+
+<table>
+<tr><th>coefficient</th><th>\(M=1\)</th><th>\(M=3\)</th><th>\(M=9\)</th></tr>
+<tr><td>\(w_0\)</td><td>0.82</td><td>0.31</td><td>0.35</td></tr>
+<tr><td>\(w_1\)</td><td>−1.27</td><td>7.99</td><td>232.37</td></tr>
+<tr><td>\(w_2\)</td><td></td><td>−25.43</td><td>−5321.83</td></tr>
+<tr><td>\(w_3\)</td><td></td><td>17.37</td><td>48568.31</td></tr>
+<tr><td>\(w_6\)</td><td></td><td></td><td>−1061800.52</td></tr>
+<tr><td>\(w_9\)</td><td></td><td></td><td>125201.43</td></tr>
+</table>
+
+<div class="box intuition"><div class="box-title">Intuition</div>
+<p>The degree-9 polynomial threads 10 points exactly by balancing coefficients of size <em>one million</em> against each other — a knife-edge cancellation tuned to this particular noisy sample. <strong>Large weights ⇒ more complex model.</strong> That single observation motivates everything in the regularization sections below: if huge weights are the signature of overfitting, penalize weight size directly.</p>
+</div>
+
+<p>There are two remedies before regularization even appears. <strong>Method 1: more data.</strong> Refit the same \(M=9\) polynomial with \(N=15\), then \(N=100\) points: with 100 points the degree-9 fit hugs the true sine despite all its capacity. <em>More data ⇒ smaller gap between training and test error.</em> Overfitting is never a property of the model alone — it's a mismatch between model complexity and data size. <strong>Method 2: control complexity</strong> — pick \(M\) by validation (we'll do this properly in the model-selection section), or, when \(\phi\) is fixed, penalize the weights. That second idea is regularization.</p>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Why must training error decrease (weakly) as \(M\) grows?</summary><p>The function classes are nested: every degree-3 polynomial is a degree-9 polynomial with the top six coefficients set to 0. A bigger class can only fit the training set better (or equally well). Test error has no such guarantee — that's the whole problem.</p></details>
+<details><summary>Your model has 2% training error and 25% test error. Underfitting or overfitting, and what are the two standard fixes?</summary><p>Overfitting: small training error, large test error, large gap. Fixes: get more data, or reduce/penalize model complexity (smaller \(M\), or add a regularizer; you could also tune this trade-off with validation data).</p></details>
+<p>Practice: hw1 P3.4 (k-NN: plot train vs. validation error across \(k\) and discuss overfitting); hw1 P4.1 (train vs. test objective gap for least squares).</p>
+</div>
+
+<h2>A theorem that says learning is possible</h2>
+
+<p>Figure 1 is an experiment. Can we <em>prove</em> that small training error implies small true error? Recall from <a href="01-learning-problem.html">Chapter 1</a>: the <strong>risk</strong> of a predictor is its expected loss on a fresh draw from the data distribution \(D\),</p>
+$$R(f) = \mathbb{E}_{(x,y)\sim D}\big[\ell(f(x), y)\big],$$
+<p>where here \(\ell\) is the 0-1 loss \(\mathbb{1}(f(x) \neq y)\) — risk is just the probability of a mistake on unseen data. Empirical risk minimization (ERM) picks the function in our class \(\mathcal{F}\) with the lowest <em>training</em> error. We need two assumptions:</p>
+
+<ul>
+<li><strong>Finite function class:</strong> \(|\mathcal{F}|\) is finite. For example, \(\mathcal{F} = \{f(x) = w^{\mathsf T}x : w \in \{-1,0,1\}^d\}\), so \(|\mathcal{F}| = 3^d\).</li>
+<li><strong>Realizability:</strong> there exists \(f^* \in \mathcal{F}\) with \(y = f^*(x)\) for all \(x\) — labels are noiselessly produced by some function in our class.</li>
+</ul>
+
+<div class="box mathbox"><div class="box-title">The math — the finite-class generalization theorem</div>
+<p><strong>Theorem.</strong> Let \(\mathcal{F}\) be a function class of size \(|\mathcal{F}|\), and suppose \(y = f^*(x)\) for some \(f^* \in \mathcal{F}\). Draw a training set \(S = \{(x_1,y_1),\ldots,(x_n,y_n)\}\) of size \(n\) i.i.d. from \(D\), and let</p>
+$$f_S^{ERM} = \operatorname*{argmin}_{f \in \mathcal{F}} \frac{1}{n}\sum_{i=1}^{n} \ell(f(x_i), y_i).$$
+<p>For any constants \(\epsilon, \delta \in (0,1)\): if</p>
+$$n \ \ge\ \frac{\ln(|\mathcal{F}|/\delta)}{\epsilon},$$
+<p>then with probability at least \(1-\delta\) over the draw of the training set, \(R(f_S^{ERM}) \le \epsilon\).</p>
+<p>Symbols: \(\epsilon\) is the true-error level you'll tolerate; \(\delta\) is the probability of being unlucky with your sample; \(n\) is how much data you need. The class size enters only through \(\ln|\mathcal{F}|\) — <strong>logarithmically</strong>.</p>
+</div>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>Plug in numbers: take \(\epsilon = 0.1\), \(\delta = 0.1\). Then \(n \ge \ln(|\mathcal{F}|/0.1)/0.1 = 10\ln(10|\mathcal{F}|)\) samples guarantee that, with probability 0.9, the ERM solution has true error at most 10%.</p>
+<p>Now a discretization example that extracts the rule of thumb. Suppose your functions have \(d\) tunable parameters, each restricted to \(\{-1, 0, +1\}\): then \(|\mathcal{F}| = 3^d\), and</p>
+$$n \ \ge\ \frac{\ln(3^d/\delta)}{\epsilon} \;=\; \frac{d\ln 3 + \ln(1/\delta)}{\epsilon}.$$
+<p>Concretely, with \(d = 100\), \(\epsilon = \delta = 0.1\): \(n \ge (100 \times 1.0986 + 2.3026)/0.1 \approx 1122\) — roughly 11 samples per parameter. (Compactly, this is \(d\ln(3/\delta)/\epsilon\): what matters is the <em>linear</em> dependence on \(d\).)</p>
+</div>
+
+<p>That linear dependence is the punchline, and it is worth highlighting as exam material:</p>
+
+<blockquote><p>"A useful rule of thumb: to guarantee generalization, make sure that your training data set size \(n\) is at least <strong>linear in the number \(d\) of free parameters</strong> in the function that you're trying to learn."</p></blockquote>
+
+<p>The proof is short enough to actually own, and it's one of the prettiest arguments in the subject. The cleanest way to structure it is around the idea of <strong>"getting tricked."</strong></p>
+
+<div class="box mathbox"><div class="box-title">The math — proof by union bound</div>
+<p>Define the bad set \(\mathcal{F}_{bad} = \{f \in \mathcal{F} : R(f) \gt \epsilon\}\): functions whose true error is unacceptably high. You "get tricked" if some bad function looks perfect on your training set and gets returned by ERM.</p>
+<p><strong>Step 1 (one fixed bad function).</strong> By realizability, \(f^*\) has empirical risk exactly 0, so any ERM output must also have empirical risk 0. A fixed \(f' \in \mathcal{F}_{bad}\) can therefore only be selected if it agrees with \(f^*\) on <em>all</em> \(n\) training points. Each i.i.d. point independently catches \(f'\) with probability at least \(\epsilon\) (that's what \(R(f') \gt \epsilon\) means), so</p>
+$$\Pr_{S \sim D^n}[f' \text{ is an ERM}] \;\le\; (1-\epsilon)^n \;\le\; e^{-\epsilon n},$$
+<p>using \(1 - x \le e^{-x}\) (sketch the two curves to convince yourself).</p>
+<p><strong>Step 2 (any bad function).</strong> The <strong>union bound</strong> says the probability that <em>any</em> of several events happens is at most the sum of their probabilities. Summing over all of \(\mathcal{F}_{bad}\):</p>
+$$\Pr_{S \sim D^n}\Big[\text{some } f \in \mathcal{F}_{bad} \text{ is an ERM}\Big] \;\le\; |\mathcal{F}_{bad}|\, e^{-\epsilon n} \;\le\; |\mathcal{F}|\, e^{-\epsilon n}.$$
+<p><strong>Step 3 (solve for \(n\)).</strong> Set \(|\mathcal{F}|e^{-\epsilon n} \le \delta\) and solve: \(n \ge \ln(|\mathcal{F}|/\delta)/\epsilon\). With that much data, with probability \(1-\delta\) no bad function survives, so \(R(f_S^{ERM}) \le \epsilon\). \(\blacksquare\)</p>
+</div>
+
+<div class="box intuition"><div class="box-title">Intuition</div>
+<p>Here is a Venn-style picture for the union bound where <em>each dot is an entire training set</em> \(S\), and each circle \(E_f\) is the set of training sets on which bad function \(f\) sneaks through. Each circle is exponentially small (\(e^{-\epsilon n}\)); the union bound just says the circles together cover at most \(|\mathcal{F}|\) times one circle's area. Bigger function class ⇒ more circles ⇒ more ways to be tricked ⇒ more data needed. <strong>Function-class size is the price of expressiveness, and you pay it in data.</strong> Mercifully, you pay only \(\ln|\mathcal{F}|\).</p>
+</div>
+
+<p>Three relaxations, so you know the theorem isn't a toy: (1) finite \(|\mathcal{F}|\) extends to infinite classes like hyperplanes via VC-dimension-style arguments; (2) 0-1 loss extends to real-valued losses (regression); (3) dropping realizability gives <strong>agnostic learning</strong> — a similar guarantee on the train–test <em>gap</em>, but with \(\epsilon^2\) in the denominator (noise makes learning quadratically harder in \(1/\epsilon\)).</p>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>This exact proof pattern is homework: hw1 P2 has you prove a sample-complexity bound \(n \ge 4\log(4/\delta)/\epsilon\) for learning axis-aligned rectangles — same skeleton (find the bad event, bound it per-region with \((1-\epsilon/4)^n\)-style terms, union-bound over four strips). Since the practice PDFs ship without solutions, internalize the three-step recipe here: <em>fix one bad hypothesis → exponential bound → union bound → solve for \(n\)</em>. It also explains why everyone counts parameters: when you hear that a model has 7 billion parameters, the classical rule of thumb says you'd want training data on that scale — and the discretization calculation above is where that instinct comes from. Hold that thought for the double-descent section, where the rule of thumb gets publicly humiliated.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Where exactly does the proof use realizability? Where does it use i.i.d.?</summary><p>Realizability guarantees \(f^*\) has empirical risk 0, forcing any ERM to be perfect on the training set — so "bad \(f\) selected" requires "bad \(f\) perfect on all \(n\) points." Independence lets the probability of surviving all \(n\) points factor into a product \(\le (1-\epsilon)^n\); identical distribution makes each factor \(\le 1-\epsilon\).</p></details>
+<details><summary>Doubling the function class size costs how much extra data?</summary><p>Only an additive \(\ln 2/\epsilon\) samples, since \(n\) scales with \(\ln|\mathcal{F}|\). Expressiveness is cheap on a log scale — which is exactly why the \(\ell_0\) sparsity calculation later in this chapter works out so well.</p></details>
+<p>Practice: hw1 P2.1–2.4 (PAC-style rectangle learning: ERM, bad training sets, sample complexity via union bound).</p>
+</div>
+
+<h2>The bias–variance trade-off</h2>
+
+<p>The underfitting/overfitting phenomenon has a classical name, and the two-sided definition uses the same sine-fitting figures from before:</p>
+
+<ul>
+<li>A model whose complexity is too <em>small</em> for the task <strong>underfits</strong>. This is a model with <strong>large bias</strong>: "the model's accuracy will not improve even if we add a lot of training data." The \(M=1\) straight line through the sine data is the picture — no amount of extra data makes a line bend.</li>
+<li>A model whose complexity is too <em>large</em> for the available data <strong>overfits</strong>. This is a model with <strong>high variance</strong>: "the model's predictions will vary a lot with the randomness in the training data (it can even fit any noise in the training data)." The \(M=9\) polynomial is the picture — resample the 10 points and you get a wildly different curve each time.</li>
+</ul>
+
+<div class="box mathbox"><div class="box-title">The math — the decomposition</div>
+<p>For squared loss, the expected error of a learned predictor \(\hat f\) at a point \(x\) splits into three pieces:</p>
+$$\mathbb{E}\big[(y - \hat f(x))^2\big] \;=\; \underbrace{\big(\mathbb{E}[\hat f(x)] - f(x)\big)^2}_{\text{bias}^2} \;+\; \underbrace{\mathrm{Var}\big(\hat f(x)\big)}_{\text{variance}} \;+\; \underbrace{\sigma^2}_{\text{noise}}.$$
+<p>Read each symbol: the expectation \(\mathbb{E}\) is over the randomness of the <em>training sample</em> (and the label noise); \(f(x)\) is the true function; \(\mathbb{E}[\hat f(x)]\) is the average prediction you'd get across many re-drawn training sets. <strong>Bias</strong> is how far that average is from the truth — the error your function class makes even with unlimited data. <strong>Variance</strong> is how much your prediction wobbles from one training sample to the next. \(\sigma^2\) is irreducible label noise that no model can remove.</p>
+</div>
+
+<p>The trade-off, classically: enlarging the function class (raising \(M\), adding features) lowers bias but raises variance; shrinking it does the opposite. Test error is the sum, so it traces the U-shape of Figure 1: the red curve falls while bias dominates, bottoms out near \(M=3\) (test error ≈ 0.27 in the plot, with training error ≈ 0.12), and spikes to ≈ 0.9 at \(M=9\) where variance takes over completely (training error 0). The \(M=1\) fit sits at the other end: training ≈ 0.33 and test ≈ 0.45, both large — bias. Note also what "more data" does in this language: it attacks <em>variance</em> (the \(N=100\), \(M=9\) fit was tame) but does nothing for bias — exactly the definition of bias as the error that "will not improve even if we add a lot of training data."</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Neural Networks and the Bias/Variance Dilemma</strong> (Geman et al., 1992) — <a href="https://direct.mit.edu/neco/article/4/1/1/5624/Neural-Networks-and-the-Bias-Variance-Dilemma">Neural Computation</a>. The canonical ML statement of the decomposition (expected squared error = bias² + variance + noise), analyzed for nonparametric estimators including neural networks. Its pessimistic conclusion — that large neural networks must be variance disasters whose complexity needs careful limiting — framed two decades of intuition, and is precisely what double descent later complicated.</p>
+</div>
+
+<div class="box warning"><div class="box-title">Common confusion</div>
+<p>"High bias" does not mean "bad model" and "high variance" does not mean "noisy data." Both terms describe the <em>learning procedure as a random variable of the training sample</em>. A high-bias model is consistently wrong in the same way (rerun training, get the same wrong line). A high-variance model is inconsistently wrong (rerun training, get a different wild polynomial). Diagnosis matters because the cures differ: bias → richer model/features; variance → more data, regularization, or a simpler model.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>You train the same architecture on five disjoint training sets and the five models agree closely with each other but are all quite wrong. Bias or variance?</summary><p>High bias, low variance: predictions are stable across samples (low variance) but systematically off (the class can't represent the truth, or is over-regularized). More data won't help; more capacity or better features will.</p></details>
+<details><summary>In the decomposition, which terms can regularization affect, and in which direction?</summary><p>Regularization typically reduces variance (it stops the fit from chasing sample noise) while increasing bias (it pulls the fit away from flexible solutions, e.g. toward small weights). It never touches \(\sigma^2\). The art is trading a little bias for a lot of variance — that's the U-shaped test curve in λ you'll see in the next section.</p></details>
+<p>Practice: hw4 P3.1–3.5 (explain train/test accuracy and generalization-gap trends as tree/forest hyperparameters vary, with 4000- vs 1000-sample training sets); quiz2 Q7(6) (pick plausible train/test error curves vs. max_depth, min_samples_leaf, training-set size).</p>
+</div>
+
+<h2>Explicit regularization: \(\ell_2\), \(\ell_0\), \(\ell_1\)</h2>
+
+<p>Here is the single most reused template in classical ML. Instead of minimizing training error alone, minimize</p>
+$$G(w) \;=\; \mathrm{RSS}(w) \;+\; \lambda\, \psi(w),$$
+<p>where \(\mathrm{RSS}(w) = \|Xw - y\|_2^2\) is the residual sum of squares from <a href="02-linear-regression.html">Chapter 2</a>, \(\psi : \mathbb{R}^d \to \mathbb{R}^{+}\) is a <strong>regularizer</strong> that measures how "complex" the weight vector is (common choices: \(\|w\|_2^2\), \(\|w\|_1\)), and \(\lambda \gt 0\) is the <strong>regularization coefficient</strong>. The knob behaves exactly as you'd guess: at \(\lambda = 0\) you recover plain ERM; as \(\lambda \to +\infty\) the data is ignored and \(w \to \operatorname{argmin}_w \psi(w)\) (usually \(w = 0\)). In between, \(\lambda\) trades training error against complexity. There is an equivalent <em>constrained</em> ("frequentist") form — \(\operatorname{argmin}_w \mathrm{RSS}(w)\) subject to \(\psi(w) \le \beta\) — which will give us the geometric picture below; either \(\lambda\) or \(\beta\) is chosen by cross-validation.</p>
+
+<p>Why should you regularize at all if you have plenty of data? Here is a viewpoint worth keeping because it's the philosophy of the entire deep-learning era: <em>we should always be trying to fit a more expressive model if possible. We want our function class to be rich enough that we could almost overfit if we are not careful</em> — and regularization is a relatively simple knob that lets you live safely in that regime.</p>
+
+<h3>\(\ell_2\): ridge regression</h3>
+
+<p>Take \(\psi(w) = \|w\|_2^2 = \sum_j w_j^2\) — penalize the squared length of the weight vector, the direct response to the exploding-coefficient table above.</p>
+
+<div class="box mathbox"><div class="box-title">The math — ridge in closed form</div>
+$$G(w) = \|Xw - y\|_2^2 + \lambda\|w\|_2^2$$
+<p>Set the gradient to zero (the same calculus as least squares in <a href="02-linear-regression.html">Chapter 2</a>, plus one extra term):</p>
+$$\nabla G(w) = 2(X^{\mathsf T}Xw - X^{\mathsf T}y) + 2\lambda w = 0 \;\Rightarrow\; (X^{\mathsf T}X + \lambda I)\,w = X^{\mathsf T}y$$
+$$\boxed{\;w^* = (X^{\mathsf T}X + \lambda I)^{-1}X^{\mathsf T}y\;}$$
+<p>This is <strong>ridge regression</strong>. Note the quiet superpower: \(X^{\mathsf T}X + \lambda I\) is <em>always</em> invertible for \(\lambda \gt 0\), even when \(X^{\mathsf T}X\) is singular (e.g. when \(n \lt d\)) — the regularized solution always exists and is unique.</p>
+</div>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>One feature, two data points: \(X = (1, 2)^{\mathsf T}\), \(y = (2, 3)^{\mathsf T}\). Then \(X^{\mathsf T}X = 1 + 4 = 5\) and \(X^{\mathsf T}y = 2 + 6 = 8\).</p>
+<ul>
+<li>Plain least squares (\(\lambda = 0\)): \(w = 8/5 = 1.6\).</li>
+<li>Ridge, \(\lambda = 0.5\): \(w = 8/5.5 \approx 1.45\).</li>
+<li>Ridge, \(\lambda = 5\): \(w = 8/(5+5) = 0.8\) — half the unregularized value.</li>
+</ul>
+<p>Every \(\lambda \gt 0\) <em>shrinks</em> the weight toward 0; bigger \(\lambda\), more shrinkage, never exactly zero. The same effect shows up on the degree-9 sine fit: the coefficient \(w_1\) goes from 232.37 (unregularized) to 4.74 at \(\ln\lambda = -18\) to −0.05 at \(\ln\lambda = 0\), and the wild oscillation flattens into a good fit — then, if you push \(\lambda\) too far, into an underfit horizontal line. The \(E_{\mathrm{RMS}}\)-vs-\(\ln\lambda\) plot is the same U-shape as Figure 1 with \(\lambda\) on the x-axis (small \(\lambda\): variance; large \(\lambda\): bias).</p>
+</div>
+
+<p>Three more views of ridge, each one exam-worthy. <strong>(a) Eigenvalue view:</strong> inverting \(X^{\mathsf T}X\) means inverting its eigenvalues; adding \(\lambda I\) shifts every eigenvalue up by \(\lambda\), which both fixes exact zeros (non-invertibility) and damps the near-zero eigendirections where the fit is unstable. <strong>(b) Min-norm view:</strong> work out what happens when \(n \lt d\) and infinitely many \(w\) satisfy \(Xw = y\) exactly: as \(\lambda \to 0^{+}\), ridge picks, among all perfect interpolators, <strong>the one with smallest \(\|w\|_2^2\)</strong> — the minimum-norm solution. File this away; it returns in both the implicit-regularization and double-descent sections. <strong>(c) Bayesian view:</strong> MAP estimation with a Gaussian prior \(N(0, \gamma^2 I)\) on \(w\) and Gaussian label noise \(N(0,\sigma^2)\) is <em>exactly</em> ridge with \(\lambda = \sigma^2/\gamma^2\): regularization = a prior belief that weights are small, and a stronger prior (smaller \(\gamma\)) means a larger effective \(\lambda\).</p>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>The \(\ell_2\) idea never went away: "weight decay" in deep learning is this penalty, and it ships in the default optimizer (AdamW) used to train modern transformers. On the practice side, hw2 P3.1–3.2 is precisely this section: with \(d = n\), the unregularized solution \(w = X^{-1}y\) interpolates the training data and you measure its (terrible) test error; then you sweep the ridge \(\lambda\) over \(\{0.0005, \ldots, 500\}\) and plot the U-shaped test-error curve yourself. No solutions are provided for the homework PDFs, so the worked example above is your reference for what the closed form should look like.</p>
+</div>
+
+<h3>\(\ell_0\): the statistical dream, the computational nightmare</h3>
+
+<p>Now a different idea of "simple." Define the <strong>sparsity</strong> of \(w\) as the number of nonzero coefficients, written \(\|w\|_0\). A vector is <em>s-sparse</em> if it has at most \(s\) nonzeros. Count the nonzero entries of \(w = (1, 0, -1, 0, 0.2, 0, 0)\): three of them, so this \(w\) is <strong>3-sparse</strong>. \(\ell_0\) regularization uses \(\psi(w) = \|w\|_0\): pay for each feature you use, regardless of magnitude.</p>
+
+<p>There are three advantages of sparse models:</p>
+<ol>
+<li><strong>Natural inductive bias.</strong> In many applications you have enormous numbers of candidate features, only a few of which plausibly relate to the label. An example: predicting a disease phenotype from gene-expression data, where \(d\) (genes) is huge but likely only a few genes matter.</li>
+<li><strong>Interpretability.</strong> Contrast \(w = (1.5, 0, -1.1, 0, 0.25, 0, 0)\) with \(w = (1, 0.2, -1.3, 0.15, 0.2, 0.05, 0.12)\): the sparse model names its reasons, and you can audit whether its few high-weight features genuinely relate to the outcome or are spurious artifacts.</li>
+<li><strong>Data efficiency.</strong> Sparse models may need dramatically less data to learn — and we can <em>quantify</em> this with the generalization theorem we just proved.</li>
+</ol>
+
+<div class="box example"><div class="box-title">Worked example — the sample-complexity payoff</div>
+<p>Suppose each weight is restricted to \(\{-1, 0, 1\}\). How many \(s\)-sparse weight vectors are there in \(d\) dimensions? Count: choose which \(s\) coordinates are nonzero, then give each a sign —</p>
+$$|\mathcal{F}| = \binom{d}{s}\cdot 2^s.$$
+<p>The theorem says we need about \(\log|\mathcal{F}|\) samples. Using \(\binom{d}{s} \le d^s\):</p>
+$$\log\Big(\binom{d}{s}2^s\Big) \;\le\; \log\big(d^s\big) + \log\big(2^s\big) \;=\; s\log d + s\log 2.$$
+<p>Focus on the two terms. <strong>Without</strong> the sparsity constraint you'd need about \(d\) samples (the rule of thumb). Plug in the gene-expression scale: \(d = 10{,}000\) features, \(s = 10\) relevant ones. Dense: ≈ 10,000 samples. Sparse: \(10\ln(10{,}000) + 10\ln 2 \approx 10(9.21) + 6.9 \approx 99\) samples — a hundred-fold saving. The conclusion: if \(s \ll d\), you need <strong>much less data to generalize</strong>.</p>
+</div>
+
+<p>So why doesn't everyone just use \(\ell_0\)? Here is the bad news: \(\|w\|_0\) is <strong>highly discontinuous</strong>. Sketch the penalty for a single coordinate — flat at height 1 everywhere except a lone dot at height 0 when \(w = 0\). The gradient is zero almost everywhere and undefined at the one point that matters; the objective is combinatorial (which subset of features?). The verdict: <strong>GD has no hope.</strong> Statistically wonderful, computationally hopeless.</p>
+
+<h3>\(\ell_1\): the convex proxy (lasso)</h3>
+
+<p>The fix is one of the great tricks of the field: replace the count of nonzeros with the sum of absolute values, \(\psi(w) = \|w\|_1 = \sum_{j=1}^{d}|w_j|\), giving</p>
+$$G(w) = \sum_{i=1}^{n}(w^{\mathsf T}x_i - y_i)^2 + \lambda\|w\|_1.$$
+<p>This objective is the <strong>lasso</strong>. Two facts make it the workhorse. First, there is theory showing that under appropriate conditions, \(\ell_1\) regularization has <em>the same effect</em> as \(\ell_0\) — you get sparsity, with the same data requirement. Second, the punchline: \(\|w\|_1\) is <strong>convex</strong>, so GD/SGD can actually minimize \(G(w)\). You keep the statistics and recover the computation.</p>
+
+<p>But why does \(\ell_1\) produce exact zeros when \(\ell_2\) doesn't? There are two complementary answers: an algebraic one and a geometric one.</p>
+
+<div class="box mathbox"><div class="box-title">The math — the isotropic case: shrinkage vs. soft-thresholding</div>
+<p>Make features as clean as possible: assume \(X^{\mathsf T}X = I\) (each feature mean 0, variance 1, all uncorrelated — the "isotropic" case). Let \(\beta_j = X_{(j)}^{\mathsf T}y\) be the correlation of feature \(j\) with the label. Then each coordinate decouples, and the three estimators have per-coordinate closed forms:</p>
+<ul>
+<li><strong>No regularization:</strong> \(w_j = \beta_j\) — copy the correlation (this is Chapter 2's least squares).</li>
+<li><strong>\(\ell_2\):</strong> \(w_j = \dfrac{\beta_j}{1+\lambda}\) — uniform multiplicative <strong>shrinkage</strong>; never exactly 0. (Verify it yourself: minimize \((w_j - \beta_j)^2 + \lambda w_j^2\) coordinate-wise.)</li>
+<li><strong>\(\ell_1\):</strong> <strong>soft-thresholding</strong>:
+$$w_j = \begin{cases} \beta_j - \lambda/2, & \beta_j \gt \lambda/2 \\[2pt] 0, & |\beta_j| \le \lambda/2 \\[2pt] \beta_j + \lambda/2, & \beta_j \lt -\lambda/2 \end{cases}$$
+Weakly correlated features are set <em>exactly</em> to zero; strong ones are pulled toward zero by a constant \(\lambda/2\).</li>
+</ul>
+</div>
+
+<figure>
+<svg viewBox="0 0 460 350" role="img" aria-label="Per-coordinate solutions: no regularization, ridge shrinkage, lasso soft-thresholding">
+<defs><marker id="arr2" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<line x1="30" y1="170" x2="440" y2="170" stroke="#999" stroke-width="1.2" marker-end="url(#arr2)"/>
+<line x1="230" y1="330" x2="230" y2="30" stroke="#999" stroke-width="1.2" marker-end="url(#arr2)"/>
+<text x="444" y="188" font-size="13" fill="#333" text-anchor="end">&#946;&#11388;</text>
+<text x="242" y="38" font-size="13" fill="#333">w&#11388;</text>
+<line x1="95" y1="305" x2="365" y2="35" stroke="#999" stroke-width="1.8" stroke-dasharray="6 5"/>
+<line x1="40" y1="265" x2="420" y2="75" stroke="#c0392b" stroke-width="2.2"/>
+<polyline points="45,305 180,170 280,170 415,35" fill="none" stroke="#0f766e" stroke-width="3"/>
+<line x1="280" y1="165" x2="280" y2="175" stroke="#333" stroke-width="1.5"/>
+<text x="280" y="192" font-size="12" fill="#333" text-anchor="middle">&#955;/2</text>
+<line x1="180" y1="165" x2="180" y2="175" stroke="#333" stroke-width="1.5"/>
+<text x="180" y="192" font-size="12" fill="#333" text-anchor="middle">&#8722;&#955;/2</text>
+<rect x="36" y="38" width="178" height="66" fill="#f4f1ea" stroke="#999" rx="4"/>
+<line x1="46" y1="54" x2="70" y2="54" stroke="#999" stroke-width="1.8" stroke-dasharray="6 5"/><text x="76" y="58" font-size="13" fill="#333">none: w&#11388; = &#946;&#11388;</text>
+<line x1="46" y1="74" x2="70" y2="74" stroke="#c0392b" stroke-width="2.2"/><text x="76" y="78" font-size="13" fill="#333">&#8467;2: shrink by 1/(1+&#955;)</text>
+<line x1="46" y1="94" x2="70" y2="94" stroke="#0f766e" stroke-width="3"/><text x="76" y="98" font-size="13" fill="#333">&#8467;1: soft-threshold</text>
+</svg>
+<figcaption>Figure 2 — Per-coordinate solution \(w_j\) as a function of the feature–label correlation \(\beta_j\) in the isotropic case. The \(\ell_2\) line tilts the 45° line down (shrinks everything, zeros nothing); the \(\ell_1\) curve has a flat dead zone \([-\lambda/2, \lambda/2]\) where coefficients are exactly 0.</figcaption>
+</figure>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>Isotropic data with three features, correlations \(\beta = (2.0,\; 0.4,\; -0.1)\), and \(\lambda = 1\):</p>
+<ul>
+<li><strong>Ridge:</strong> \(w = \beta/(1+1) = (1.0,\; 0.2,\; -0.05)\). Every coefficient halved; all three features kept.</li>
+<li><strong>Lasso</strong> (threshold \(\lambda/2 = 0.5\)): \(|2.0| \gt 0.5\) so \(w_1 = 2.0 - 0.5 = 1.5\); \(|0.4| \le 0.5\) so \(w_2 = 0\); \(|{-0.1}| \le 0.5\) so \(w_3 = 0\). Result: \(w = (1.5,\; 0,\; 0)\) — a 1-sparse model that names its one real feature.</li>
+</ul>
+<p>Same data, same \(\lambda\), completely different character of solution. This contrast — <em>\(\ell_2\) shrinks all weights proportionally; \(\ell_1\) kills small-correlation features exactly</em> — is the framing to remember for exams.</p>
+</div>
+
+<p>The geometric picture explains the same fact without formulas. Use the constrained form: minimize \(\mathrm{RSS}(w)\) subject to \(\psi(w) \le \beta\). The RSS level sets are ellipses centered at the unconstrained least-squares solution \(w_{LS}\); the constraint set is a ball of the corresponding norm. The solution is where the smallest ellipse first touches the ball. The parts of this figure (a classic from ESL): "contour lines" on the ellipses, "\(\|w\|_1 \le 1\)" on the diamond, "\(\|w\|_2 \le 1\)" on the disk.</p>
+
+<figure>
+<svg viewBox="0 0 660 330" role="img" aria-label="L1 diamond versus L2 ball constraint sets with RSS ellipses">
+<defs><marker id="arr3" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<line x1="35" y1="185" x2="295" y2="185" stroke="#999" stroke-width="1.2"/>
+<line x1="165" y1="315" x2="165" y2="45" stroke="#999" stroke-width="1.2"/>
+<polygon points="165,115 235,185 165,255 95,185" fill="#d9f2ee" stroke="#0f766e" stroke-width="2"/>
+<g transform="rotate(-30 252 95)">
+<ellipse cx="252" cy="95" rx="26" ry="13" fill="none" stroke="#c0392b" stroke-width="1.6"/>
+<ellipse cx="252" cy="95" rx="58" ry="29" fill="none" stroke="#c0392b" stroke-width="1.6"/>
+<ellipse cx="252" cy="95" rx="96" ry="48" fill="none" stroke="#c0392b" stroke-width="1.6"/>
+</g>
+<circle cx="252" cy="95" r="3.5" fill="#c0392b"/>
+<text x="262" y="90" font-size="13" fill="#c0392b">w&#8202;&#8343;&#8347;</text>
+<circle cx="165" cy="115" r="5" fill="#0f766e"/>
+<text x="60" y="68" font-size="13" fill="#0f766e">solution at corner:</text>
+<text x="60" y="84" font-size="13" fill="#0f766e">w&#8321; = 0 (sparse!)</text>
+<line x1="140" y1="92" x2="161" y2="110" stroke="#0f766e" stroke-width="1.2" marker-end="url(#arr3)"/>
+<text x="92" y="248" font-size="13" fill="#333">&#8741;w&#8741;&#8321; &#8804; &#946;</text>
+<text x="165" y="335" font-size="13" fill="#333" text-anchor="middle">&#8467;1 constraint (diamond)</text>
+<line x1="365" y1="185" x2="625" y2="185" stroke="#999" stroke-width="1.2"/>
+<line x1="495" y1="315" x2="495" y2="45" stroke="#999" stroke-width="1.2"/>
+<circle cx="495" cy="185" r="70" fill="#d9f2ee" stroke="#0f766e" stroke-width="2"/>
+<g transform="rotate(-30 582 95)">
+<ellipse cx="582" cy="95" rx="26" ry="13" fill="none" stroke="#c0392b" stroke-width="1.6"/>
+<ellipse cx="582" cy="95" rx="58" ry="29" fill="none" stroke="#c0392b" stroke-width="1.6"/>
+<ellipse cx="582" cy="95" rx="96" ry="48" fill="none" stroke="#c0392b" stroke-width="1.6"/>
+</g>
+<circle cx="582" cy="95" r="3.5" fill="#c0392b"/>
+<text x="592" y="90" font-size="13" fill="#c0392b">w&#8202;&#8343;&#8347;</text>
+<circle cx="538" cy="131" r="5" fill="#0f766e"/>
+<text x="385" y="68" font-size="13" fill="#0f766e">solution on smooth arc:</text>
+<text x="385" y="84" font-size="13" fill="#0f766e">both coordinates nonzero</text>
+<line x1="510" y1="92" x2="534" y2="124" stroke="#0f766e" stroke-width="1.2" marker-end="url(#arr3)"/>
+<text x="408" y="248" font-size="13" fill="#333">&#8741;w&#8741;&#8322;&#178; &#8804; &#946;</text>
+<text x="495" y="335" font-size="13" fill="#333" text-anchor="middle">&#8467;2 constraint (ball)</text>
+</svg>
+<figcaption>Figure 3 — Why \(\ell_1\) gives sparse solutions (a classic figure from ESL). Red ellipses are level sets of \(\mathrm{RSS}\) around the least-squares solution \(w_{LS}\). Left: the \(\ell_1\) ball is a diamond whose corners sit <em>on the axes</em>; the expanding ellipse typically hits a corner first, so a coordinate is exactly zero. Right: the \(\ell_2\) ball is round; contact happens at a generic boundary point, so no coordinate is zeroed.</figcaption>
+</figure>
+
+<div class="box intuition"><div class="box-title">Intuition</div>
+<p>Corners are sticky. The diamond's corners are its most "protruding" points, and they live exactly where coordinates vanish — so an ellipse growing out from \(w_{LS}\) tends to make first contact at a corner, i.e. at a sparse point. The \(\ell_2\) ball has no corners, so first contact lands wherever the geometry happens to put it — generically with every coordinate nonzero. In higher dimensions the effect strengthens: the \(\ell_1\) ball has corners on every axis and edges on every coordinate subspace.</p>
+</div>
+
+<div class="box warning"><div class="box-title">Common confusion</div>
+<p>"Ridge makes weights small, so eventually they become zero." No — shrinkage is multiplicative (\(\beta_j/(1+\lambda)\)): a nonzero coefficient stays nonzero for every finite \(\lambda\). Only the \(\ell_1\) dead zone produces exact zeros. If you need feature selection, \(\ell_2\) will never do it for you. Conversely, don't say "\(\ell_1\) is just a smaller penalty": for large coefficients \(\ell_1\) actually penalizes <em>less</em> than \(\ell_2\) (linear vs. quadratic) — it's the behavior near zero that differs.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Why is \(X^{\mathsf T}X + \lambda I\) always invertible for \(\lambda \gt 0\)?</summary><p>\(X^{\mathsf T}X\) is positive semi-definite, so its eigenvalues satisfy \(\lambda_i \ge 0\); adding \(\lambda I\) shifts each to \(\lambda_i + \lambda \gt 0\). A symmetric matrix with all-positive eigenvalues is invertible (invert the eigenvalues).</p></details>
+<details><summary>Isotropic case, \(\beta_j = 0.3\), \(\lambda = 1\). What do ridge and lasso each output for \(w_j\)?</summary><p>Ridge: \(0.3/2 = 0.15\). Lasso: \(|0.3| \le \lambda/2 = 0.5\), so exactly 0.</p></details>
+<details><summary>We claimed sparse learning needs ≈ \(s\log d\) samples. Which theorem powers that claim, and what plays the role of \(|\mathcal{F}|\)?</summary><p>The finite-class generalization theorem (\(n \ge \ln(|\mathcal{F}|/\delta)/\epsilon\)), applied with \(\mathcal{F}\) = the set of \(s\)-sparse vectors with entries in \(\{-1,0,1\}\), of size \(\binom{d}{s}2^s\); taking logs gives \(s\log d + s\log 2\).</p></details>
+<p>Practice: hw2 P3.1–3.2 (interpolating baseline vs. ridge closed form, λ sweep); hw2 P5.2–5.4 (effect of the regularization hyperparameter C on linear/RBF SVMs and logistic regression).</p>
+</div>
+
+<h2>Implicit regularization: the optimizer is a regularizer</h2>
+
+<p>Everything so far added an explicit \(\lambda\psi(w)\) term. Here is the quiet bombshell: <em>in many cases, the optimization algorithms we use can themselves act as regularizers, favoring some solutions over others.</em> No penalty in the objective — yet the <em>algorithm's</em> preferences among equally-good minimizers do the regularizing. This is currently a very active area of research, and the homework explores it further.</p>
+
+<p>That homework is hw2 P3.3–3.4, and it's worth understanding even if you never run it, because it's the cleanest demonstration of the idea. The setup: \(d = n\), so the unregularized objective has solutions that fit the training data exactly. You run SGD on the <strong>unregularized</strong> objective from \(w_0 = 0\) for a million iterations at several step sizes, and compare against the explicit-\(\ell_2\) ridge solutions from P3.2. The assignment then has you plot training error, test error, <em>and \(\|w\|_2\)</em> as a function of iteration, and asks you to "relate generalization to the \(\ell_2\) norm" — the giveaway. What you find is that plain SGD, which was never told to keep weights small, generalizes far better than the exact unregularized minimizer from P3.1 and behaves like a well-tuned ridge: started at zero, it finds low-norm solutions. (A bonus part 3.5 varies the <em>initialization radius</em> \(r \in \{0, 0.1, \ldots, 30\}\) and plots error vs. \(r\) — where you start matters, exactly as the implicit-regularization story predicts.)</p>
+
+<p>Connect this to the min-norm view of ridge from the previous section: when many interpolating solutions exist, ridge-with-\(\lambda \to 0^{+}\) selects the minimum-\(\ell_2\)-norm one. The homework's message is that SGD from small initialization gravitates toward the same kind of low-norm solution <em>without being asked</em>. The optimizer has an inductive bias.</p>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>This is the single most load-bearing idea for understanding modern deep learning. Networks in <a href="07-neural-networks.html">Chapter 7</a> and beyond are trained with SGD/Adam, often with only mild explicit regularization, in regimes where they could fit anything — and the choice of optimizer, initialization, and step size quietly determines <em>which</em> of the many zero-training-error solutions you land on. When we ask in the next section why overparameterized models generalize, implicit regularization is the leading suspect: the bias–variance digest's modern caveat is that minimum-norm and SGD-found interpolators are exactly the ones whose variance can fall again as capacity grows. Exam-wise: hw2 P3.3 explicitly asks you to explain why SGD's solution beats the exact minimizer of the same objective — have this story ready, since no solution key exists.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>hw2 P3.1's solution \(w = X^{-1}y\) exactly minimizes the training objective, yet SGD's approximate solution gets lower test error. How is that possible?</summary><p>Both have (near-)zero training error, but they are different solutions: with \(d = n\) the interpolator is unique only because \(X\) is square — in general many low-training-error solutions exist, and they differ wildly in norm. SGD from \(w_0 = 0\) finds a low-\(\|w\|_2\) solution; the exact inverse can have enormous norm (huge variance, like the \(M=9\) coefficients). Minimizing training error and generalizing are different objectives; the optimizer's bias picks which minimizer you get.</p></details>
+<p>Practice: hw2 P3.3–3.5 (SGD vs. ridge, norm-vs-iteration plots, initialization-radius bonus).</p>
+</div>
+
+<h2>Model selection: validation sets and cross-validation</h2>
+
+<p>Regularization hands you a new problem: someone must choose \(\lambda\) (and \(M\), and \(k\) in k-NN, and C in SVMs — every <strong>hyperparameter</strong>, meaning every knob that isn't learned by the training objective itself). You cannot choose them on the training set: bigger \(M\) and smaller \(\lambda\) always look better there (nested classes again). And you must not choose them on the test set — if the test set influences any decision, it is no longer a measurement of generalization; it has become more training data, and the resulting test number is quietly optimistic.</p>
+
+<p>The discipline (which hw1 makes you practice): <strong>a three-way split</strong>. The idea is to do a three-way split in addition to training set/test set, and tune hyperparameters on a <em>validation set</em>.</p>
+
+<ul>
+<li><strong>Training set</strong> — fit the parameters \(w\) for each candidate hyperparameter setting.</li>
+<li><strong>Validation set</strong> (also called the <em>dev set</em> in NLP, as you'll see from <a href="11-nlp-text-classification.html">Chapter 11</a> onward) — compare those candidates and pick the winner.</li>
+<li><strong>Test set</strong> — touched once, at the very end, to report the final number. A common split is roughly 85% training, 15% test.</li>
+</ul>
+
+<div class="box example"><div class="box-title">Worked example — tuning k in k-NN (hw1 P3.4)</div>
+<p>hw1 P3 has you run k-NN on the Breast Cancer Wisconsin dataset (\(x \in \mathbb{R}^{30}\)) for \(k \in \{1, 2, 4, 6, 8, 10, 12, 14, 16, 18\}\) and plot training and validation error against \(k\). Reason out what you should see before you run it. At \(k=1\), every training point's nearest neighbor is itself, so training error is ≈ 0 — maximal overfitting (a 1-NN classifier is the \(M=9\) polynomial of lazy learners: it interpolates the training data). As \(k\) grows the prediction averages over more neighbors: training error rises, and validation error typically falls then rises again — the U-curve, with small \(k\) playing the role of high complexity. You pick the \(k\) minimizing <em>validation</em> error, then report the error of that single chosen model on the test set. The homework's part (5) asks you to narrate exactly this in the language of overfitting, generalization, and hyperparameter tuning.</p>
+</div>
+
+<p><strong>Cross-validation</strong> proper is the data-efficient refinement (it's the standard treatment in ISLR's resampling chapter): when data is scarce, a single fixed validation split wastes examples and gives a noisy estimate. So rotate the role: split the non-test data into \(K\) folds, train on \(K-1\) and validate on the held-out fold, repeat \(K\) times, and average the \(K\) validation errors as the score for each hyperparameter value. Pick the best value, retrain on all non-test data, then — once — measure on test. Choosing either \(\lambda\) or the constraint level \(\beta\) can be done by cross-validation.</p>
+
+<div class="box warning"><div class="box-title">Common confusion</div>
+<p>Validation error is not an unbiased estimate of generalization for the <em>selected</em> model: you chose the model <em>because</em> its validation error was lowest, so that number is biased downward — the selection process is itself a little ERM over hyperparameters, and the generalization theorem applies to it too (you can be "tricked" by a hyperparameter that got lucky on the validation set; with only a handful of candidate values, \(\ln|\mathcal{F}|\) is small, which is why light tuning is safe and 10,000-configuration sweeps are not). That residual optimism is exactly why the untouched test set must exist.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Why is choosing \(\lambda\) on the training set guaranteed to fail?</summary><p>Training error is monotonically better as regularization weakens: \(\lambda = 0\) minimizes RSS by definition (the penalty only constrains the fit). You'd always "choose" no regularization and recover the overfit solution. Hyperparameters that control complexity can only be tuned on data not used to fit the weights.</p></details>
+<details><summary>A colleague evaluates 50 model variants on the test set, picks the best, and publishes that number. What went wrong, in this chapter's vocabulary?</summary><p>The test set was used for selection, i.e. as a validation set — so the reported number suffers selection bias (an ERM over 50 hypotheses on a finite sample can get tricked). The correct protocol: select on validation, report a single pre-registered model's test error.</p></details>
+<p>Practice: hw1 P3.1–3.4 (train/val/test pipeline, feature scaling, tuning k); hw1 P4.1 (train vs. test objective gap).</p>
+</div>
+
+<h2>The modern twist: double descent</h2>
+
+<p>Now for the embarrassment promised at the start. Take everything this chapter has taught you and look at a modern neural network — or, for that matter, at the language models in <a href="14-language-models-rnns.html">Chapter 14</a> and <a href="16-transformers-pretraining.html">Chapter 16</a>. The rule of thumb says \(n\) should be at least linear in the number of free parameters. Deep networks routinely have far more parameters than training examples, can drive training error to zero — interpolating the data, our diagnostic signature of catastrophic overfitting, the \(M=9\) regime — and yet they generalize <em>well</em>. By the classical U-curve, they should sit on the exploding right edge of Figure 1. They don't. Why does any of this work?</p>
+
+<p>The picture that reconciles the two worlds is <strong>double descent</strong>:</p>
+
+<figure>
+<svg viewBox="0 0 580 330" role="img" aria-label="Double descent: test error versus model capacity">
+<defs><marker id="arr4" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<line x1="50" y1="275" x2="555" y2="275" stroke="#555" stroke-width="1.5" marker-end="url(#arr4)"/>
+<line x1="50" y1="275" x2="50" y2="40" stroke="#555" stroke-width="1.5" marker-end="url(#arr4)"/>
+<text x="300" y="305" font-size="13" fill="#333" text-anchor="middle">model capacity (parameters)</text>
+<text x="28" y="160" font-size="13" fill="#333" transform="rotate(-90 28 160)" text-anchor="middle">error</text>
+<line x1="300" y1="48" x2="300" y2="275" stroke="#888" stroke-width="1.4" stroke-dasharray="5 5"/>
+<rect x="190" y="46" width="220" height="22" fill="#f4f1ea" stroke="#999" rx="4"/>
+<text x="300" y="61" font-size="12" fill="#333" text-anchor="middle">interpolation threshold (train error = 0)</text>
+<path d="M 62,120 C 110,185 150,200 185,195 C 230,188 265,130 298,82 C 320,118 360,170 420,195 C 470,213 520,220 545,222" fill="none" stroke="#c0392b" stroke-width="2.5"/>
+<path d="M 62,150 C 130,215 220,262 298,272 L 545,272" fill="none" stroke="#0f766e" stroke-width="2.5"/>
+<text x="150" y="135" font-size="12.5" fill="#c0392b">classical U-shape</text>
+<text x="415" y="160" font-size="12.5" fill="#c0392b">second descent</text>
+<text x="120" y="245" font-size="12.5" fill="#0f766e">training error</text>
+<text x="455" y="258" font-size="12.5" fill="#0f766e">stays at 0</text>
+<text x="160" y="80" font-size="12" fill="#666">"classical regime"</text>
+<text x="420" y="80" font-size="12" fill="#666">"modern regime"</text>
+</svg>
+<figcaption>Figure 4 — The double-descent curve (after Belkin et al., 2018, and Nakkiran et al., 2019). Left of the interpolation threshold, the classical bias–variance U-shape holds. At the threshold — where capacity is just barely enough to fit the training data exactly — test error peaks. Past it, with capacity to spare, test error <em>descends again</em>, often below the classical sweet spot.</figcaption>
+</figure>
+
+<p>Read the figure left to right. In the <strong>classical regime</strong>, everything in this chapter applies verbatim: bias falls, variance rises, the U-shape rules, and you live near its bottom by tuning \(M\) or \(\lambda\). The worst place on the whole curve is the <strong>interpolation threshold</strong>: the model has <em>just barely</em> enough capacity to fit every training point, so it has no freedom to choose a nice interpolator — it contorts itself through the data like the \(M=9\) polynomial through 10 points, knife-edge cancellations and all. But keep adding capacity and something the classical story never predicted happens: among the now-<em>many</em> ways to fit the training data perfectly, the learning procedure can pick a <em>smooth</em> one — and test error falls a second time.</p>
+
+<p>Which interpolator gets picked, when the training objective no longer cares? You already know the answer: the previous two sections built it. Ridge with \(\lambda \to 0^{+}\) picks the minimum-norm interpolator; SGD from small initialization gravitates to low-norm solutions on its own. That is the mechanistic link: <strong>the second descent is the implicit-regularization story playing out at scale</strong> — overparameterized capacity plus a norm-biased training procedure yields interpolators whose variance <em>falls</em> as capacity grows, because more parameters means more candidate interpolators means a smoother minimum-norm choice. (This is the modern caveat to the Geman et al. picture: the variance of suitably implicitly-regularized interpolators — minimum-norm solutions, SGD-trained networks — can decrease again past the threshold.)</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Reconciling Modern Machine-Learning Practice and the Classical Bias–Variance Trade-off</strong> (Belkin et al., 2018) — <a href="https://arxiv.org/abs/1812.11118">arXiv</a>. Introduces the double-descent curve and demonstrates it beyond neural networks — on random Fourier features and random forests too — showing the phenomenon is about interpolating learners generally, not deep-learning magic. Short and readable; it permanently upgrades your mental model of generalization.</p>
+</div>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Deep Double Descent: Where Bigger Models and More Data Hurt</strong> (Nakkiran et al., 2019) — <a href="https://arxiv.org/abs/1912.02292">arXiv</a>. Shows double descent occurring robustly in modern deep networks — CNNs, ResNets, and transformers — not just as a function of model size but also of training epochs and dataset size, unified by an "effective model complexity" measure. Most striking finding: there are regimes where <em>more training data hurts</em> test performance — a direct violation of classical intuition (and of our "Method 1: more data!" remedy above) near the interpolation threshold.</p>
+</div>
+
+<p>Nakkiran et al.'s "more data can hurt" result deserves a second look because it shows how local the damage is: adding data moves the interpolation threshold (you need more capacity to fit more points), and if your fixed-size model was sitting comfortably in the modern regime, the shifted peak can sweep over it. Nothing mystical — just the geometry of Figure 4 with a moving dashed line. Likewise "bigger models hurt" is true only in the window around the peak; past it, bigger keeps helping.</p>
+
+<p>Two honest caveats, so you don't over-rotate. First, the size of the double-descent bump depends heavily on label noise and architectural details — with clean labels it can be barely visible — and a full explanation of <em>why</em> interpolation is so often benign remains active research (the implicit-regularization story is, as noted above, currently a very active area of research). Second, double descent does not repeal anything you learned above: the theorem is still true (it gives a <em>sufficient</em> condition for generalization, and says nothing about overparameterized interpolators either way), bias and variance are still the right decomposition, and the U-curve still governs the classical regime where most small-data problems — and most homework — live. The classical curve wasn't wrong; its x-axis was just shorter than reality. The canon has officially absorbed this: the Stanford CS229 lecture notes, the closest thing to a standard reference for this material, now include a chapter on bias–variance <em>and double descent</em>.</p>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>This is the conceptual license for the entire modern stack you'll meet in Parts II and III: pretrained transformers (<a href="16-transformers-pretraining.html">Chapter 16</a>) are trained as enormously overparameterized models, with optimizer-borne implicit regularization plus mild explicit regularization (weight decay), in deliberate defiance of the \(n \gtrsim d\) rule of thumb — and Nakkiran et al. verified double descent on transformers specifically. It also sharpens your practical instincts: if accuracy degrades as you scale a model or dataset, ask whether you're near an interpolation threshold before concluding that "more is worse" in general. And it reframes regularization for the deep-learning era: in <a href="08-training-in-practice.html">Chapter 8</a> you'll meet dropout, early stopping, and weight decay — knobs for <em>steering which interpolator you get</em>, not for keeping you out of the interpolating regime.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Why is test error worst exactly at the interpolation threshold rather than at maximal capacity?</summary><p>At the threshold there is essentially a unique way to fit all training points, so the model must accept whatever wild function that is (huge norm, huge variance — the \(M=9\) picture). With much more capacity, many interpolators exist, and an implicitly-regularized procedure (min-norm, SGD from small init) can select a smooth one — fitting the data <em>and</em> staying well-behaved between points.</p></details>
+<details><summary>Does double descent contradict the finite-class generalization theorem?</summary><p>No. The theorem says enough data <em>guarantees</em> generalization for a bounded class — a sufficient condition. It never claimed overparameterized models must fail; that pessimism came from the rule-of-thumb reading and the classical bias–variance extrapolation. Double descent shows the regime the theorem doesn't cover can also be benign, for reasons (implicit regularization) outside the theorem's scope.</p></details>
+<details><summary>You double your training data and a fixed mid-sized model's test error gets <em>worse</em>. What's the double-descent explanation?</summary><p>More data shifts the interpolation threshold rightward (more points are harder to interpolate), so a model that previously sat past the peak can find the peak moved onto it — Nakkiran et al.'s "more data hurts" regime. The fix is usually to grow the model (or regularize) so you're clearly on one side of the peak.</p></details>
+</div>
+
+<h2>Summary</h2>
+
+<ul>
+<li><strong>Overfitting is a mismatch, not a property:</strong> small training error with large test error happens when model complexity outruns data size (degree-9 polynomial, 10 points, coefficients in the millions). More data or less complexity both close the gap.</li>
+<li><strong>Generalization is provable:</strong> for a finite class under realizability, \(n \ge \ln(|\mathcal{F}|/\delta)/\epsilon\) samples make ERM's true risk at most \(\epsilon\) with probability \(1-\delta\) — proved by bounding "getting tricked" by one bad function (\(e^{-\epsilon n}\)) and union-bounding over the class. Rule of thumb: \(n\) at least linear in the number of free parameters, since class size enters only logarithmically.</li>
+<li><strong>Bias–variance:</strong> expected squared error = bias² + variance + noise (Geman et al., 1992). Underfitting = bias (wrong even with unlimited data); overfitting = variance (a different model for every resample). Classically you tune complexity to the U-curve's bottom.</li>
+<li><strong>Ridge (\(\ell_2\)):</strong> \(w^* = (X^{\mathsf T}X + \lambda I)^{-1}X^{\mathsf T}y\) — always well-defined, shrinks all coefficients (by \(1/(1+\lambda)\) in the isotropic case), never zeros them; equals MAP with a Gaussian prior (\(\lambda = \sigma^2/\gamma^2\)) and picks the minimum-norm interpolator as \(\lambda \to 0^{+}\).</li>
+<li><strong>\(\ell_0\) vs. \(\ell_1\):</strong> sparsity buys sample complexity \(\approx s\log d\) instead of \(\approx d\) (counting \(\binom{d}{s}2^s\) sparse vectors), but \(\|w\|_0\) is discontinuous — "GD has no hope!" The \(\ell_1\) lasso is the convex proxy: soft-thresholding zeros weak features exactly (dead zone \([-\lambda/2,\lambda/2]\)), and the diamond's corners explain why geometrically.</li>
+<li><strong>Implicit regularization:</strong> the optimizer itself favors some minimizers — SGD from small initialization finds low-norm solutions that generalize like ridge without any penalty term (hw2 P3 demonstrates this end to end).</li>
+<li><strong>Discipline:</strong> fit on train, select hyperparameters on validation (or by cross-validation), touch the test set once. Selection on the test set silently converts it into training data.</li>
+<li><strong>Double descent:</strong> past the interpolation threshold, test error can descend a second time — overparameterized, implicitly-regularized interpolators generalize, which is why modern deep networks defy the rule of thumb. The classical story is the left half of a longer curve.</li>
+</ul>
+
+<div class="checkpoint"><div class="box-title">Check your understanding — chapter capstone</div>
+<details><summary>State the generalization theorem from memory, then identify which assumption fails for (a) a noisy-label dataset, (b) the class of all hyperplanes in \(\mathbb{R}^d\).</summary><p>Theorem: finite \(\mathcal{F}\), realizable labels, \(n \ge \ln(|\mathcal{F}|/\delta)/\epsilon\) ⇒ w.p. \(1-\delta\), \(R(f_S^{ERM}) \le \epsilon\). (a) breaks realizability — the agnostic version applies, with \(\epsilon^2\) in the denominator; (b) breaks finiteness — needs the VC-style extension (or discretize the parameters, as the rule-of-thumb calculation does).</p></details>
+<details><summary>For \(\beta = (1.2, -0.6, 0.2, -0.05)\) in the isotropic case with \(\lambda = 0.8\), compute the ridge and lasso solutions.</summary><p>Ridge: divide by \(1+\lambda = 1.8\): \((0.67, -0.33, 0.11, -0.03)\) (rounded). Lasso: threshold \(\lambda/2 = 0.4\): \(w_1 = 1.2 - 0.4 = 0.8\); \(w_2 = -0.6 + 0.4 = -0.2\); \(|0.2| \le 0.4 \Rightarrow 0\); \(|-0.05| \le 0.4 \Rightarrow 0\): \((0.8, -0.2, 0, 0)\) — 2-sparse.</p></details>
+<details><summary>Sketch the double-descent curve and mark: the classical sweet spot, the interpolation threshold, where hw2 P3.1's \(w = X^{-1}y\) lives, and where SGD-from-zero lives.</summary><p>U-shape, peak at the threshold, second descent after. The exact interpolator with \(d = n\) sits at the peak (square \(X\), unique interpolator, no freedom to be smooth — high norm, terrible test error). SGD-from-zero on the same problem behaves like the min-norm/ridge solution — effectively living on the benign descending branch, which is exactly the comparison hw2 P3.3–3.4 has you plot.</p></details>
+<p>Practice: hw1 P2 (sample complexity), hw1 P3.4 (validation tuning), hw1 P4.1 (train/test gap), hw2 P3.1–3.5 (ridge + implicit regularization — about as close to a double-descent lab as the problem sets get), hw2 P5.2–5.4 (regularization strength C); quiz2 Q7(6) and hw4 P3 (generalization-gap reasoning for trees/forests).</p>
+</div>
+
+<h2>Going deeper</h2>
+
+<ul>
+<li><strong>Stanford CS229 lecture notes</strong> (Ng &amp; Ma) — <a href="https://cs229.stanford.edu/main_notes.pdf">free PDF</a>. Full derivations of everything here, including a modern chapter covering bias–variance <em>and double descent</em> — the canonical sign that double descent has entered the standard curriculum.</li>
+<li><strong>An Introduction to Statistical Learning (ISLR/ISLP)</strong> (James, Witten, Hastie, Tibshirani) — <a href="https://www.statlearning.com/">free PDF, R and Python editions</a>. The gentlest serious treatment of resampling, cross-validation, ridge, and the lasso, with labs.</li>
+<li><strong>The Elements of Statistical Learning</strong> (Hastie, Tibshirani, Friedman) — <a href="https://hastie.su.domains/ElemStatLearn/">free PDF</a>. The graduate-level reference for regularization and model assessment — and the original source of the diamond-vs-ball figure used above.</li>
+<li><strong>Belkin et al. (2018)</strong>, <a href="https://arxiv.org/abs/1812.11118">arXiv:1812.11118</a>, paired with <strong>Nakkiran et al. (2019)</strong>, <a href="https://arxiv.org/abs/1912.02292">arXiv:1912.02292</a> — read the pair in that order; together they are the modern empirical counterpoint to the 1992 bias/variance picture.</li>
+<li><strong>StatQuest</strong> (Josh Starmer) — <a href="https://statquest.org/">statquest.org</a>. Short visual explainers on bias–variance and regularization; a 15-minute watch before the math saves hours.</li>
+</ul>
+
+</div>
+</main>
+<script>window.ROOT='../';</script>
+<script src="../assets/nav.js"></script>
+</body>
+</html>

@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>5 · Kernels &amp; SVMs — Zero to Hero: ML &amp; NLP</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+  onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'\\(',right:'\\)',display:false}]});"></script>
+</head>
+<body>
+<main>
+<div class="content">
+
+<h1>Kernels &amp; Support Vector Machines</h1>
+<p class="chapter-meta">Part I · ~45 min read · What this chapter assumes: linear regression and ridge from <a href="02-linear-regression.html">Chapter 2</a>, linear classifiers and surrogate losses from <a href="03-linear-classification.html">Chapter 3</a>, and the overfitting/regularization story from <a href="04-generalization.html">Chapter 4</a> · What you'll be able to do after: kernelize ridge regression, prove or disprove that a function is a kernel, derive the SVM primal and dual from scratch, and solve a small SVM exactly by hand — including hw2 Problem 1.</p>
+
+<p>This chapter covers two of the most beautiful ideas in classical machine learning. The first is the <strong>kernel trick</strong>: a way to run linear methods in feature spaces so enormous — even infinite-dimensional — that you could never write the features down, at a cost that doesn't depend on the feature dimension at all. The second is the <strong>support vector machine (SVM)</strong>: among all the hyperplanes that separate your data, pick the one with the widest buffer zone. The two ideas were made for each other, and the SVM dual is where they meet. This is squarely exam material, and the practice PDFs have no solution keys, so the worked example near the end of this chapter is your reference solution for hw2 P1.</p>
+
+<h2>1. The problem: nonlinear features are expensive</h2>
+
+<p>Recall the move from <a href="02-linear-regression.html">Chapter 2</a>: when a linear model in the raw input \(x \in \mathbb{R}^d\) underfits, you apply a nonlinear <strong>feature map</strong> \(\phi(x): \mathbb{R}^d \to \mathbb{R}^M\) and fit a linear model in the new space. A line in \((x, x^2, \dots, x^M)\)-space is a degree-\(M\) polynomial in \(x\)-space. Recall too the price you pay (<a href="04-generalization.html">Chapter 4</a>): richer feature spaces overfit more easily, which is why we regularize.</p>
+
+<p>But there is a second, purely computational price that Chapter 4 ignored. Stack the transformed training points as rows of a matrix \(\Phi \in \mathbb{R}^{n \times M}\) (row \(i\) is \(\phi(x_i)^{\mathsf T}\)), and let \(y \in \mathbb{R}^n\) be the label vector. Ridge regression in feature space has the closed form you derived in Chapter 2:</p>
+
+$$ w^* \;=\; \operatorname*{argmin}_{w}\; \|\Phi w - y\|_2^2 + \lambda \|w\|_2^2 \;=\; \big(\Phi^{\mathsf T}\Phi + \lambda I\big)^{-1} \Phi^{\mathsf T} y. $$
+
+<p>Here \(n\) is the number of training points, \(M\) the feature dimension, and \(\lambda \gt 0\) the regularization strength. The matrix \(\Phi^{\mathsf T}\Phi + \lambda I\) is \(M \times M\), and inverting it costs \(O(M^3)\) time. Here is the problem: <em>this operates in the space \(\mathbb{R}^M\), and \(M\) could be huge — even infinite.</em> A degree-10 polynomial map of a 1,000-dimensional input is already astronomically wide. If we want infinitely many features — and by the end of Section 3 we genuinely will — this formula is a dead end.</p>
+
+<h2>2. The dual view: only inner products matter</h2>
+
+<p>The escape route starts with an observation about the <em>shape</em> of the solution. Set the gradient of \(F(w) = \|\Phi w - y\|_2^2 + \lambda\|w\|_2^2\) to zero:</p>
+
+$$ \Phi^{\mathsf T}(\Phi w^* - y) + \lambda w^* = 0 \quad\Longrightarrow\quad w^* = \frac{1}{\lambda}\Phi^{\mathsf T}(y - \Phi w^*) = \Phi^{\mathsf T}\alpha = \sum_{i=1}^{n} \alpha_i\, \phi(x_i), $$
+
+<p>where we have simply <em>named</em> the \(n\)-vector \(\alpha = \frac{1}{\lambda}(y - \Phi w^*)\), with the \(1/\lambda\) worth keeping an eye on. The takeaway is the heart of kernel methods: <strong>the least-squares solution is a linear combination of the features of the datapoints.</strong> Whatever \(w^*\) is, it lives in the span of \(\phi(x_1), \dots, \phi(x_n)\) — an at-most-\(n\)-dimensional subspace, no matter how big \(M\) is. Note that this identity doesn't yet tell us what \(\alpha\) is, since \(\alpha\) depends on \(w^*\); that comes next.</p>
+
+<p>Why does this help? Because if \(w^* = \sum_i \alpha_i \phi(x_i)\), then the prediction on a new point \(x\) is</p>
+
+$$ w^{*\mathsf T}\phi(x) = \sum_{i=1}^{n} \alpha_i\, \phi(x_i)^{\mathsf T}\phi(x), $$
+
+<p>and here is the single sentence that defines kernel methods: <em>only inner products in the new feature space matter.</em> If we can compute the numbers \(\phi(x_i)^{\mathsf T}\phi(x_j)\) cheaply, we never need the coordinates of \(\phi\) at all.</p>
+
+<div class="box intuition"><div class="box-title">Intuition</div>
+<p>An inner product \(\phi(x)^{\mathsf T}\phi(x')\) is a <em>similarity score</em>: large when the two feature vectors point the same way, near zero when they're orthogonal. The dual view says a regularized linear model is secretly a similarity machine — to predict on \(x\), compare it to every training point and take a weighted vote \(\sum_i \alpha_i \cdot \text{sim}(x_i, x)\). Kernel methods take this seriously: skip the features, design the similarity directly.</p></div>
+
+<h3>The kernel matrix, and solving for \(\alpha\)</h3>
+
+<p>Collect all pairwise training-set inner products into the <strong>kernel matrix</strong> (also called the <strong>Gram matrix</strong>) \(K = \Phi\Phi^{\mathsf T} \in \mathbb{R}^{n \times n}\), with entries \(K_{ij} = \phi(x_i)^{\mathsf T}\phi(x_j)\). Crucially, \(K\) is \(n \times n\): its size depends on the number of training points, not on \(M\).</p>
+
+<div class="box example"><div class="box-title">Worked example — building a Gram matrix</div>
+<p>Here the example is worked end to end. Given three feature vectors</p>
+$$ \phi(x_1) = \begin{pmatrix} 1\\ -1\\ 1\\ -1 \end{pmatrix},\quad \phi(x_2) = \begin{pmatrix} 1\\ 0\\ 0\\ 0 \end{pmatrix},\quad \phi(x_3) = \begin{pmatrix} 1\\ 1\\ 1\\ 1 \end{pmatrix}, $$
+<p>compute every pairwise dot product: \(\phi(x_1)^{\mathsf T}\phi(x_1) = 1+1+1+1 = 4\); \(\phi(x_1)^{\mathsf T}\phi(x_2) = 1\); \(\phi(x_1)^{\mathsf T}\phi(x_3) = 1-1+1-1 = 0\); \(\phi(x_2)^{\mathsf T}\phi(x_2) = 1\); \(\phi(x_2)^{\mathsf T}\phi(x_3) = 1\); \(\phi(x_3)^{\mathsf T}\phi(x_3) = 4\). So</p>
+$$ K = \begin{pmatrix} 4 &amp; 1 &amp; 0 \\ 1 &amp; 1 &amp; 1 \\ 0 &amp; 1 &amp; 4 \end{pmatrix}. $$
+<p>Note \(K\) is symmetric — it always is — and we built a \(3\times 3\) matrix from \(4\)-dimensional features. With \(M = 10^9\) the recipe (and the size of \(K\)) would be unchanged. This exact skill is hw2 P1.3.</p></div>
+
+<div class="box mathbox"><div class="box-title">The math — the dual of regularized least squares</div>
+<p>Substitute \(w = \Phi^{\mathsf T}\alpha\) into \(F\) and optimize over \(\alpha\) instead, justifying \(\|\Phi^{\mathsf T}\alpha\|_2^2 = \alpha^{\mathsf T}\Phi\Phi^{\mathsf T}\alpha\) shape by shape:</p>
+$$ H(\alpha) = F(\Phi^{\mathsf T}\alpha) = \|K\alpha - y\|_2^2 + \lambda\,\alpha^{\mathsf T}K\alpha. $$
+<p>Setting the derivative to zero gives \(0 = (K^2 + \lambda K)\alpha - Ky = K\big((K+\lambda I)\alpha - y\big)\), so</p>
+$$ \alpha = (K + \lambda I)^{-1} y \qquad\text{and}\qquad w^* = \Phi^{\mathsf T}(K + \lambda I)^{-1} y. $$
+<p>This is called the <strong>dual formulation</strong>; the original problem over \(w\) is the <strong>primal</strong>. Are the two solutions the same? They have to be — \(F(w)\) has a unique minimizer — and we can verify it algebraically with the "push-through" identity \(\Phi^{\mathsf T}\Phi\Phi^{\mathsf T} + \lambda\Phi^{\mathsf T} = (\Phi^{\mathsf T}\Phi + \lambda I)\Phi^{\mathsf T}\), which lets you slide \(\Phi^{\mathsf T}\) through the inverse: \((\Phi^{\mathsf T}\Phi + \lambda I)^{-1}\Phi^{\mathsf T} y = \Phi^{\mathsf T}(\Phi\Phi^{\mathsf T} + \lambda I)^{-1} y\). The inserted identity factor is the crux — a classic exam derivation.</p></div>
+
+<p>So the primal and dual give the <em>same</em> \(w^*\); the difference is purely computational. The primal inverts an \(M \times M\) matrix in \(O(M^3)\); the dual inverts an \(n \times n\) matrix in \(O(n^3)\). When \(n \le M\) (few data points, huge feature space), the dual wins. And more important than the constant-factor accounting, the dual <em>only ever touches the data through inner products</em>.</p>
+
+<h3>The kernel trick</h3>
+
+<p>Here is the magic. For some feature maps, the inner product \(\phi(x)^{\mathsf T}\phi(x')\) can be computed <em>without ever computing \(\phi\)</em>. The canonical example is the map \(\phi: \mathbb{R}^2 \to \mathbb{R}^3\):</p>
+
+$$ \phi(x) = \begin{pmatrix} x_1^2 \\ \sqrt{2}\,x_1 x_2 \\ x_2^2 \end{pmatrix} \quad\Longrightarrow\quad \phi(x)^{\mathsf T}\phi(x') = x_1^2 x_1'^2 + 2x_1x_2x_1'x_2' + x_2^2x_2'^2 = (x^{\mathsf T}x')^2. $$
+
+<p>The inner product in the 3-dimensional feature space is just the <em>squared</em> inner product in the original 2-dimensional space: one dot product and one squaring, cost \(O(d)\) instead of \(O(M)\).</p>
+
+<div class="box example"><div class="box-title">Worked example — the trick with numbers</div>
+<p>Take \(x = (1, 2)\) and \(x' = (3, 1)\). The slow way: \(\phi(x) = (1,\, 2\sqrt{2},\, 4)\) and \(\phi(x') = (9,\, 3\sqrt{2},\, 1)\), so \(\phi(x)^{\mathsf T}\phi(x') = 1\cdot 9 + 2\sqrt{2}\cdot 3\sqrt{2} + 4\cdot 1 = 9 + 12 + 4 = 25\). The fast way: \(x^{\mathsf T}x' = 1\cdot 3 + 2\cdot 1 = 5\), and \(5^2 = 25\). Same answer, no \(\phi\) required.</p></div>
+
+<p>We can escalate through three more examples: a map of cosines and sines \(\phi_\theta(x)\) whose inner product collapses by the identity \(\cos a\cos b + \sin a \sin b = \cos(a-b)\); a stack of \(L+1\) such maps at different frequencies; and finally the limit \(L \to \infty\), where the feature vector becomes <em>infinite-dimensional</em> — and yet the inner product is still a finite, simple formula, because the sum over frequencies becomes an integral that evaluates to \(\sum_{m} \sin(2\pi(x_m - x_m'))/(x_m - x_m')\). The point drives itself home: using this map in regression means <em>learning a weight vector with infinitely many coordinates</em>. The dual makes that not just possible but cheap.</p>
+
+<p>One more consequence: since prediction is \(\sum_i \alpha_i\, k(x_i, x)\), the "model" you carry around is the training points themselves plus their coefficients. There is no fixed finite parameter vector — this is called a <strong>non-parametric method</strong>, like the nearest-neighbor classifier you met earlier. Keep this in mind; it returns as a drawback that SVMs partially fix.</p>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>You have \(n = 500\) training points and a feature map with \(M = 10^7\). Which formulation of ridge regression should you use, and what is the dominant cost?</summary><p>The dual: \(\alpha = (K+\lambda I)^{-1}y\) needs only the \(500 \times 500\) kernel matrix, an \(O(n^3)\) inverse, plus the cost of forming \(K\). The primal would invert a \(10^7 \times 10^7\) matrix — hopeless. The two give the identical \(w^*\) (unique minimizer; push-through identity).</p></details>
+<details><summary>Compute the Gram matrix of \(\phi(x_1) = (1,0)\), \(\phi(x_2) = (1,1)\), \(\phi(x_3) = (0,2)\).</summary><p>\(K_{11}=1\), \(K_{12}=1\), \(K_{13}=0\), \(K_{22}=2\), \(K_{23}=2\), \(K_{33}=4\); fill the symmetric entries. Rows/columns are the data points, entries are pairwise dot products.</p></details>
+<p>Practice: hw2 P1.3 (write the \(3\times3\) Gram matrix for a given dataset and feature map).</p>
+</div>
+
+<h2>3. Kernel functions: which similarity scores are legal?</h2>
+
+<p>If only inner products matter, we can flip the design process: instead of choosing \(\phi\) and deriving the inner product, choose the inner product directly. Here is the definition: a function \(k: \mathbb{R}^d \times \mathbb{R}^d \to \mathbb{R}\) is a <strong>kernel function</strong> if there <em>exists</em> some \(\phi: \mathbb{R}^d \to \mathbb{R}^M\) with \(k(x, x') = \phi(x)^{\mathsf T}\phi(x')\) for all \(x, x'\). Choosing a nonlinear basis becomes equivalent to choosing a kernel.</p>
+
+<p>But not every two-argument function is a kernel. The test is <strong>Mercer's theorem</strong>: \(k\) is a kernel <em>if and only if</em> the kernel matrix \(K\) it generates is <strong>positive semidefinite (PSD)</strong> — meaning \(v^{\mathsf T}Kv \ge 0\) for every vector \(v\) — for <em>any</em> number of points and <em>any</em> choice of points. One direction is easy to prove in one line: any matrix of the form \(A = UU^{\mathsf T}\) satisfies \(v^{\mathsf T}Av = \|U^{\mathsf T}v\|_2^2 \ge 0\), and \(K = \Phi\Phi^{\mathsf T}\) has exactly that form. In practice you mostly use Mercer in the contrapositive: <em>to prove something is not a kernel, exhibit one non-PSD kernel matrix.</em></p>
+
+<div class="box example"><div class="box-title">Worked example — proving a function is <em>not</em> a kernel</div>
+<p>Claim: \(k(x, x') = \|x - x'\|_2^2\) is not a kernel, despite looking like a perfectly reasonable "similarity." Take two points at squared distance 1 — say \(x_1 = 0\), \(x_2 = 1\) on the real line. Then \(k(x_1,x_1) = k(x_2,x_2) = 0\) and \(k(x_1,x_2) = 1\), so</p>
+$$ K = \begin{pmatrix} 0 &amp; 1 \\ 1 &amp; 0 \end{pmatrix}. $$
+<p>Test it with the vector \(v = (1, -1)\):</p>
+$$ \begin{pmatrix} 1 &amp; -1 \end{pmatrix} \begin{pmatrix} 0 &amp; 1 \\ 1 &amp; 0 \end{pmatrix} \begin{pmatrix} 1 \\ -1 \end{pmatrix} = \begin{pmatrix} -1 &amp; 1 \end{pmatrix}\begin{pmatrix} 1 \\ -1 \end{pmatrix} = -2. $$
+<p>A negative quadratic form means \(K\) is not PSD, so by Mercer, \(k\) is not a kernel. Memorize the test vector \((1,-1)\) — this two-point recipe disposes of most "is this a kernel?" exam questions.</p></div>
+
+<h3>Composing kernels</h3>
+
+<p>Here are the closure rules — the algebra that lets you build complicated kernels out of simple ones. If \(k_1\) and \(k_2\) are kernels, then so are:</p>
+<ul>
+<li>\(f(x)f(x')\) for <em>any</em> function \(f: \mathbb{R}^d \to \mathbb{R}\) — the certifying map is the 1-dimensional \(\phi(x) = f(x)\);</li>
+<li>the <strong>conical combination</strong> \(\alpha k_1 + \beta k_2\) for \(\alpha, \beta \ge 0\) — to find \(\phi'\), concatenate with scaling: \(\phi'(x) = \big(\sqrt{\alpha}\,\phi_1(x);\; \sqrt{\beta}\,\phi_2(x)\big)\);</li>
+<li>the <strong>product</strong> \(k_1 \cdot k_2\) — constructing the certifying feature map from \(\phi_1\) and \(\phi_2\) is exactly hw2 P2 (hint: the map's coordinates are all pairwise products \(\phi_1(x)_a\,\phi_2(x)_b\));</li>
+<li>the <strong>exponential</strong> \(e^{k}\).</li>
+</ul>
+
+<h3>The kernels everyone uses</h3>
+
+<p><strong>Polynomial kernel:</strong> \(k(x,x') = (x^{\mathsf T}x' + c)^M\) for \(c \ge 0\) and positive integer \(M\). The special case \(c = 0, M = 2\) is exactly our \((x^{\mathsf T}x')^2\) example with \(\phi(x) = (x_1^2, \sqrt{2}x_1x_2, x_2^2)\).</p>
+
+<p><strong>Gaussian / RBF kernel:</strong> the radial basis function kernel</p>
+
+$$ k(x,x') = \exp\!\left( -\frac{\|x - x'\|_2^2}{2\sigma^2} \right), \qquad \sigma \gt 0, $$
+
+<p>which is also written \(\exp(-\gamma\|x-x'\|_2^2)\) with \(\gamma = 1/2\sigma^2\). Similarity decays smoothly with distance: 1 for identical points, near 0 for far-apart points, with \(\sigma\) controlling how fast "far" kicks in. What is \(\phi\)? We can work this out in a derivation that showcases <em>all three closure rules at once</em>. Expand \(\|x-x'\|_2^2 = \|x\|_2^2 + \|x'\|_2^2 - 2x^{\mathsf T}x'\) and split the exponential:</p>
+
+$$ k(x,x') = \underbrace{\exp\!\Big(-\tfrac{\|x\|_2^2}{2\sigma^2}\Big)\exp\!\Big(-\tfrac{\|x'\|_2^2}{2\sigma^2}\Big)}_{f(x)f(x')\ \text{— a kernel by rule 1}} \;\cdot\; \exp\!\Big(\tfrac{x^{\mathsf T}x'}{\sigma^2}\Big). $$
+
+<p>Is the boxed second factor a kernel? Taylor-expand it:</p>
+
+$$ \exp\!\Big(\tfrac{x^{\mathsf T}x'}{\sigma^2}\Big) = 1 + \frac{x^{\mathsf T}x'}{\sigma^2} + \frac{1}{2!}\frac{(x^{\mathsf T}x')^2}{\sigma^4} + \frac{1}{3!}\frac{(x^{\mathsf T}x')^3}{\sigma^6} + \cdots $$
+
+<p>Each term \((x^{\mathsf T}x')^j\) is a polynomial kernel, the coefficients are all nonnegative, so the series is a conical combination of kernels — a kernel. Multiply by the \(f(x)f(x')\) factor using the product rule: the RBF kernel is valid, and because the series never terminates, its feature map is <strong>infinite-dimensional</strong>. Every time you call <code>SVC(kernel='rbf')</code>, you are fitting a linear model in an infinite-dimensional space.</p>
+
+<p><strong>String kernels:</strong> kernels also exist for discrete inputs, which is the bridge to NLP. Define \(k_t(s_1, s_2)\) = number of length-\(t\) substrings appearing in both strings; for example, \(k_1(\text{'machine'}, \text{'learning'}) = 4\) (shared letters a, e, i, n). The certifying \(\phi\) is the count vector over all length-\(t\) strings — a preview of the bag-of-words representations in <a href="11-nlp-text-classification.html">Chapter 11</a>.</p>
+
+<div class="box warning"><div class="box-title">Common confusion</div>
+<p>\(\Phi\Phi^{\mathsf T}\) and \(\Phi^{\mathsf T}\Phi\) are both PSD and both appear in this story — don't swap them. The kernel matrix \(K = \Phi\Phi^{\mathsf T}\) is \(n \times n\), indexed by <em>datapoints</em>, entry \((i,j) = \phi(x_i)^{\mathsf T}\phi(x_j)\). The covariance-style matrix \(\Phi^{\mathsf T}\Phi\) is \(M \times M\), indexed by <em>features</em>. It is worth tabulating exactly this comparison side by side.</p></div>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>For practice: kernel composition is a problem-set staple — hw2 P2 is precisely "prove \(k_1 k_2\) is a kernel by constructing \(\phi\)," hw2 P1.3 has you build a Gram matrix, and the Mercer counterexample recipe is the standard way these questions get inverted on exams. For the bigger picture: "score similarity with an inner product of learned representations" is arguably the single most-used idea in the modern stack — attention weights in transformers (<a href="16-transformers-pretraining.html">Chapter 16</a>) are dot products of query and key vectors, and dense retrieval (<a href="18-retrieval-rag.html">Chapter 18</a>) ranks documents by inner products of embeddings. Kernel methods are where that viewpoint was first made rigorous; deep nets differ by <em>learning</em> \(\phi\) rather than fixing it.</p></div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Is \(k(x,x') = (x^{\mathsf T}x')^2 + 5\exp(-\|x-x'\|_2^2)\) a kernel?</summary><p>Yes. \((x^{\mathsf T}x')^2\) is a polynomial kernel; \(\exp(-\|x-x'\|_2^2)\) is an RBF kernel (\(\sigma^2 = 1/2\)); a conical combination (coefficients \(1\) and \(5\), both \(\ge 0\)) of kernels is a kernel.</p></details>
+<details><summary>Is \(k(x,x') = -x^{\mathsf T}x'\) a kernel?</summary><p>No. Take one point \(x_1\) with \(\|x_1\|_2^2 = 1\): the \(1\times1\) kernel matrix is \((-1)\), and \(v=(1)\) gives \(v^{\mathsf T}Kv = -1 \lt 0\). Not PSD, so by Mercer not a kernel. (Diagonal entries of a valid kernel matrix can never be negative: \(k(x,x) = \|\phi(x)\|_2^2 \ge 0\).)</p></details>
+<p>Practice: hw2 P2 (product of kernels); hw2 P1.2–1.3 (feature map and Gram matrix).</p>
+</div>
+
+<h2>4. Maximum margin: which separating hyperplane should you pick?</h2>
+
+<p>Now switch from regression to binary classification, with labels \(y_i \in \{-1, +1\}\), and assume for the moment the data is <strong>linearly separable</strong> in feature space: some hyperplane gets every training point right. Picture the problem with a figure: three different dashed lines \(\mathcal{H}_1, \mathcal{H}_2, \mathcal{H}_3\), all with zero training error. Infinitely many separators exist. The perceptron from <a href="03-linear-classification.html">Chapter 3</a> stops at the first one it finds. Which one <em>should</em> we choose?</p>
+
+<p>The SVM's answer: the one farthest from the data. Here is the definition: the <strong>margin</strong> of a separating hyperplane is the <em>distance from the hyperplane to the point closest to it</em>. A fat margin means small perturbations of the data don't flip predictions — intuitively, and provably (SVMs come with strong theoretical guarantees), better generalization.</p>
+
+<p>The SVM function class is \(\operatorname{sign}(w^{\mathsf T}\phi(x) + b)\), where \(w \in \mathbb{R}^M\) is the weight (normal) vector and \(b\) the bias. Note that <em>the bias is kept separate for SVMs</em> — you'll see why shortly: \(b\) shifts the hyperplane but does not appear in the margin's denominator and is never regularized.</p>
+
+<div class="box mathbox"><div class="box-title">The math — distance from a point to a hyperplane</div>
+<p>This derivation — picture the plane, the normal vector \(w\), and the projection foot — is likely exam material. The hyperplane is the set \(\{x : w^{\mathsf T}x + b = 0\}\), and \(w\) is normal (perpendicular) to it. Write the projection of a point \(x\) onto the plane as \(x' = x - \beta\frac{w}{\|w\|_2}\): walk distance \(\beta\) against the unit normal. Since \(x'\) lies on the plane,</p>
+$$ 0 = w^{\mathsf T}\!\Big(x - \beta\tfrac{w}{\|w\|_2}\Big) + b = w^{\mathsf T}x - \beta\|w\|_2 + b \quad\Longrightarrow\quad \beta = \frac{w^{\mathsf T}x + b}{\|w\|_2}. $$
+<p>The distance is \(\|x - x'\|_2 = |\beta| = \dfrac{|w^{\mathsf T}x + b|}{\|w\|_2}\). And if the hyperplane classifies \((x, y)\) <em>correctly</em>, then \(y\) and \(w^{\mathsf T}x + b\) share the same sign, so the absolute value can be replaced: distance \(= \dfrac{y\,(w^{\mathsf T}x + b)}{\|w\|_2}\). The justification: \(\operatorname{sign}(w^{\mathsf T}x+b) = y\) and \(\alpha\cdot\operatorname{sign}(\alpha) = |\alpha|\).</p>
+<p><em>Numbers:</em> hyperplane \(w = (3,4)\), \(b = -5\); point \(x = (1,1)\) with \(y = +1\). Then \(w^{\mathsf T}x + b = 3 + 4 - 5 = 2\), \(\|w\|_2 = 5\), distance \(= 2/5 = 0.4\), and the signed version \(y(w^{\mathsf T}x+b)/\|w\|_2 = +0.4\) confirms correct classification.</p></div>
+
+<p>The margin of \((w, b)\) is the smallest such distance over the training set, and "the further the better" becomes an optimization problem:</p>
+
+$$ \max_{w,b}\; \min_i\; \frac{y_i\big(w^{\mathsf T}\phi(x_i)+b\big)}{\|w\|_2}. $$
+
+<p>This looks nasty — a max of a min of a ratio, and the direct formulation is <em>non-convex</em>. The fix is the <strong>rescaling trick</strong>: multiplying \((w, b)\) by any positive scalar leaves the hyperplane — and hence the classifier — unchanged (try it with a factor of \(10^6\)). So we are free to fix the scale however we like. Choose the scale so that the closest point has functional margin exactly 1: \(\min_i y_i(w^{\mathsf T}\phi(x_i)+b) = 1\) — concretely, divide \((w,b)\) by \(\min_i y_i(w^{\mathsf T}\phi(x_i)+b)\). Under this normalization the margin is simply</p>
+
+$$ \text{margin} = \frac{1}{\|w\|_2}, $$
+
+<p>and maximizing \(1/\|w\|_2\) is the same as minimizing \(\tfrac12\|w\|_2^2\). We arrive at the <strong>hard-margin primal</strong>:</p>
+
+$$ \min_{w,b}\; \frac{1}{2}\|w\|_2^2 \quad \text{s.t.} \quad y_i\big(w^{\mathsf T}\phi(x_i)+b\big) \ge 1 \;\; \forall i \in [n]. $$
+
+<p>A convex (quadratic) objective with linear constraints — minimizing a convex function with convex constraints is convex. This is why the SVM is called the <strong>max-margin classifier</strong>, and the constraints are called hard-margin constraints: every point must be on the correct side, at functional margin at least 1.</p>
+
+<figure>
+<svg viewBox="0 0 560 370" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="arr1" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<!-- margin lines (dashed) -->
+<line x1="76.8" y1="302.5" x2="446.8" y2="57.5" stroke="#0f766e" stroke-width="1.2" stroke-dasharray="6 5"/>
+<line x1="113.2" y1="357.5" x2="483.2" y2="112.5" stroke="#0f766e" stroke-width="1.2" stroke-dasharray="6 5"/>
+<!-- decision boundary (solid) -->
+<line x1="95" y1="330" x2="465" y2="85" stroke="#0f766e" stroke-width="2.2"/>
+<!-- line labels -->
+<text x="452" y="54" font-size="12" fill="#0f766e">+1</text>
+<text x="471" y="82" font-size="12" fill="#0f766e">0</text>
+<text x="489" y="110" font-size="12" fill="#0f766e">&#8722;1</text>
+<!-- positive class (teal), beyond upper margin -->
+<circle cx="100" cy="120" r="6" fill="#0f766e"/>
+<circle cx="150" cy="80" r="6" fill="#0f766e"/>
+<circle cx="90" cy="200" r="6" fill="#0f766e"/>
+<circle cx="220" cy="100" r="6" fill="#0f766e"/>
+<!-- positive support vectors (on upper margin) -->
+<circle cx="176.8" cy="236.2" r="6" fill="#0f766e"/>
+<circle cx="293.5" cy="159" r="6" fill="#0f766e"/>
+<!-- negative class (red), beyond lower margin -->
+<circle cx="350" cy="330" r="6" fill="#b3534f"/>
+<circle cx="420" cy="290" r="6" fill="#b3534f"/>
+<circle cx="300" cy="345" r="6" fill="#b3534f"/>
+<circle cx="465" cy="250" r="6" fill="#b3534f"/>
+<!-- negative support vector (on lower margin) -->
+<circle cx="363.3" cy="192" r="6" fill="#b3534f"/>
+<!-- support vector circles -->
+<circle cx="176.8" cy="236.2" r="12" fill="none" stroke="#d97706" stroke-width="1.8"/>
+<circle cx="293.5" cy="159" r="12" fill="none" stroke="#d97706" stroke-width="1.8"/>
+<circle cx="363.3" cy="192" r="12" fill="none" stroke="#d97706" stroke-width="1.8"/>
+<!-- normal vector w -->
+<line x1="280" y1="207" x2="249.6" y2="161.1" stroke="#555" stroke-width="1.6" marker-end="url(#arr1)"/>
+<text x="238" y="152" font-size="14" fill="#555" font-style="italic">w</text>
+<!-- margin width double arrow -->
+<line x1="379.2" y1="161.6" x2="370.1" y2="147.8" stroke="#555" stroke-width="1.3" marker-end="url(#arr1)"/>
+<line x1="379.2" y1="161.6" x2="388.3" y2="175.3" stroke="#555" stroke-width="1.3" marker-end="url(#arr1)"/>
+<text x="396" y="153" font-size="13" fill="#555">1/&#8214;w&#8214;&#8322;</text>
+<!-- legend -->
+<circle cx="120" cy="32" r="5" fill="#0f766e"/><text x="131" y="36" font-size="13" fill="#333">y = +1</text>
+<circle cx="210" cy="32" r="5" fill="#b3534f"/><text x="221" y="36" font-size="13" fill="#333">y = &#8722;1</text>
+<circle cx="305" cy="32" r="8" fill="none" stroke="#d97706" stroke-width="1.8"/><text x="319" y="36" font-size="13" fill="#333">support vector</text>
+</svg>
+<figcaption>Figure 1 — The max-margin separator. Solid line: decision boundary \(w^{\mathsf T}\phi(x)+b=0\); dashed lines: the margin boundaries at functional margin \(\pm 1\), each at distance \(1/\|w\|_2\) from the solid line. The circled points sitting exactly on the dashed lines are the support vectors — only they determine the solution.</figcaption>
+</figure>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Why are we allowed to demand \(\min_i y_i(w^{\mathsf T}\phi(x_i)+b) = 1\) instead of optimizing over all scales?</summary><p>Rescaling \((w,b) \to (cw, cb)\) for \(c \gt 0\) leaves the decision boundary and every prediction unchanged, so each hyperplane has a one-parameter family of representations. Fixing the closest point's functional margin to 1 just picks a canonical representative — and makes the geometric margin equal \(1/\|w\|_2\), turning a non-convex max-of-ratio into a convex quadratic program.</p></details>
+<details><summary>Point \(x=(2,3)\), hyperplane \(w=(3,4)\), \(b=-5\). Distance?</summary><p>\(|3\cdot 2 + 4\cdot 3 - 5|/5 = |13|/5 = 2.6\).</p></details>
+<p>Practice: hw2 P1.4 (write the primal for a concrete dataset).</p>
+</div>
+
+<h2>5. Soft margins, slack, and the hinge loss</h2>
+
+<p>If the data is <em>not</em> separable in feature space, the hard-margin constraints are infeasible — you cannot even match the signs. And forcing perfect separation can be a bad idea even when possible: one red outlier deep in blue territory drags the boundary into a contorted hook around it, a textbook overfit (<a href="04-generalization.html">Chapter 4</a> again).</p>
+
+<p>The fix: give each point \(i\) a <strong>slack variable</strong> \(\xi_i \ge 0\) measuring how badly it violates its constraint, and charge for slack in the objective. The <strong>soft-margin primal</strong>:</p>
+
+$$ \min_{w,\,b,\,\{\xi_i\}}\; \frac{1}{2}\|w\|_2^2 + C\sum_{i=1}^{n} \xi_i \quad \text{s.t.}\;\; y_i\big(w^{\mathsf T}\phi(x_i)+b\big) \ge 1-\xi_i,\;\; \xi_i \ge 0,\;\; \forall i \in [n]. $$
+
+<p>The hyperparameter \(C \gt 0\) balances the two goals: a large margin versus few violations. The slack values at the optimum tell you exactly where each point sits — a trichotomy, with points circled inside the margin band: \(\xi_i^* = 0\) — correctly classified and outside the margin band; \(0 \lt \xi_i^* \lt 1\) — correctly classified but inside the band; \(\xi_i^* \gt 1\) — misclassified.</p>
+
+<h3>The same problem, seen as a loss function</h3>
+
+<p>Recall the surrogate-loss figure from <a href="03-linear-classification.html">Chapter 3</a> — perceptron loss \(\max\{0, -z\}\), logistic loss \(\log(1+e^{-z})\), and <strong>hinge loss</strong> \(\ell_{\text{hinge}}(z) = \max\{0, 1-z\}\), all as functions of the margin quantity \(z = y(w^{\mathsf T}\phi(x)+b)\). Each loss defines a classifier: perceptron loss gives the perceptron, logistic loss gives logistic regression, and hinge loss gives the SVM. The hinge is zero for \(z \ge 1\) (don't just classify correctly — clear the margin) and then grows linearly. This gives the SVM in one sentence: <em>a linear model with \(\ell_2\)-regularized hinge loss.</em></p>
+
+<div class="box mathbox"><div class="box-title">The math — soft-margin primal ≡ regularized hinge loss</div>
+<p>The argument has two steps. Step 1: in the soft-margin primal, the constraints say \(\xi_i \ge 1 - y_i(w^{\mathsf T}\phi(x_i)+b)\) and \(\xi_i \ge 0\); since we are minimizing \(\sum_i \xi_i\), the optimal \(\xi_i\) is as small as allowed, so the constraint binds: \(\xi_i = \max\{0,\, 1 - y_i(w^{\mathsf T}\phi(x_i)+b)\}\) — the hinge loss itself (this binding equality is the key). Step 2: substitute \(\xi_i\) out and divide by \(C\):</p>
+$$ \min_{w,b}\; \sum_{i=1}^{n} \max\big\{0,\, 1 - y_i(w^{\mathsf T}\phi(x_i)+b)\big\} + \frac{\lambda}{2}\|w\|_2^2, \qquad \lambda = \frac{1}{C}. $$
+<p>So slack penalty \(C\) and regularization \(\lambda\) are reciprocals: <strong>large \(C\) means weak regularization</strong> (violations are expensive, the boundary contorts to avoid them), small \(C\) means strong regularization (a wide margin even at the cost of misclassifications). The relation \(\lambda = 1/C\) is exam-worthy.</p></div>
+
+<div class="box example"><div class="box-title">Worked example — hinge loss and slack by hand</div>
+<p>Suppose \(w^{\mathsf T}\phi(x)+b\) takes the values below on three points. Compute \(z = y(w^{\mathsf T}\phi(x)+b)\) and \(\xi = \max\{0, 1-z\}\):</p>
+<p>(a) \(y=+1\), score \(+2.0\): \(z = 2.0\), \(\xi = 0\) — outside the band, costs nothing.<br>
+(b) \(y=-1\), score \(-0.5\): \(z = 0.5\), \(\xi = 0.5\) — correct side but inside the margin.<br>
+(c) \(y=+1\), score \(-1.0\): \(z = -1.0\), \(\xi = 2.0\) — misclassified (\(\xi \gt 1\)).</p>
+<p>Total hinge contribution: \(0 + 0.5 + 2.0 = 2.5\), traded against \(\tfrac{\lambda}{2}\|w\|_2^2\).</p></div>
+
+<p>Why penalize slack <em>linearly</em> rather than, say, squared? The reason is worth internalizing. Squared hinge \((\max\{0,1-z\})^2\) would really penalize getting some predictions very wrong — one terrible outlier dominates the objective. Here is the analogy: minimizing \(\sum_i (x_i - w)^2\) gives the <em>mean</em>; minimizing \(\sum_i |x_i - w|\) gives the <em>median</em>, and the median is robust to outliers. A 1-D regression sketch (\(y = 10x + \text{noise}\) with a single outlier) shows the \(\ell_2\) fit dragged toward the outlier while the \(\ell_1\) fit stays on the true line. The linear hinge keeps a few hopeless points from hijacking your boundary.</p>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>hw2 P5 has you compare logistic regression against linear and RBF SVMs on the sklearn MOON, CIRCLES, and LINEARLY_SEPARABLE datasets, and asks specifically about the effect of \(C\) on each (P5.2–5.4). The \(\lambda = 1/C\) lens is the entire answer scaffold: cranking \(C\) up approaches hard-margin behavior (wiggly, overfit-prone boundaries, especially with RBF), and shrinking \(C\) smooths everything out. The same loss-function lens — pick a convex surrogate, regularize, optimize — is exactly how you'll train every neural network from <a href="07-neural-networks.html">Chapter 7</a> onward; only the model class changes.</p></div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>A point has \(\xi_i^* = 0.3\) at the optimum. Where is it, and is it classified correctly?</summary><p>Correctly classified (\(\xi \lt 1\)) but inside the margin band: its functional margin is \(1 - 0.3 = 0.7 \lt 1\). It is a margin violator and — as we'll see next — a support vector.</p></details>
+<details><summary>You double \(C\). What happens to the margin and to training errors, qualitatively?</summary><p>Slack gets more expensive, so the optimizer tolerates fewer/smaller violations: training errors tend to decrease, but \(\|w\|\) grows and the margin \(1/\|w\|_2\) shrinks — equivalent to halving the regularization \(\lambda = 1/C\). Generalization may suffer.</p></details>
+<p>Practice: hw2 P5.1–5.4 (effect of \(C\) and kernel choice); hw2 P4.3 (surrogate losses, for contrast with logistic).</p>
+</div>
+
+<h2>6. The SVM dual, support vectors, and the kernel trick again</h2>
+
+<p>The soft-margin primal is a convex quadratic problem; you could throw SGD at it. But to use kernels we need the same move as in Section 2: show \(w^*\) lies in the span of the data, then rewrite everything in terms of inner products. The question to answer is exactly this: can we use the kernel trick — can we show that \(w^*\) is a linear combination of feature vectors \(\phi(x_i)\)?</p>
+
+<p>For ridge we proved it by setting the gradient to zero. For the SVM there are two arguments. First, an exercise: run (sub)gradient descent on the hinge objective from \(w^{(0)} = 0\); every (sub)gradient is a combination of \(\phi(x_i)\)'s plus a multiple of \(w\), so every iterate — and the limit — stays in the span. Second, a geometric argument with 3-D figures: if all data lies in a plane (say \(x_3 = 0\)), any component of \(w\) pointing out of that plane changes <em>no</em> prediction \(w^{\mathsf T}x_i\) but <em>does</em> increase \(\|w\|_2\) — so the optimum wastes nothing on directions orthogonal to the data. The conclusion, in the SVM's convention:</p>
+
+$$ w^* = \sum_{i=1}^{n} \alpha_i\, y_i\, \phi(x_i), \qquad \alpha_i \ge 0. $$
+
+<div class="box warning"><div class="box-title">Common confusion</div>
+<p>Two \(\alpha\) conventions are in play here, and mixing them up mangles derivations. Kernel ridge regression writes \(w^* = \sum_i \alpha_i \phi(x_i)\) with unconstrained \(\alpha_i\). The SVM factors the label out: \(w^* = \sum_i \alpha_i y_i \phi(x_i)\) with \(\alpha_i \ge 0\). In the SVM convention, the sign of each point's contribution comes from its label, and \(\alpha_i\) is a nonnegative "importance weight." Check which convention a problem uses before you differentiate anything.</p></div>
+
+<p>Substituting the span form into the hard-margin primal step by step, both \(\|w\|_2^2\) and the constraints collapse into expressions involving only \(\phi(x_i)^{\mathsf T}\phi(x_j)\). With some optimization theory (Lagrange duality, which we do not develop here), this becomes the <strong>SVM dual</strong> for the separable case:</p>
+
+$$ \max_{\{\alpha_i\}}\;\; \sum_{i=1}^{n} \alpha_i \;-\; \frac{1}{2}\sum_{i,j} y_i y_j\, \alpha_i \alpha_j\, k(x_i, x_j) \quad \text{s.t.}\;\; \sum_{i=1}^{n} \alpha_i y_i = 0, \quad \alpha_i \ge 0 \;\;\forall i \in [n]. $$
+
+<p>Read the pieces: maximize the total importance \(\sum_i \alpha_i\), penalized by a quadratic term that grows when same-labeled, similar points (large \(k(x_i,x_j)\), \(y_iy_j=+1\)) both get large weights; the balance constraint \(\sum_i \alpha_i y_i = 0\) comes from optimizing over the unregularized bias \(b\). Everything depends on the data only through the kernel — <strong>no \(\phi\) anywhere</strong> — and the problem is a quadratic program with efficient specialized solvers. For the general soft-margin case, the dual is <em>identical except for one change</em>: the box constraint</p>
+
+$$ 0 \le \alpha_i \le C \;\;\forall i \in [n]. $$
+
+<p>Each point's importance is capped at \(C\) — another way to see that no single outlier can dominate. As \(C \to +\infty\) you recover the separable dual.</p>
+
+<h3>Support vectors</h3>
+
+<p>Given the dual solution \(\{\alpha_i^*\}\), the weight vector is \(w^* = \sum_{i:\,\alpha_i^* \gt 0} \alpha_i^* y_i \phi(x_i)\): points with \(\alpha_i^* = 0\) simply vanish. A point with \(\alpha_i^* \gt 0\) is called a <strong>support vector</strong> — hence the algorithm's name. Here is the characterization: a support vector either (1) sits exactly on the margin (\(\xi_i^*=0\), distance exactly \(1/\|w^*\|_2\) from the hyperplane), (2) violates the margin (\(0 \lt \xi_i^* \lt 1\)), or (3) is misclassified (\(\xi_i^* \gt 1\)). The headline is this: <em>support vectors are the only points that matter</em> — delete the rest of the training set and the solution doesn't move. Prediction needs only them:</p>
+
+$$ \operatorname{sign}\Big( \sum_{i:\,\alpha_i^* \gt 0} \alpha_i^*\, y_i\, k(x_i, x) + b^* \Big). $$
+
+<p>This rescues the non-parametric drawback from Section 2: in principle a kernel method must store all \(n\) training points, but for SVMs the number of support vectors is very often far smaller than \(n\) — a scatter plot shows the high-\(\alpha\) points concentrating exactly in the overlap region between the two classes, which is where the boundary is actually contested.</p>
+
+<div class="box mathbox"><div class="box-title">The math — recovering the bias \(b^*\)</div>
+<p>The dual gives \(\alpha^*\) but not \(b^*\). We can work out the recovery for the separable case, using a fact we state without proof: separable-case support vectors lie exactly on the margin, i.e. \(y_i(w^{*\mathsf T}\phi(x_i) + b^*) = 1\) for any \(i\) with \(\alpha_i^* \gt 0\). Multiply both sides by \(y_i\) and use \(y_i^2 = 1\):</p>
+$$ w^{*\mathsf T}\phi(x_i) + b^* = y_i \quad\Longrightarrow\quad b^* = y_i - \sum_{j:\,\alpha_j^* \gt 0} \alpha_j^*\, y_j\, k(x_j, x_i), $$
+<p>for <em>any</em> support vector \(i\) — every choice gives the same number, which doubles as a sanity check on your \(\alpha^*\). This is also the promised answer to "why keep \(b\) separate": it is pinned down after the fact by the margin geometry, not regularized into the objective.</p></div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>The separable dual and the general dual differ in exactly one place. Where, and why does it make sense?</summary><p>The general (soft-margin) dual adds the upper bound \(\alpha_i \le C\). Intuition: \(\alpha_i\) is point \(i\)'s importance in building \(w^*\); capping it at the slack price \(C\) prevents any single hard-to-classify point from exerting unbounded influence — the dual twin of the linear (not squared) slack penalty.</p></details>
+<details><summary>A training point is far on the correct side of the boundary, well outside the margin band. What is its \(\alpha_i^*\), and what happens to the model if you delete the point?</summary><p>\(\alpha_i^* = 0\) — it is not a support vector. Deleting it changes nothing: \(w^*\) and \(b^*\) are built only from support vectors.</p></details>
+<p>Practice: hw3 P1.3 (kernelize the multiclass perceptron by maintaining \(\alpha\) coefficients — the same "stay in the span" trick); hw2 P1.4–1.5 (write and solve the dual).</p>
+</div>
+
+<h2>7. Full worked example: the three-point SVM (hw2 P1)</h2>
+
+<p>This is hw2 Problem 1 (19 points), worked end to end. Since none of the practice PDFs ship solutions, treat this as your answer key. The dataset has three 1-D points: \((x_1, y_1) = (-1, -1)\), \((x_2, y_2) = (1, -1)\), \((x_3, y_3) = (0, +1)\).</p>
+
+<div class="box example"><div class="box-title">Worked example — hw2 P1, all six parts</div>
+
+<p><strong>1.1 — Separable in 1-D?</strong> No. A linear classifier on the real line, \(\operatorname{sign}(wx + b)\), has a single threshold at \(x = -b/w\): it predicts one class on one ray and the other class on the other ray (and if \(w = 0\) it is constant). The positive point \(x_3 = 0\) sits <em>between</em> the two negative points \(-1\) and \(1\), so any threshold puts some negative point on the positive side. Not linearly separable.</p>
+
+<p><strong>1.2 — Lift with \(\phi(x) = [x, x^2]^{\mathsf T}\).</strong> The transformed points are</p>
+$$ \phi(-1) = \begin{pmatrix} -1 \\ 1 \end{pmatrix},\qquad \phi(1) = \begin{pmatrix} 1 \\ 1 \end{pmatrix},\qquad \phi(0) = \begin{pmatrix} 0 \\ 0 \end{pmatrix}. $$
+<p>Both negatives now sit at height \(z_2 = 1\) and the positive at height \(z_2 = 0\) (see Figure 2). Yes, they are separable: any horizontal line \(z_2 = c\) with \(0 \lt c \lt 1\) works, e.g. \(w = (0, -2)\), \(b = 1\). The second coordinate \(x^2\) encodes "distance from the origin," which is exactly the feature that distinguishes the classes.</p>
+
+<p><strong>1.3 — Gram matrix.</strong> \(K_{ij} = \phi(x_i)^{\mathsf T}\phi(x_j) = x_i x_j + x_i^2 x_j^2\):</p>
+$$ K = \begin{pmatrix} 2 &amp; 0 &amp; 0 \\ 0 &amp; 2 &amp; 0 \\ 0 &amp; 0 &amp; 0 \end{pmatrix}, $$
+<p>e.g. \(K_{11} = (-1)(-1) + (1)(1) = 2\), \(K_{12} = (-1)(1) + (1)(1) = 0\), and every entry involving \(x_3 = 0\) is \(0\). A diagonal kernel matrix — that's what will make the dual solvable by hand.</p>
+
+<p><strong>1.4 — Primal and dual with \(C = +\infty\).</strong> Separable data, so all \(\xi_i = 0\) and we use the hard-margin forms. Primal, with \(w = (w_1, w_2)\):</p>
+$$ \min_{w_1, w_2, b}\; \frac{1}{2}\big(w_1^2 + w_2^2\big) \quad \text{s.t.}\;\; \begin{cases} (-1)\big(-w_1 + w_2 + b\big) \ge 1 \\ (-1)\big(\;\;\,w_1 + w_2 + b\big) \ge 1 \\ (+1)\big(0 + b\big) \ge 1 \end{cases} $$
+<p>i.e. \(w_1 - w_2 - b \ge 1\), \(-w_1 - w_2 - b \ge 1\), \(b \ge 1\). Dual (the box constraint \(\alpha_i \le C\) disappears as \(C \to +\infty\)):</p>
+$$ \max_{\alpha_1,\alpha_2,\alpha_3 \ge 0}\; \sum_{i=1}^{3}\alpha_i - \frac{1}{2}\sum_{i,j} y_i y_j \alpha_i \alpha_j K_{ij} \quad \text{s.t.}\;\; -\alpha_1 - \alpha_2 + \alpha_3 = 0. $$
+
+<p><strong>1.5 — Solve the dual exactly.</strong> Because \(K\) is diagonal, the quadratic term keeps only \(i = j\) terms: \(y_1^2\alpha_1^2 K_{11} + y_2^2\alpha_2^2 K_{22} + y_3^2\alpha_3^2 K_{33} = 2\alpha_1^2 + 2\alpha_2^2 + 0\). The objective is</p>
+$$ g(\alpha) = \alpha_1 + \alpha_2 + \alpha_3 - \alpha_1^2 - \alpha_2^2. $$
+<p>The equality constraint gives \(\alpha_3 = \alpha_1 + \alpha_2\); substitute it in:</p>
+$$ g = 2\alpha_1 + 2\alpha_2 - \alpha_1^2 - \alpha_2^2, $$
+<p>which separates over the two variables. Set \(\partial g/\partial \alpha_1 = 2 - 2\alpha_1 = 0\) and likewise for \(\alpha_2\):</p>
+$$ \alpha_1^* = 1, \qquad \alpha_2^* = 1, \qquad \alpha_3^* = \alpha_1^* + \alpha_2^* = 2, $$
+<p>all nonnegative, so the constraints are satisfied; the objective is concave (it is \(-(\alpha_1-1)^2 - (\alpha_2-1)^2 + 2\)), so this is the global maximum, with dual value \(g^* = 2\). Now recover the primal. Weight vector:</p>
+$$ w^* = \sum_i \alpha_i^* y_i\, \phi(x_i) = 1\cdot(-1)\begin{pmatrix} -1 \\ 1 \end{pmatrix} + 1\cdot(-1)\begin{pmatrix} 1 \\ 1 \end{pmatrix} + 2\cdot(+1)\begin{pmatrix} 0 \\ 0 \end{pmatrix} = \begin{pmatrix} 0 \\ -2 \end{pmatrix}. $$
+<p>Bias, from any support vector — use \(x_3\), whose feature vector is the origin: \(b^* = y_3 - w^{*\mathsf T}\phi(x_3) = 1 - 0 = 1\). Cross-check with \(x_1\): \(b^* = y_1 - w^{*\mathsf T}\phi(x_1) = -1 - (0\cdot(-1) + (-2)\cdot 1) = -1 + 2 = 1\). Consistent. Sanity checks: all three constraints hold with equality — \(y_i(w^{*\mathsf T}\phi(x_i) + b^*) = 1\) for every \(i\) — and the primal objective \(\tfrac12\|w^*\|_2^2 = \tfrac12\cdot 4 = 2\) equals the dual value \(g^* = 2\), as strong duality demands. The margin is \(1/\|w^*\|_2 = 1/2\).</p>
+
+<p><strong>1.6 — Boundary and support vectors.</strong> In feature space the boundary \(w^{*\mathsf T}z + b^* = 0\) reads \(-2z_2 + 1 = 0\), the horizontal line \(z_2 = \tfrac12\), with margin lines \(z_2 = 0\) (through the positive point) and \(z_2 = 1\) (through both negatives). All three points lie exactly on the margin and all three have \(\alpha_i^* \gt 0\): <em>every point in this dataset is a support vector</em> (circle all three). Mapping back to 1-D: the boundary is the set of \(x\) with \(-2x^2 + 1 = 0\), i.e.</p>
+$$ x = \pm\tfrac{1}{\sqrt{2}} \approx \pm 0.707, $$
+<p>and the classifier predicts \(+1\) exactly when \(|x| \lt 1/\sqrt{2}\). A single hyperplane in feature space comes back down as <em>two</em> thresholds in input space — the kernel-lift picture made concrete on the smallest possible dataset.</p>
+</div>
+
+<figure>
+<svg viewBox="0 0 560 340" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="arr2" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<!-- axes -->
+<line x1="50" y1="252" x2="515" y2="252" stroke="#bbb" stroke-width="1.2" marker-end="url(#arr2)"/>
+<line x1="280" y1="305" x2="280" y2="38" stroke="#bbb" stroke-width="1.2" marker-end="url(#arr2)"/>
+<text x="522" y="256" font-size="13" fill="#666">z&#8321; = x</text>
+<text x="288" y="42" font-size="13" fill="#666">z&#8322; = x&#178;</text>
+<!-- parabola: image of the 1-D line under phi -->
+<path d="M 111 52 Q 280 452 449 52" fill="none" stroke="#999" stroke-width="1.2" stroke-dasharray="3 4"/>
+<!-- margin lines -->
+<line x1="60" y1="101" x2="500" y2="101" stroke="#0f766e" stroke-width="1.1" stroke-dasharray="6 5"/>
+<line x1="60" y1="252" x2="500" y2="252" stroke="#0f766e" stroke-width="1.1" stroke-dasharray="6 5"/>
+<!-- decision boundary -->
+<line x1="60" y1="176" x2="500" y2="176" stroke="#0f766e" stroke-width="2.2"/>
+<text x="392" y="168" font-size="13" fill="#0f766e">z&#8322; = 1/2 (decision boundary)</text>
+<!-- 1-D boundary points -->
+<circle cx="176" cy="176" r="4.5" fill="#fff" stroke="#555" stroke-width="1.5"/>
+<circle cx="384" cy="176" r="4.5" fill="#fff" stroke="#555" stroke-width="1.5"/>
+<text x="142" y="196" font-size="12" fill="#555">&#8722;1/&#8730;2</text>
+<text x="362" y="196" font-size="12" fill="#555">+1/&#8730;2</text>
+<!-- data points -->
+<circle cx="133" cy="101" r="7" fill="#b3534f"/>
+<circle cx="427" cy="101" r="7" fill="#b3534f"/>
+<circle cx="280" cy="252" r="7" fill="#0f766e"/>
+<!-- support vector circles -->
+<circle cx="133" cy="101" r="13" fill="none" stroke="#d97706" stroke-width="1.8"/>
+<circle cx="427" cy="101" r="13" fill="none" stroke="#d97706" stroke-width="1.8"/>
+<circle cx="280" cy="252" r="13" fill="none" stroke="#d97706" stroke-width="1.8"/>
+<!-- point labels -->
+<text x="96" y="84" font-size="12" fill="#b3534f">&#966;(&#8722;1), y=&#8722;1</text>
+<text x="394" y="84" font-size="12" fill="#b3534f">&#966;(1), y=&#8722;1</text>
+<text x="296" y="276" font-size="12" fill="#0f766e">&#966;(0), y=+1</text>
+<!-- tick labels -->
+<text x="127" y="268" font-size="12" fill="#888">&#8722;1</text>
+<text x="424" y="268" font-size="12" fill="#888">1</text>
+<text x="262" y="105" font-size="12" fill="#888">1</text>
+</svg>
+<figcaption>Figure 2 — hw2 P1 in the feature space \(z = \phi(x) = (x, x^2)\). The dashed parabola is the image of the whole real line under \(\phi\); the three data points land on it. The optimal boundary \(z_2 = \tfrac12\) (solid) has margin lines \(z_2 = 0\) and \(z_2 = 1\) (dashed); all three points sit on the margins, so all three are support vectors (orange circles). Where the boundary crosses the parabola — \(x = \pm 1/\sqrt{2}\) (open dots) — are the decision thresholds back in 1-D.</figcaption>
+</figure>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>This little problem rehearses every core SVM skill: writing the primal constraints from raw data (the sign bookkeeping in 1.4 is where points are lost), kernelizing via the Gram matrix, using \(\sum_i \alpha_i y_i = 0\) to eliminate a variable, recovering \(w^*\) and \(b^*\) from the dual, and reading off support vectors. The strong-duality check (primal value = dual value = 2) is a free correctness test worth doing in any exam solution. If you can reproduce all six parts cold, you are in good shape for the SVM portion of Exam 1.</p></div>
+
+<h2>8. Where SVMs stand today</h2>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Support-Vector Networks</strong> (Cortes &amp; Vapnik, 1995), <em>Machine Learning</em> 20:273–297 — <a href="https://link.springer.com/article/10.1007/BF00994018">Springer (DOI 10.1007/BF00994018)</a>. Introduces the soft-margin SVM exactly as you learned it here: map inputs implicitly via kernels into a high-dimensional feature space and find the maximum-margin hyperplane, with slack variables tolerating non-separable data. The deeper point is that margin maximization gives capacity control <em>independent of the input dimension</em> — the practical payoff of Vapnik's statistical learning theory — and it made SVMs the dominant classifier from the late 1990s until the deep-learning revival.</p></div>
+
+<p>An honest scorecard. Against: kernel SVM training scales between \(O(n^2)\) and \(O(n^3)\), which rules out millions of examples; choosing a kernel is essentially manual feature engineering; and SVM outputs are not calibrated probabilities (a post-hoc fix, Platt scaling, exists). On perception tasks — images, audio, raw text — deep networks that <em>learn</em> \(\phi\) have decisively displaced fixed-kernel methods, and on large tabular datasets gradient-boosted trees (<a href="06-trees-ensembles.html">Chapter 6</a>) are now the default. For: on small-to-medium datasets, an RBF-SVM with tuned \(C\) and \(\gamma\) remains a strong, fast-to-fit baseline that you should still reach for, and it is far less fiddly than a neural net at that scale.</p>
+
+<p>The ideas, though, outlived the tool. Margin-based thinking is everywhere: AdaBoost's generalization was explained through margins (it keeps growing margins after training error hits zero — Chapter 6), and "margin" remains the standard vocabulary for classifier confidence. The kernel view — algorithms that touch data only through inner products — underpins how theorists analyze modern overparameterized models, and the representer-style "solution in the span of the data" argument you used twice in this chapter recurs across ML theory. And as a piece of training: the SVM is the one place where you can carry a complete story — geometry → convex program → dual → sparse solution — entirely by hand. That story is the template for understanding every fancier method later.</p>
+
+<h2>Summary</h2>
+<ul>
+<li>Regularized least squares in feature space has a dual solution \(\alpha = (K + \lambda I)^{-1}y\), \(w^* = \Phi^{\mathsf T}\alpha\), built from the \(n \times n\) kernel matrix \(K_{ij} = \phi(x_i)^{\mathsf T}\phi(x_j)\): \(O(n^3)\) instead of \(O(M^3)\), and <em>only inner products matter</em>.</li>
+<li>The kernel trick: for maps like \(\phi(x) = (x_1^2, \sqrt{2}x_1x_2, x_2^2)\), the inner product \(\phi(x)^{\mathsf T}\phi(x') = (x^{\mathsf T}x')^2\) is computable without \(\phi\) — even when \(\phi\) is infinite-dimensional (RBF kernel).</li>
+<li>Mercer's theorem: \(k\) is a kernel iff every kernel matrix it generates is PSD; use it in the contrapositive (test vector \((1,-1)\)) to disprove kernelhood. Closure rules: \(f(x)f(x')\), conical combinations, products (hw2 P2), exponentials.</li>
+<li>The SVM maximizes the margin \(1/\|w\|_2\) after rescaling so the closest point has functional margin 1: a convex QP, \(\min \tfrac12\|w\|_2^2\) s.t. \(y_i(w^{\mathsf T}\phi(x_i)+b) \ge 1\).</li>
+<li>Soft margins add slack \(\xi_i\) at price \(C\); the primal is exactly \(\ell_2\)-regularized hinge loss with \(\lambda = 1/C\). Slack trichotomy: \(\xi=0\) (margin satisfied), \(\xi \lt 1\) (inside band), \(\xi \gt 1\) (misclassified).</li>
+<li>The dual — \(\max_\alpha \sum_i \alpha_i - \tfrac12\sum_{i,j}y_iy_j\alpha_i\alpha_j k(x_i,x_j)\) s.t. \(\sum_i \alpha_iy_i = 0\), \(0 \le \alpha_i \le C\) — depends on data only through the kernel; points with \(\alpha_i^* \gt 0\) are support vectors, and only they shape the solution. Bias: \(b^* = y_i - \sum_j \alpha_j^* y_j k(x_j, x_i)\) for any support vector.</li>
+<li>On the 3-point hw2 dataset with \(\phi(x) = (x, x^2)\): \(\alpha^* = (1, 1, 2)\), \(w^* = (0, -2)\), \(b^* = 1\), margin \(\tfrac12\), all three points are support vectors, and the 1-D decision boundary is \(x = \pm 1/\sqrt{2}\).</li>
+<li>Today: SVMs remain a solid small/medium-data baseline; trees/boosting and deep nets own the large-scale regimes, but margins and kernels live on as core conceptual tools.</li>
+</ul>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>State, from memory, the soft-margin primal and its dual, and the one structural difference between the separable and general duals.</summary><p>Primal: \(\min_{w,b,\xi} \tfrac12\|w\|_2^2 + C\sum_i\xi_i\) s.t. \(y_i(w^{\mathsf T}\phi(x_i)+b) \ge 1-\xi_i\), \(\xi_i \ge 0\). Dual: \(\max_\alpha \sum_i\alpha_i - \tfrac12\sum_{i,j}y_iy_j\alpha_i\alpha_j k(x_i,x_j)\) s.t. \(\sum_i\alpha_iy_i = 0\) and \(0 \le \alpha_i \le C\). The separable case drops the cap: \(\alpha_i \ge 0\) only.</p></details>
+<details><summary>In the hw2 worked example, why did the constraint \(\sum_i \alpha_i y_i = 0\) become \(\alpha_3 = \alpha_1 + \alpha_2\), and why was the diagonal \(K\) such a gift?</summary><p>With \(y = (-1,-1,+1)\), the constraint reads \(-\alpha_1 - \alpha_2 + \alpha_3 = 0\). Diagonal \(K\) kills all cross terms \(\alpha_i\alpha_j\) (\(i \ne j\)) in the quadratic, so after eliminating \(\alpha_3\) the objective separates into independent one-variable concave parabolas, solvable by setting each derivative to zero.</p></details>
+<details><summary>Your RBF-SVM overfits (wiggly boundary). Name two hyperparameter moves that smooth it, and what each does.</summary><p>Decrease \(C\) (i.e. increase \(\lambda = 1/C\)): tolerate more slack, widen the margin. Decrease \(\gamma\) (increase \(\sigma\)): widen the RBF bump so similarity decays more slowly, making the boundary smoother. hw2 P5.3 has you observe exactly this.</p></details>
+<p>Practice: hw2 P1.1–1.6 (the full worked example above), hw2 P2 (kernel composition), hw2 P5.1–5.4 (logistic vs linear/RBF SVM, effect of \(C\)), hw3 P1.3 (kernelized multiclass perceptron).</p>
+</div>
+
+<h2>Going deeper</h2>
+<ul>
+<li><a href="https://cs229.stanford.edu/main_notes.pdf">Stanford CS229 lecture notes</a> (Ng &amp; Ma) — the kernels and SVM chapters work the full Lagrange-duality derivation we left out here, with the same notation conventions.</li>
+<li><a href="https://hastie.su.domains/ElemStatLearn/">The Elements of Statistical Learning</a> (Hastie, Tibshirani &amp; Friedman; free PDF) — the graduate-level reference on kernels and SVMs; also the source of the \(\ell_1\)/\(\ell_2\) constraint-ball figure.</li>
+<li><a href="https://www.statlearning.com/">An Introduction to Statistical Learning</a> (James et al.; free PDF) — a gentler SVM chapter with R/Python labs, good if the dual still feels abstract.</li>
+<li><a href="https://link.springer.com/article/10.1007/BF00994018">Cortes &amp; Vapnik, "Support-Vector Networks" (1995)</a> — the original soft-margin paper; readable, and among the cleanest artifacts of statistical learning theory in action.</li>
+<li><a href="https://mml-book.github.io/">Mathematics for Machine Learning</a> (Deisenroth, Faisal &amp; Ong; free PDF) — its SVM application chapter rebuilds the geometry (projections, margins, duality) from the underlying linear algebra if Section 4's derivation felt rushed.</li>
+</ul>
+
+</div>
+</main>
+<script>window.ROOT='../';</script>
+<script src="../assets/nav.js"></script>
+</body>
+</html>

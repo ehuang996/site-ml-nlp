@@ -1,0 +1,478 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>3 · Linear Classification — Zero to Hero: ML & NLP</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+  onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'\\(',right:'\\)',display:false}]});"></script>
+</head>
+<body>
+<main>
+<div class="content">
+
+<h1>Linear Classification</h1>
+<p class="chapter-meta">Part I · ~35 min read · What this chapter assumes: the supervised-learning recipe (loss → representation → optimization → generalization) from <a href="01-learning-problem.html">Chapter 1</a>, and linear regression, gradient descent and SGD from <a href="02-linear-regression.html">Chapter 2</a>. · What you'll be able to do after: read \(\operatorname{sign}(\boldsymbol{w}^\top\boldsymbol{x})\) as a separating hyperplane, explain why the 0-1 loss cannot be optimized directly and what a convex surrogate is, derive the perceptron and logistic regression as SGD on two different surrogates, run both by hand on tiny data, and extend everything to \(C\) classes with softmax — the same softmax that sits at the output of every large language model.</p>
+
+<p>In <a href="02-linear-regression.html">Chapter 2</a> you fit a line <em>through</em> data: linear regression, squared loss, a closed-form solution, and the GD/SGD toolbox for when there isn't one. This chapter asks the other great question of supervised learning: how do you fit a line <em>between</em> data — a boundary that says "cats on this side, dogs on that side"? The whole of it is one long, beautiful application of the four-pillar recipe: pick a function class (separating hyperplanes), pick a loss (here's where it gets interesting), then optimize (SGD, which you already own).</p>
+
+<p>The plot twist is the loss. The loss you actually care about — "did I get the label right or not?" — turns out to be computationally hopeless to minimize. The fix, replacing it with a <strong>convex surrogate</strong>, is one of the most important ideas in all of machine learning: the perceptron, logistic regression, support vector machines, and the cross-entropy training of every neural network and LLM are all instances of it. By the end of this chapter you'll see those first three as siblings — same function class, same optimizer, three different surrogates.</p>
+
+<h2>1. The setup: hyperplanes as classifiers</h2>
+
+<p>Binary classification looks almost like regression, with one change: the output is a discrete label, not a number. The setup:</p>
+
+<ul>
+<li><strong>Input</strong> (feature vector): \(\boldsymbol{x} \in \mathbb{R}^d\) — say, \(d\) measurements of a flower.</li>
+<li><strong>Output</strong> (label): \(y \in \{-1, +1\}\) — two classes, encoded as plus and minus one. (This encoding is a deliberate choice; you'll see in a moment how it makes the algebra sing.)</li>
+<li><strong>Goal:</strong> learn a mapping \(f : \mathbb{R}^d \to \{-1, +1\}\).</li>
+</ul>
+
+<p>Pillar one of the recipe: <strong>representation</strong> — what class of functions do we search over? We stay linear, but a linear function \(\boldsymbol{w}^\top\boldsymbol{x}\) outputs real numbers, not labels. So we take its <em>sign</em>:</p>
+
+$$
+\operatorname{sign}(\boldsymbol{w}^{\top}\boldsymbol{x}) = \begin{cases} +1 & \text{if } \boldsymbol{w}^{\top}\boldsymbol{x} \gt 0,\\ -1 & \text{if } \boldsymbol{w}^{\top}\boldsymbol{x} \le 0.\end{cases}
+$$
+
+<p>Here \(\boldsymbol{w} \in \mathbb{R}^d\) is the weight vector we will learn, and \(\boldsymbol{w}^\top\boldsymbol{x} = \sum_{j=1}^d w_j x_j\) is the familiar dot product. Here is the function class written out as a definition, and it's worth memorizing — this is the <strong>function class of separating hyperplanes</strong>:</p>
+
+$$
+\mathcal{F} = \{\, f(\boldsymbol{x}) = \operatorname{sign}(\boldsymbol{w}^{\top}\boldsymbol{x}) \;:\; \boldsymbol{w} \in \mathbb{R}^d \,\}
+$$
+
+<div class="box intuition"><div class="box-title">Intuition</div>
+<p>The set of points where \(\boldsymbol{w}^\top\boldsymbol{x} = 0\) — the points exactly perpendicular to \(\boldsymbol{w}\) — forms a hyperplane through the origin: a line in 2D, a plane in 3D. This hyperplane is the <strong>decision boundary</strong>. The vector \(\boldsymbol{w}\) is <em>normal</em> (perpendicular) to it and points into the \(+1\) region: move in the direction of \(\boldsymbol{w}\) and the dot product grows positive; move against it and the dot product goes negative. So learning a linear classifier = choosing the orientation of one dividing hyperplane. One honest caveat: this is a good choice if the data is linearly separated — and it still makes sense for <em>almost</em> linearly separable data, where a few stragglers spill across any line you draw.</p></div>
+
+<figure>
+<svg viewBox="0 0 460 300" role="img" aria-label="A separating hyperplane with normal vector w">
+<defs><marker id="arr1" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<polygon points="130,30 330,270 440,270 440,30" fill="#d9f2ee" opacity="0.55"/>
+<polygon points="130,30 330,270 40,270 40,30" fill="#f4f1ea" opacity="0.7"/>
+<line x1="130" y1="30" x2="330" y2="270" stroke="#0f766e" stroke-width="2.5"/>
+<line x1="220" y1="138" x2="274" y2="93" stroke="#555" stroke-width="2.5" marker-end="url(#arr1)"/>
+<text x="280" y="88" font-size="14" font-style="italic" fill="#333">w</text>
+<text x="320" y="90" font-size="16" fill="#0f766e" font-weight="bold">+</text>
+<text x="290" y="62" font-size="16" fill="#0f766e" font-weight="bold">+</text>
+<text x="370" y="152" font-size="16" fill="#0f766e" font-weight="bold">+</text>
+<text x="390" y="222" font-size="16" fill="#0f766e" font-weight="bold">+</text>
+<text x="106" y="155" font-size="16" fill="#92400e" font-weight="bold">−</text>
+<text x="146" y="215" font-size="16" fill="#92400e" font-weight="bold">−</text>
+<text x="86" y="235" font-size="16" fill="#92400e" font-weight="bold">−</text>
+<text x="206" y="263" font-size="16" fill="#92400e" font-weight="bold">−</text>
+<text x="338" y="250" font-size="13" fill="#555">wᵀx &#62; 0: predict +1</text>
+<text x="46" y="50" font-size="13" fill="#555">wᵀx &#60; 0: predict −1</text>
+<text x="142" y="22" font-size="13" fill="#0f766e">decision boundary wᵀx = 0</text>
+</svg>
+<figcaption>Figure 1 — A linear classifier in 2D. The weight vector \(\boldsymbol{w}\) is perpendicular to the decision boundary and points into the region predicted \(+1\). Learning means rotating this boundary until the classes fall on the correct sides.</figcaption>
+</figure>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>Let \(\boldsymbol{w} = (2, 1)^\top\). Classify three points:</p>
+<p>\(\boldsymbol{x} = (1, 2)^\top\): \(\;\boldsymbol{w}^\top\boldsymbol{x} = 2\cdot 1 + 1\cdot 2 = 4 \gt 0\) → predict \(+1\).</p>
+<p>\(\boldsymbol{x} = (-1, 1)^\top\): \(\;\boldsymbol{w}^\top\boldsymbol{x} = 2\cdot(-1) + 1\cdot 1 = -1 \le 0\) → predict \(-1\).</p>
+<p>\(\boldsymbol{x} = (1, -2)^\top\): \(\;\boldsymbol{w}^\top\boldsymbol{x} = 2 - 2 = 0\) → predict \(-1\) (the tie-break: zero maps to \(-1\)).</p>
+<p>The decision boundary is the line \(2x_1 + x_2 = 0\), and \(\boldsymbol{w}=(2,1)^\top\) points up-and-right into the \(+1\) half-plane. Keep \(\boldsymbol{w} = (2,1)^\top\) in mind — we will <em>learn</em> exactly this vector with the perceptron in section 3.</p></div>
+
+<div class="box warning"><div class="box-title">Common confusion</div>
+<p>Two small conventions that bite on homework. First, we define \(\operatorname{sign}(0) = -1\): a point exactly on the boundary is predicted negative, so "correct classification" will mean <em>strictly</em> positive margin. Second, scaling \(\boldsymbol{w}\) by any positive constant changes nothing about the classifier — \(\operatorname{sign}(\boldsymbol{w}^\top\boldsymbol{x}) = \operatorname{sign}(10\,\boldsymbol{w}^\top\boldsymbol{x})\). The boundary depends only on the <em>direction</em> of \(\boldsymbol{w}\). This is why the perceptron can afford to fix its learning rate to 1, and it's also why a bias term matters if your boundary shouldn't pass through the origin: as in Chapter 2, you absorb it by appending a constant-1 feature to \(\boldsymbol{x}\).</p></div>
+
+<h2>2. The 0-1 loss, and the convex-surrogate trick</h2>
+
+<p>Pillar two: <strong>which loss?</strong> The honest answer is the <strong>0-1 loss</strong> — the most common loss of all:</p>
+
+$$
+\ell(f(\boldsymbol{x}), y) = \mathbb{I}(f(\boldsymbol{x}) \ne y) = \begin{cases} 1 & \text{if } f(\boldsymbol{x}) \ne y,\\ 0 & \text{otherwise,}\end{cases}
+$$
+
+<p>where \(\mathbb{I}[\cdot]\) is the indicator function (1 if the condition holds, 0 otherwise). You pay one unit per mistake; average it over the training set and you get the training error rate. Now comes the single most useful reframing in this chapter. Define the <strong>margin</strong> of an example:</p>
+
+$$
+z \;=\; y\,\boldsymbol{w}^{\top}\boldsymbol{x}.
+$$
+
+<p>Check what this quantity does. If the true label is \(y = +1\) and \(\boldsymbol{w}^\top\boldsymbol{x} \gt 0\) (a correct prediction), then \(z \gt 0\). If \(y = -1\) and \(\boldsymbol{w}^\top\boldsymbol{x} \lt 0\) (also correct), the two negatives multiply and again \(z \gt 0\). A mistake — the signs disagree — gives \(z \le 0\). This is exactly what the \(\{-1,+1\}\) encoding buys us: <em>correct ⟺ positive margin</em>, regardless of which class it is. The 0-1 loss becomes a function of one scalar:</p>
+
+$$
+\ell_{0\text{-}1}(y\,\boldsymbol{w}^{\top}\boldsymbol{x}) = \mathbb{I}(y\,\boldsymbol{w}^{\top}\boldsymbol{x} \le 0).
+$$
+
+<p>And larger positive \(z\) means the example is classified correctly <em>with more room to spare</em>. Every classification loss in this chapter — and the hinge loss of <a href="05-kernels-svm.html">Chapter 5</a> — is written as a function \(\ell(z)\) of this margin.</p>
+
+<p>So why not just minimize average 0-1 loss? There are two fatal objections:</p>
+
+<ol>
+<li><strong>It is not convex.</strong> Plot \(\ell_{0\text{-}1}(z)\): it's a step function, 1 then 0. Draw a chord from a point on the upper step down to a point on the lower step and the chord dips <em>below</em> the function — violating the chord-above-the-curve definition of convexity from Chapter 2. Worse for gradient descent: the function is flat almost everywhere, so the gradient is zero almost everywhere and tells you nothing about which way to move.</li>
+<li><strong>Even worse, minimizing 0-1 loss is NP-hard in general.</strong> No known algorithm finds the best hyperplane under 0-1 loss efficiently. (This is the second NP-hardness fact we've met, after the saddle-point one.)</li>
+</ol>
+
+<p>The solution is to swap in a <strong>convex surrogate loss</strong>: a convex function \(\ell(z)\) that behaves like the 0-1 loss — large when \(z\) is very negative, small when \(z\) is large — but that GD/SGD can actually descend. There are three, each owned by a famous algorithm:</p>
+
+<ul>
+<li><strong>Perceptron loss</strong>: \(\ell_{\text{perceptron}}(z) = \max\{0, -z\}\) — used in the Perceptron. Zero whenever the example is classified correctly; grows linearly with how wrong you are.</li>
+<li><strong>Hinge loss</strong>: \(\ell_{\text{hinge}}(z) = \max\{0, 1-z\}\) — used in SVMs. Like the perceptron loss but shifted: it isn't satisfied until the margin exceeds 1. We'll meet it properly in <a href="05-kernels-svm.html">Chapter 5</a>.</li>
+<li><strong>Logistic loss</strong>: \(\ell_{\text{logistic}}(z) = \log(1 + \exp(-z))\) — used in logistic regression; the base of the log doesn't matter (it just rescales the loss, which doesn't move the argmin). Smooth everywhere, strictly positive everywhere.</li>
+</ul>
+
+<figure>
+<svg viewBox="0 0 520 320" role="img" aria-label="Comparison of 0-1, perceptron, logistic and hinge losses as functions of the margin">
+<defs><marker id="arr2" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<line x1="60" y1="190" x2="460" y2="190" stroke="#ccc" stroke-width="1" stroke-dasharray="4 4"/>
+<line x1="50" y1="270" x2="475" y2="270" stroke="#555" stroke-width="1.5" marker-end="url(#arr2)"/>
+<line x1="60" y1="282" x2="60" y2="22" stroke="#555" stroke-width="1.5" marker-end="url(#arr2)"/>
+<line x1="160" y1="270" x2="160" y2="275" stroke="#555"/><line x1="260" y1="270" x2="260" y2="275" stroke="#555"/><line x1="360" y1="270" x2="360" y2="275" stroke="#555"/>
+<text x="54" y="290" font-size="12" fill="#555">−2</text><text x="154" y="290" font-size="12" fill="#555">−1</text><text x="257" y="290" font-size="12" fill="#555">0</text><text x="357" y="290" font-size="12" fill="#555">1</text><text x="452" y="290" font-size="12" fill="#555">2</text>
+<text x="42" y="194" font-size="12" fill="#555">1</text><text x="42" y="114" font-size="12" fill="#555">2</text><text x="42" y="34" font-size="12" fill="#555">3</text>
+<text x="350" y="308" font-size="13" fill="#333">margin z = y·wᵀx</text>
+<text x="72" y="32" font-size="13" fill="#333">loss ℓ(z)</text>
+<polyline points="60,190 260,190 260,270 460,270" fill="none" stroke="#1f2937" stroke-width="3"/>
+<polyline points="60,110 260,270 460,270" fill="none" stroke="#d97706" stroke-width="2.5"/>
+<polyline points="60,30 360,270 460,270" fill="none" stroke="#16a34a" stroke-width="2.5" stroke-dasharray="7 4"/>
+<polyline points="60,100 110,134 160,165 210,192 260,215 310,232 360,245 410,254 460,260" fill="none" stroke="#dc2626" stroke-width="2.5"/>
+<text x="80" y="180" font-size="13" fill="#1f2937">0-1</text>
+<text x="146" y="74" font-size="13" fill="#16a34a">hinge (preview: Ch. 5)</text>
+<text x="196" y="250" font-size="13" fill="#d97706">perceptron</text>
+<text x="320" y="222" font-size="13" fill="#dc2626">logistic</text>
+</svg>
+<figcaption>Figure 2 — The 0-1 step (dark) against its three convex surrogates, plotted as functions of the margin \(z = y\boldsymbol{w}^\top\boldsymbol{x}\) (logistic drawn with natural log, so it crosses \(z=0\) at \(\ln 2 \approx 0.69\)). All three punish negative margins; they differ in what they ask of positive ones. Note the perceptron loss is already zero at \(z = 0\), where the 0-1 loss is 1 — unlike hinge (and logistic with base-2 log), it does not upper-bound the step.</figcaption>
+</figure>
+
+<p>Pillar three, <strong>optimization</strong>, is now unlocked. The empirical risk minimization (ERM) problem for any surrogate:</p>
+
+$$
+\boldsymbol{w}^* = \operatorname*{argmin}_{\boldsymbol{w} \in \mathbb{R}^d} \frac{1}{n} \sum_{i=1}^{n} \ell\big( y_i\, \boldsymbol{w}^{\top} \boldsymbol{x}_i \big),
+$$
+
+<p>where \(n\) is the number of training examples. Unlike linear regression, there is <strong>no closed-form solution in general</strong> — but the objective is convex, so the GD/SGD toolbox from <a href="02-linear-regression.html">Chapter 2</a> applies, and (the punchline of that chapter) any stationary point it finds is a global minimum. The rest of this chapter is just: pick a surrogate, turn the SGD crank, and see what algorithm falls out.</p>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>"Optimize a differentiable stand-in, evaluate with the metric you care about" is arguably <em>the</em> operating principle of modern ML. Every LLM is trained on cross-entropy (the multiclass logistic loss you'll meet in section 5) but judged on accuracy, win-rates, and benchmarks (<a href="17-evaluation.html">Chapter 17</a>). For practice that tests this idea directly: hw2 P4.3 asks you to train with SGD on logistic loss, separately track the average 0-1 loss on test data (P4.2), and then comment on the logistic loss as a surrogate for the 0-1 loss — i.e., to observe that pushing the red curve in Figure 2 down drags the dark step down with it.</p></div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>For \(\boldsymbol{w} = (2,1)^\top\), \(\boldsymbol{x} = (-1,1)^\top\), \(y = +1\): what is the margin, and what do the 0-1, perceptron, and logistic losses each charge?</summary><p>\(\boldsymbol{w}^\top\boldsymbol{x} = -1\), so \(z = y\,\boldsymbol{w}^\top\boldsymbol{x} = -1\): a mistake. 0-1 loss: \(\mathbb{I}(z \le 0) = 1\). Perceptron loss: \(\max\{0, 1\} = 1\). Logistic loss: \(\ln(1 + e^{1}) \approx 1.31\). All three agree this point is bad; only the surrogates have a useful slope there.</p></details>
+<details><summary>Why exactly can't gradient descent minimize the 0-1 loss, even ignoring NP-hardness?</summary><p>As a function of \(\boldsymbol{w}\), the 0-1 loss is piecewise constant: tiny changes in \(\boldsymbol{w}\) almost never flip a prediction, so the gradient is zero almost everywhere and carries no descent direction. And it is non-convex (a chord across the step dips below the function), so even a clever local method has no guarantee of reaching the global minimum — and the problem is NP-hard in general.</p></details>
+<details><summary>Which surrogates upper-bound the 0-1 loss, and why might you care?</summary><p>Hinge does everywhere; logistic does once you take the log base 2 (changing base only rescales). The perceptron loss does not — it charges 0 at \(z = 0\) where the 0-1 loss charges 1. An upper bound is reassuring: driving the surrogate's average to a small value forces the actual error rate below it (section 5 uses exactly this argument for the multiclass loss).</p></details>
+</div>
+
+<h2>3. The perceptron: SGD before SGD was cool</h2>
+
+<h3>A 1958 newspaper story</h3>
+
+<p>Start the perceptron's story with a faded <em>New York Times</em> clipping from 1958: "NEW NAVY DEVICE LEARNS BY DOING… the Navy revealed the embryo of an electronic computer today that it expects will be able to walk, talk, see, write, reproduce itself and be conscious of its existence." The device was Frank Rosenblatt's <strong>Perceptron</strong> — and the framing is worth keeping: hype around AI is not new. Sixty-plus years later the perceptron's hardware is a museum piece, but its algorithm is three lines long, still taught everywhere, and — as you're about to see — it is secretly SGD.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>The Perceptron: A Probabilistic Model for Information Storage and Organization in the Brain</strong> (Rosenblatt, 1958) — <a href="https://doi.org/10.1037/h0042519">Psychological Review 65(6):386–408</a>. The founding document of learned classifiers: a linear threshold unit whose weights are adjusted by an error-correction rule, framed at the time as a brain model. Its lasting contribution is the idea that a classifier can be <em>learned</em> from examples rather than programmed, plus the perceptron convergence theorem — the first generalization-adjacent guarantee in machine learning.</p></div>
+
+<p>One more piece of history you'll need for <a href="07-neural-networks.html">Chapter 7</a>: in 1969 Minsky and Papert's book <em>Perceptrons</em> proved that a single-layer perceptron cannot represent XOR — no single line separates the points \((1,1), (-1,-1)\) from \((1,-1), (-1,1)\). That critique (which applies to <em>single-layer</em> models only, a nuance often lost) cooled the field on neural approaches for years; the answer, multilayer networks trained by backpropagation, is Chapter 7's story.</p>
+
+<h3>From the perceptron loss to the update rule</h3>
+
+<p>Take the first surrogate and run the recipe. The objective:</p>
+
+$$
+F(\boldsymbol{w}) = \frac{1}{n} \sum_{i=1}^{n} \ell_{\text{perceptron}}(y_i \boldsymbol{w}^{\top}\boldsymbol{x}_i) = \frac{1}{n} \sum_{i=1}^{n} \max\{0,\, -y_i \boldsymbol{w}^{\top}\boldsymbol{x}_i\}.
+$$
+
+<p>To run gradient descent we need the derivative of \(\ell_{\text{perceptron}}(z) = \max\{0,-z\}\). It's piecewise linear: flat at height 0 for \(z \gt 0\), a line of slope \(-1\) for \(z \lt 0\). So (adopting the natural convention at the kink \(z=0\)):</p>
+
+$$
+\ell'_{\text{perceptron}}(z) = \begin{cases} 0 & z \gt 0,\\ -1 & z \le 0. \end{cases}
+$$
+
+<div class="box mathbox"><div class="box-title">The math: the gradient, by chain rule</div>
+<p>For one example, \(\ell_{\text{perceptron}}(y_i\boldsymbol{w}^\top\boldsymbol{x}_i)\) is a function of \(\boldsymbol{w}\) through the scalar \(z = y_i\boldsymbol{w}^\top\boldsymbol{x}_i\), and \(\nabla_{\boldsymbol{w}} z = y_i\boldsymbol{x}_i\). The chain rule gives \(\nabla_{\boldsymbol{w}}\,\ell(z) = \ell'(z)\, y_i \boldsymbol{x}_i\). Plugging in \(\ell' \in \{0, -1\}\):</p>
+$$
+\nabla F(\boldsymbol{w}) = \frac{1}{n} \sum_{i=1}^{n} -\,\mathbb{I}\big[ y_i \boldsymbol{w}^{\top}\boldsymbol{x}_i \le 0 \big]\, y_i \boldsymbol{x}_i,
+$$
+<p>with the point that matters: <em>only misclassified examples count</em>. Correctly classified points contribute nothing. The GD step \(\boldsymbol{w} \leftarrow \boldsymbol{w} - \eta \nabla F(\boldsymbol{w})\) then reads (the minus sign from \(\ell' = -1\) flips into a plus):</p>
+$$
+\boldsymbol{w}_{\text{new}} = \boldsymbol{w}_{\text{old}} + \frac{\eta}{n} \sum_{i=1}^{n} \mathbb{I}( y_i \boldsymbol{w}^{\top}\boldsymbol{x}_i \le 0 )\, y_i \boldsymbol{x}_i.
+$$
+<p>For SGD, pick one index \(i\) uniformly at random and use \(\tilde\nabla F(\boldsymbol{w}) = -\mathbb{I}[ y_i \boldsymbol{w}^{\top}\boldsymbol{x}_i \le 0 ]\, y_i \boldsymbol{x}_i\). Is it unbiased? Yes — averaging over the uniform choice of \(i\) puts weight \(1/n\) on each term and recovers \(\nabla F(\boldsymbol{w})\) exactly, which is the defining requirement \(\mathbb{E}[\tilde\nabla F] = \nabla F\) from Chapter 2. The SGD update: \(\boldsymbol{w} \leftarrow \boldsymbol{w} + \eta\, \mathbb{I}( y_i \boldsymbol{w}^{\top}\boldsymbol{x}_i \le 0 )\, y_i \boldsymbol{x}_i\).</p></div>
+
+<p>Now set \(\eta = 1\) and read off what SGD does: pick a random example; if it's classified correctly, do nothing; if not, add \(y_i\boldsymbol{x}_i\) to the weights. That <em>is</em> the perceptron. The identification is explicit — <strong>the perceptron algorithm is SGD with \(\eta = 1\) on the perceptron loss</strong> (and since scaling \(\boldsymbol{w}\) never changes \(\operatorname{sign}(\boldsymbol{w}^\top\boldsymbol{x})\), fixing \(\eta=1\) loses nothing):</p>
+
+<ol>
+<li>Initialize \(\boldsymbol{w} = \boldsymbol{0}\).</li>
+<li>Repeat: pick \(\boldsymbol{x}_i\) uniformly at random from the training set; if \(\operatorname{sign}(\boldsymbol{w}^{\top}\boldsymbol{x}_i) \ne y_i\), update \(\boldsymbol{w} \leftarrow \boldsymbol{w} + y_i \boldsymbol{x}_i\).</li>
+</ol>
+
+<div class="box intuition"><div class="box-title">Intuition: why the update helps</div>
+<p>Check that one update genuinely improves things on the example it just got wrong. Suppose \(\boldsymbol{w}\) errs on \((\boldsymbol{x}_i, y_i)\) and let \(\boldsymbol{w}' = \boldsymbol{w} + y_i\boldsymbol{x}_i\). Compute the new margin on that same point:</p>
+$$
+y_i (\boldsymbol{w}')^{\top}\boldsymbol{x}_i = y_i \boldsymbol{w}^{\top}\boldsymbol{x}_i + y_i^2\, \boldsymbol{x}_i^{\top}\boldsymbol{x}_i = y_i \boldsymbol{w}^{\top}\boldsymbol{x}_i + \|\boldsymbol{x}_i\|^2,
+$$
+<p>using \(y_i^2 = 1\) (the \(\{\pm1\}\) encoding paying off again). Since \(\|\boldsymbol{x}_i\|^2 \gt 0\) for any nonzero point, the margin <em>strictly increases</em>: the boundary rotates toward classifying \(\boldsymbol{x}_i\) correctly. (It may take several updates to flip the sign, and an update can disturb other points — which is why convergence needs a real proof.) Picture this as vector addition: \(\boldsymbol{w} + y_i\boldsymbol{x}_i\) tilts \(\boldsymbol{w}\) toward a misclassified positive point, and the boundary, always perpendicular to \(\boldsymbol{w}\), swings into a better orientation.</p></div>
+
+<div class="box example"><div class="box-title">Worked example: a full perceptron run</div>
+<p>Train on two points: \((\boldsymbol{x}_1, y_1) = \big((1,2)^\top, +1\big)\) and \((\boldsymbol{x}_2, y_2) = \big((-1,1)^\top, -1\big)\). Start \(\boldsymbol{w} = (0,0)^\top\).</p>
+<p><strong>Visit \(\boldsymbol{x}_1\):</strong> \(\boldsymbol{w}^\top\boldsymbol{x}_1 = 0\), so \(\operatorname{sign}(0) = -1 \ne +1\): mistake. Update \(\boldsymbol{w} \leftarrow (0,0)^\top + (+1)(1,2)^\top = (1,2)^\top\).</p>
+<p><strong>Visit \(\boldsymbol{x}_2\):</strong> \(\boldsymbol{w}^\top\boldsymbol{x}_2 = 1\cdot(-1) + 2\cdot 1 = 1 \gt 0\), predict \(+1 \ne -1\): mistake (margin \(z = -1\)). Update \(\boldsymbol{w} \leftarrow (1,2)^\top + (-1)(-1,1)^\top = (2,1)^\top\).</p>
+<p><strong>Check both:</strong> \(\boldsymbol{x}_1\): \(\boldsymbol{w}^\top\boldsymbol{x}_1 = 4 \gt 0\) ✓ (margin 4). \(\boldsymbol{x}_2\): \(\boldsymbol{w}^\top\boldsymbol{x}_2 = -1 \le 0\) ✓ (margin 1). Zero training error after two mistakes — and we landed on exactly the \(\boldsymbol{w} = (2,1)^\top\) from section 1's worked example. Sanity-check the margin algebra on the second update: the margin on \(\boldsymbol{x}_2\) went from \(-1\) to \(+1\), an increase of \(\|\boldsymbol{x}_2\|^2 = (-1)^2 + 1^2 = 2\). ✓</p></div>
+
+<h3>The Iris demo and the convergence theorem</h3>
+
+<p>Run the perceptron on the <strong>Iris dataset</strong> — one of the most classical datasets in machine learning, collected by the botanist Edgar Anderson and first used by Ronald Fisher. Using just two features, sepal length and sepal width, the task is Setosa vs. non-Setosa, and the scatter plot shows it's linearly separable (the two clouds nearly touch, but a line fits between them). Six snapshots tell the algorithm's whole life story: at iteration 1 the boundary is trivial (\(\boldsymbol{w}=\boldsymbol{0}\) colors the entire plane one class); by iteration 25 a diagonal boundary has appeared but still misclassifies several points; over iterations 50 → 1000 it settles into a clean diagonal separating essentially every flower correctly.</p>
+
+<p>That "settles" is a theorem, not luck. Here it is, with the proof left as homework:</p>
+
+<div class="box mathbox"><div class="box-title">The math: perceptron convergence (the HW1 roadmap)</div>
+<p><strong>Theorem.</strong> If the training set is linearly separable, the perceptron converges in a finite number of steps, and its training error is 0. (Guarantees also exist for the non-separable case.)</p>
+<p>HW1 Problem 1 has you prove the quantitative version: assume some unit-norm \(\boldsymbol{w}_{\text{opt}}\) separates the data with margin \(\gamma \gt 0\) (i.e. \(y_i\,\boldsymbol{w}_{\text{opt}}^\top\boldsymbol{x}_i \ge \gamma\) for all \(i\)) and all points satisfy \(\|\boldsymbol{x}_i\|_2 \le R\). Then the perceptron makes at most \(R^2/\gamma^2\) mistakes, ever. The guided steps, in one breath: <strong>(1.1)</strong> each mistake update gains alignment, \(\boldsymbol{w}_{k+1}^\top \boldsymbol{w}_{\text{opt}} \ge \boldsymbol{w}_k^\top \boldsymbol{w}_{\text{opt}} + \gamma\) — so after \(M\) mistakes (starting from \(\boldsymbol{w}_0 = \boldsymbol{0}\)) the dot product is at least \(\gamma M\); <strong>(1.2)</strong> each mistake grows the norm only modestly, \(\|\boldsymbol{w}_{k+1}\|^2 \le \|\boldsymbol{w}_k\|^2 + R^2\) (the cross term is negative precisely <em>because</em> the point was misclassified) — so \(\|\boldsymbol{w}\| \le R\sqrt{M}\); <strong>(1.3)</strong> Cauchy–Schwarz squeezes the two: \(\gamma M \le \boldsymbol{w}^\top\boldsymbol{w}_{\text{opt}} \le \|\boldsymbol{w}\| \le R\sqrt{M}\); <strong>(1.4)</strong> solve: \(M \le R^2/\gamma^2\). Note what's absent: the dimension \(d\). The bound depends only on the geometry — how big the data is and how wide the gap is.</p>
+<p>On our toy run: \(R = \max_i\|\boldsymbol{x}_i\| = \sqrt{5}\), and \(\boldsymbol{w}_{\text{opt}} = (2,1)^\top/\sqrt{5}\) separates with margin \(\gamma = \min(4,1)/\sqrt{5} = 1/\sqrt{5} \approx 0.447\). The bound promises at most \(R^2/\gamma^2 = 5/(1/5) = 25\) mistakes; we used 2.</p></div>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>HW1 P1 (20 points) is exactly this proof, in the four guided steps above — so this roadmap plus the worked numbers is your reference when you attempt it. Beyond the homework, the identification "perceptron = SGD with \(\eta = 1\) on the perceptron loss" is an exam-worthy framing that keeps coming back: nearly every learning algorithm you'll meet from here on — logistic regression below, the multiclass perceptron of hw3 P1, neural network training in <a href="07-neural-networks.html">Chapter 7</a> — is "SGD on the right loss." Get used to deriving the update by differentiating the loss; it's the same move every time.</p></div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>The perceptron visits a <em>correctly</em> classified point. What does it do, and which property of the perceptron loss explains this?</summary><p>Nothing. For \(z \gt 0\) the perceptron loss is identically zero, so its derivative is zero and the stochastic gradient vanishes — only misclassified examples generate updates. (Contrast with logistic regression in the next section, which never fully stops updating.)</p></details>
+<details><summary>Why does the mistake bound \(R^2/\gamma^2\) not depend on the dimension \(d\)?</summary><p>The proof only ever uses inner products and norms: alignment with \(\boldsymbol{w}_{\text{opt}}\) grows linearly in the number of mistakes \(M\), the norm grows like \(\sqrt{M}\), and Cauchy–Schwarz forces these to be consistent. Both quantities are controlled by \(R\) (data radius) and \(\gamma\) (separation margin), which are geometric, not dimensional. hw1 P1.4 asks you to make exactly this observation.</p></details>
+<details><summary>What happens to the perceptron if the data is <em>not</em> linearly separable?</summary><p>No \(\boldsymbol{w}\) achieves zero mistakes, so the algorithm keeps finding misclassified points and updating forever — it never converges in the strict sense. Guarantees still exist in the non-separable case, and the surrogate-loss view explains why all is not lost: SGD still drives the average perceptron loss toward its minimum.</p></details>
+<p>Practice: hw1 P1.1–P1.4 (perceptron mistake bound, guided proof).</p>
+</div>
+<h2>4. Logistic regression: classification with probabilities</h2>
+
+<p>The perceptron answers "which side?" but never "how sure?". For the Iris flower sitting right next to the boundary and the one deep inside the Setosa cloud, it outputs the same bare \(+1\). Logistic regression upgrades the linear classifier to output a <em>probability</em>, and in doing so reveals that the third surrogate loss was never arbitrary: it is maximum likelihood in disguise.</p>
+
+<h3>The sigmoid</h3>
+
+<p>The idea: instead of predicting the \(\{\pm 1\}\) label, predict the probability that the label is \(+1\) — "regression on probability." We need to convert the unbounded score \(\boldsymbol{w}^\top\boldsymbol{x} \in (-\infty, \infty)\) into a number in \([0,1]\). The converter is the <strong>sigmoid function</strong>:</p>
+
+$$
+\mathbb{P}(y = +1 \mid \boldsymbol{x}; \boldsymbol{w}) = \sigma(\boldsymbol{w}^{\top}\boldsymbol{x}), \qquad \sigma(z) = \frac{1}{1 + e^{-z}}.
+$$
+
+<p>The sigmoid's properties, every one of them exam-worthy:</p>
+
+<ul>
+<li>\(\sigma(z)\) is always between 0 and 1 — a legal probability.</li>
+<li>\(\sigma(\boldsymbol{w}^\top\boldsymbol{x}) \ge 0.5 \iff \boldsymbol{w}^\top\boldsymbol{x} \ge 0\): thresholding the probability at one-half reproduces \(\operatorname{sign}(\boldsymbol{w}^\top\boldsymbol{x})\). Same decision boundary as before; we've added information, not changed the geometry.</li>
+<li>Larger \(\boldsymbol{w}^\top\boldsymbol{x}\) ⟹ larger \(\sigma(\boldsymbol{w}^\top\boldsymbol{x})\): distance from the boundary now reads as <em>confidence</em>.</li>
+<li>\(\sigma(z) + \sigma(-z) = 1\), so the probability of the other class is \(\mathbb{P}(y = -1 \mid \boldsymbol{x}; \boldsymbol{w}) = 1 - \sigma(\boldsymbol{w}^\top\boldsymbol{x}) = \sigma(-\boldsymbol{w}^\top\boldsymbol{x})\).</li>
+<li>Both cases collapse into one compact formula — the \(\{\pm1\}\) encoding's third payoff:
+$$\mathbb{P}(y \mid \boldsymbol{x}; \boldsymbol{w}) = \sigma( y\,\boldsymbol{w}^{\top}\boldsymbol{x} ) = \frac{1}{1 + e^{-y \boldsymbol{w}^{\top}\boldsymbol{x}}}.$$
+The probability the model assigns to the <em>true</em> label is the sigmoid of the margin.</li>
+</ul>
+
+<div class="box example"><div class="box-title">Worked example: sigmoid numbers</div>
+<p>\(\sigma(0) = \frac{1}{1+1} = 0.5\) — a point on the boundary is a coin flip. \(\sigma(2) = \frac{1}{1+e^{-2}} = \frac{1}{1.135} \approx 0.881\), and \(\sigma(-2) = \frac{1}{1+e^{2}} = \frac{1}{8.389} \approx 0.119\); they sum to 1, as the symmetry property promises. With our learned \(\boldsymbol{w} = (2,1)^\top\): for \(\boldsymbol{x}_1 = (1,2)^\top\), \(\boldsymbol{w}^\top\boldsymbol{x}_1 = 4\), so \(\mathbb{P}(y=+1\mid\boldsymbol{x}_1) = \sigma(4) \approx 0.982\) — very confident. For \(\boldsymbol{x}_2 = (-1,1)^\top\), \(\boldsymbol{w}^\top\boldsymbol{x}_2 = -1\), so \(\mathbb{P}(y=-1\mid\boldsymbol{x}_2) = \sigma(1) \approx 0.731\) — right, but lukewarm: \(\boldsymbol{x}_2\) sits close to the boundary.</p></div>
+
+<div class="box warning"><div class="box-title">Common confusion</div>
+<p>Despite the name, <strong>logistic regression is a classification algorithm</strong>. The "regression" refers to what it does internally — regress a probability onto the features through the sigmoid — but the end product is a classifier (threshold at 0.5, i.e., take the sign). A second trap: the model outputs a probability, but <em>what we observe are labels, not probabilities</em>. No training example ever comes stamped "0.73"; the probabilistic model is an assumption about how the labels were generated, and that's precisely what lets maximum likelihood enter next.</p></div>
+
+<h3>Maximum likelihood ⟹ logistic loss</h3>
+
+<p>Take the probabilistic view seriously: assume the labels were generated independently according to the sigmoid model with some true \(\boldsymbol{w}\). Then for any candidate \(\boldsymbol{w}\), the probability of seeing exactly the training labels \(y_1, \dots, y_n\) given \(\boldsymbol{x}_1, \dots, \boldsymbol{x}_n\) — the <strong>likelihood</strong> — is a product over examples (this is the i.i.d. assumption: independent and identically distributed):</p>
+
+$$
+P(\boldsymbol{w}) = \prod_{i=1}^{n} \mathbb{P}(y_i \mid \boldsymbol{x}_i; \boldsymbol{w}).
+$$
+
+<p><strong>Maximum likelihood estimation (MLE)</strong> says: pick the \(\boldsymbol{w}\) that makes the observed data most probable. Work the chain of equivalences, using the key substitution \(\mathbb{P}(y_i \mid \boldsymbol{x}_i; \boldsymbol{w}) = \sigma(y_i\boldsymbol{w}^\top\boldsymbol{x}_i) = \big(1 + e^{-y_i\boldsymbol{w}^\top\boldsymbol{x}_i}\big)^{-1}\):</p>
+
+$$
+\begin{aligned}
+\boldsymbol{w}^* &= \operatorname*{argmax}_{\boldsymbol{w}} \prod_{i=1}^n \mathbb{P}(y_i\mid \boldsymbol{x}_i;\boldsymbol{w})
+= \operatorname*{argmax}_{\boldsymbol{w}} \sum_{i=1}^n \ln \mathbb{P}(y_i\mid\boldsymbol{x}_i;\boldsymbol{w}) \\
+&= \operatorname*{argmin}_{\boldsymbol{w}} \sum_{i=1}^n -\ln \mathbb{P}(y_i\mid\boldsymbol{x}_i;\boldsymbol{w})
+= \operatorname*{argmin}_{\boldsymbol{w}} \sum_{i=1}^n \ln\!\big(1 + e^{-y_i \boldsymbol{w}^{\top}\boldsymbol{x}_i}\big)
+= \operatorname*{argmin}_{\boldsymbol{w}} \sum_{i=1}^n \ell_{\text{logistic}}(y_i \boldsymbol{w}^{\top}\boldsymbol{x}_i).
+\end{aligned}
+$$
+
+<p>Read the moves: taking \(\ln\) is legal because log is monotone (it doesn't move the argmax); flipping max to min negates; plugging in the sigmoid turns \(-\ln \sigma(z)\) into \(\ln(1 + e^{-z})\) — the logistic loss, exactly. The punchline deserves its own box: <strong>minimizing logistic loss is exactly doing MLE for the sigmoid model.</strong> The negative log-likelihood (NLL) of the data <em>is</em> the sum of logistic losses. One object, two stories — and this whole pipeline is worth re-deriving as a recap, because it is exam-central.</p>
+
+<div class="box example"><div class="box-title">Worked example: likelihood = product, loss = sum</div>
+<p>Our two-point dataset under \(\boldsymbol{w} = (2,1)^\top\): margins are \(z_1 = 4\) and \(z_2 = 1\). Likelihood: \(P(\boldsymbol{w}) = \sigma(4)\cdot\sigma(1) \approx 0.982 \times 0.731 = 0.718\). Total logistic loss: \(\ln(1+e^{-4}) + \ln(1+e^{-1}) \approx 0.018 + 0.313 = 0.331\). Check the bridge: \(e^{-0.331} \approx 0.718\). ✓ Maximizing the product of probabilities and minimizing the sum of logistic losses are the same act.</p></div>
+
+<div class="box mathbox"><div class="box-title">The math: why the logistic loss is convex</div>
+<p>Chapter 2's 1-D test: convex ⟺ \(f''(z) \ge 0\) everywhere. Differentiate \(\ell(z) = \ln(1 + e^{-z})\). First derivative: \(\ell'(z) = \frac{-e^{-z}}{1+e^{-z}} = -\sigma(-z)\). Differentiate again: \(\ell''(z) = \sigma(-z)\,\sigma(z) \ge 0\), a product of two probabilities. So \(\ell\) is convex in \(z\); composing with the linear map \(\boldsymbol{w} \mapsto y_i\boldsymbol{w}^\top\boldsymbol{x}_i\) preserves convexity, and a sum of convex functions is convex. Hence \(F(\boldsymbol{w})\) is convex in \(\boldsymbol{w}\) — and by the Chapter 2 punchline, whatever stationary point GD/SGD converges to is a <em>global</em> minimum. (No closed form exists, though: unlike least squares, setting the gradient to zero has no algebraic solution, so we iterate.)</p></div>
+
+<h3>SGD on logistic loss: the soft perceptron</h3>
+
+<p>Run the SGD crank one more time, using \(\frac{\partial}{\partial z}\ln(1+e^{-z}) = \frac{-e^{-z}}{1+e^{-z}}\) and the identity \(\sigma(-z) = 1 - \sigma(z) = \frac{e^{-z}}{1+e^{-z}}\):</p>
+
+$$
+\begin{aligned}
+\boldsymbol{w} &\leftarrow \boldsymbol{w} - \eta\,\nabla_{\boldsymbol{w}}\,\ell_{\text{logistic}}(y_i \boldsymbol{w}^{\top}\boldsymbol{x}_i) && \text{(pick } i \text{ uniformly at random)}\\
+&= \boldsymbol{w} + \eta\,\sigma(-y_i\boldsymbol{w}^{\top}\boldsymbol{x}_i)\, y_i\boldsymbol{x}_i
+= \boldsymbol{w} + \eta\,\mathbb{P}(-y_i \mid \boldsymbol{x}_i;\boldsymbol{w})\, y_i\boldsymbol{x}_i.
+\end{aligned}
+$$
+
+<p>Stare at the final line next to the perceptron's update \(\boldsymbol{w} \leftarrow \boldsymbol{w} + \eta\,\mathbb{I}[\text{mistake}]\,y_i\boldsymbol{x}_i\). Identical shape — but the hard 0/1 indicator has become \(\mathbb{P}(-y_i \mid \boldsymbol{x}_i; \boldsymbol{w})\), the probability the model currently assigns to the <em>wrong</em> label: a soft, always-positive degree of mistake. The conclusion: <strong>this is a soft version of the perceptron</strong>. Confidently correct examples (\(\sigma(-z) \approx 0\)) barely move the weights; confident mistakes (\(\sigma(-z) \approx 1\)) move them nearly a full perceptron step; borderline cases get partial credit. And unlike the perceptron, logistic regression never entirely stops updating — \(\sigma(-z) \gt 0\) always — it just updates less and less as confidence grows.</p>
+
+<div class="box example"><div class="box-title">Worked example: one soft update</div>
+<p>Continue from \(\boldsymbol{w} = (2,1)^\top\), \(\eta = 0.1\), and suppose SGD draws \(\boldsymbol{x}_2 = (-1,1)^\top\), \(y_2 = -1\) — a point the model already classifies <em>correctly</em> with margin \(z = 1\). Update weight: \(\sigma(-1) \approx 0.269\). New weights: \(\boldsymbol{w} \leftarrow (2,1)^\top + 0.1 \times 0.269 \times (-1)\times(-1,1)^\top = (2.027,\, 0.973)^\top\). The perceptron would have done nothing here; logistic regression still nudges the boundary away from a lukewarm point, chasing a higher likelihood, not just zero mistakes.</p></div>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>"Training = minimizing negative log-likelihood with SGD" is not just this section's punchline — it is, almost verbatim, how every modern language model is trained: next-token prediction (<a href="14-language-models-rnns.html">Chapter 14</a>) is MLE under a softmax model, and its loss is the multiclass generalization you'll derive in the next section. For practice, hw2 P4 has you run SGD on the logistic loss for 5,000 iterations at three step sizes, plot train/test objectives (P4.1) and test 0-1 loss (P4.2), then interpret the surrogate relationship (P4.3) — and hw2 P5.4 probes how regularization strength affects logistic regression, previewing <a href="04-generalization.html">Chapter 4</a>.</p></div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Logistic regression and \(\operatorname{sign}(\boldsymbol{w}^\top\boldsymbol{x})\) with the same \(\boldsymbol{w}\): do they ever disagree on a prediction?</summary><p>No. \(\sigma(\boldsymbol{w}^\top\boldsymbol{x}) \ge 0.5\) exactly when \(\boldsymbol{w}^\top\boldsymbol{x} \ge 0\), so thresholding the probability at one-half is the sign rule. The decision boundary is the same hyperplane; what changed is that points now carry calibrated confidence that decays smoothly toward 0.5 at the boundary.</p></details>
+<details><summary>Reconstruct the three-step bridge from "maximize likelihood" to "minimize logistic loss."</summary><p>(1) Likelihood is a product over i.i.d. examples; take logs to make it a sum (log is monotone, argmax unchanged). (2) Negate to convert argmax into argmin — now you're minimizing \(\sum_i -\ln \mathbb{P}(y_i\mid\boldsymbol{x}_i;\boldsymbol{w})\), the negative log-likelihood. (3) Substitute the sigmoid model \(\mathbb{P}(y\mid\boldsymbol{x};\boldsymbol{w}) = \sigma(y\boldsymbol{w}^\top\boldsymbol{x})\), and \(-\ln\sigma(z) = \ln(1+e^{-z})\) — each term is exactly \(\ell_{\text{logistic}}(y_i\boldsymbol{w}^\top\boldsymbol{x}_i)\).</p></details>
+<details><summary>In the SGD update, what plays the role of the perceptron's mistake indicator, and what are its limiting values?</summary><p>\(\mathbb{P}(-y_i\mid\boldsymbol{x}_i;\boldsymbol{w}) = \sigma(-y_i\boldsymbol{w}^\top\boldsymbol{x}_i)\): the model's current probability of the wrong label. For a confident mistake (very negative margin) it approaches 1 — a full perceptron-style step; for a confident correct prediction it approaches 0 — almost no update; at the boundary it's exactly 0.5.</p></details>
+<p>Practice: hw2 P4.1–P4.3 (SGD on logistic loss, surrogate behavior), hw2 P5.4 (regularization and logistic regression).</p>
+</div>
+
+<h2>5. Multiclass: argmax of scores, and softmax</h2>
+
+<p>Real problems rarely come in pairs: digits have 10 classes, letters 26, and ImageNet has roughly 20,000. The setup generalizes cleanly — \(\boldsymbol{x} \in \mathbb{R}^d\), \(y \in [C] = \{1, 2, \dots, C\}\), learn \(f : \mathbb{R}^d \to [C]\) — but what should a <em>linear</em> model even look like when there are \(C\) sides instead of two?</p>
+
+<h3>One weight vector per class</h3>
+
+<p>Here is a lovely trick: rewrite the binary classifier so that it generalizes itself. Relabel the classes \(\{1, 2\}\) and note that</p>
+
+$$
+f(\boldsymbol{x}) = \begin{cases} 1 & \text{if } \boldsymbol{w}^{\top}\boldsymbol{x} \ge 0 \\ 2 & \text{otherwise} \end{cases}
+\qquad\text{is the same as}\qquad
+f(\boldsymbol{x}) = \operatorname*{argmax}_{k \in \{1,2\}}\; \boldsymbol{w}_k^{\top}\boldsymbol{x}
+$$
+
+<p>for <em>any</em> pair \(\boldsymbol{w}_1, \boldsymbol{w}_2\) with \(\boldsymbol{w} = \boldsymbol{w}_1 - \boldsymbol{w}_2\) (the decomposition isn't unique — only the difference matters). The reframing that powers everything from here through <a href="16-transformers-pretraining.html">Chapter 16</a>: <strong>think of \(\boldsymbol{w}_k^\top\boldsymbol{x}\) as a score for class \(k\), and predict the class with the highest score.</strong> Now \(C\) classes is no harder than two — keep one weight vector per class and take the argmax. Stacking the \(\boldsymbol{w}_k^\top\) as rows of a matrix gives the function class in matrix form:</p>
+
+$$
+\mathcal{F} = \left\{ f(\boldsymbol{x}) = \operatorname*{argmax}_{k \in [C]} (\boldsymbol{W}\boldsymbol{x})_k \;\middle|\; \boldsymbol{W} \in \mathbb{R}^{C \times d} \right\},
+$$
+
+<p>where the \(k\)-th entry of the vector \(\boldsymbol{W}\boldsymbol{x} \in \mathbb{R}^C\) is class \(k\)'s score. Geometrically (working this in 2D), the per-class regions are cones meeting at the origin, each region roughly surrounding its own weight vector's direction.</p>
+
+<div class="box example"><div class="box-title">Worked example: three classes, one argmax</div>
+<p>Our running 2D example uses \(\boldsymbol{w}_1 = (1, -\tfrac13)^\top\), \(\boldsymbol{w}_2 = (-\tfrac12, -\tfrac12)^\top\), \(\boldsymbol{w}_3 = (0, 1)^\top\). (Check: \(\boldsymbol{w}_1 - \boldsymbol{w}_2 = (\tfrac32, \tfrac16)^\top\), the single \(\boldsymbol{w}\) from the two-class version of the same picture.) Classify \(\boldsymbol{x} = (1, 1)^\top\): scores are \(\boldsymbol{w}_1^\top\boldsymbol{x} = 1 - \tfrac13 = 0.667\), \(\;\boldsymbol{w}_2^\top\boldsymbol{x} = -1\), \(\;\boldsymbol{w}_3^\top\boldsymbol{x} = 1\). Argmax: class 3 — sensible, since \(\boldsymbol{x}\) points up-and-right and \(\boldsymbol{w}_3\) owns the upward cone.</p></div>
+
+<h3>Softmax: scores into probabilities</h3>
+
+<p>To get a multiclass logistic regression we need the analogue of the sigmoid: something that converts \(C\) scores into \(C\) probabilities. We derive it rather than decree it. Take binary logistic regression with \(\boldsymbol{w} = \boldsymbol{w}_1 - \boldsymbol{w}_2\) and multiply through:</p>
+
+$$
+\mathbb{P}(y = 1 \mid \boldsymbol{x}; \boldsymbol{w}) = \frac{1}{1 + e^{-\boldsymbol{w}^{\top}\boldsymbol{x}}} = \frac{e^{\boldsymbol{w}_1^{\top}\boldsymbol{x}}}{e^{\boldsymbol{w}_1^{\top}\boldsymbol{x}} + e^{\boldsymbol{w}_2^{\top}\boldsymbol{x}}},
+$$
+
+<p>and the other class completes the pair: \(\mathbb{P}(y = 2 \mid \boldsymbol{x}) = e^{\boldsymbol{w}_2^\top\boldsymbol{x}} / (e^{\boldsymbol{w}_1^\top\boldsymbol{x}} + e^{\boldsymbol{w}_2^\top\boldsymbol{x}})\). The sigmoid was a two-class softmax all along. The natural \(C\)-class version:</p>
+
+$$
+\mathbb{P}(y = i \mid \boldsymbol{x}; \boldsymbol{W}) = \frac{e^{\boldsymbol{w}_i^{\top}\boldsymbol{x}}}{\sum_{k \in [C]} e^{\boldsymbol{w}_k^{\top}\boldsymbol{x}}} \;\propto\; e^{\boldsymbol{w}_i^{\top}\boldsymbol{x}}.
+$$
+
+<p>This is the <strong>softmax function</strong> — the converter from scores \(\boldsymbol{w}_i^\top\boldsymbol{x}\) to probabilities. Exponentiating makes every score positive while preserving order; dividing by the sum makes them add to 1. Higher score ⟹ higher probability, and the argmax of the probabilities is the argmax of the scores. It generalizes one step further: <em>any</em> model producing per-class scores \(f_k(\boldsymbol{x})\) — linear or a deep network — can be pushed through softmax, and these raw scores are what everyone calls <strong>logits</strong>.</p>
+
+<figure>
+<svg viewBox="0 0 660 250" role="img" aria-label="Pipeline from input through linear scores and softmax to probabilities">
+<defs><marker id="arr3" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<rect x="20" y="90" width="72" height="60" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="38" y="125" font-size="14" fill="#333">x ∈ ℝᵈ</text>
+<rect x="132" y="90" width="86" height="60" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="146" y="116" font-size="14" fill="#333">W ∈ ℝ</text><text x="196" y="110" font-size="10" fill="#333">C×d</text>
+<text x="152" y="138" font-size="13" fill="#555">s = Wx</text>
+<rect x="262" y="55" width="54" height="32" rx="4" fill="#f4f1ea" stroke="#999"/><text x="283" y="76" font-size="14" fill="#333">2</text>
+<rect x="262" y="104" width="54" height="32" rx="4" fill="#f4f1ea" stroke="#999"/><text x="283" y="125" font-size="14" fill="#333">0</text>
+<rect x="262" y="153" width="54" height="32" rx="4" fill="#f4f1ea" stroke="#999"/><text x="283" y="174" font-size="14" fill="#333">1</text>
+<text x="240" y="215" font-size="13" fill="#555">scores (logits)</text>
+<rect x="356" y="90" width="106" height="60" rx="6" fill="#d9f2ee" stroke="#0f766e" stroke-width="2"/>
+<text x="377" y="125" font-size="14" fill="#0f766e">softmax</text>
+<rect x="502" y="58" width="100" height="22" fill="#d9f2ee" stroke="#0f766e"/><text x="608" y="74" font-size="13" fill="#333">0.665</text>
+<rect x="502" y="107" width="14" height="22" fill="#d9f2ee" stroke="#0f766e"/><text x="522" y="123" font-size="13" fill="#333">0.090</text>
+<rect x="502" y="156" width="37" height="22" fill="#d9f2ee" stroke="#0f766e"/><text x="545" y="172" font-size="13" fill="#333">0.245</text>
+<text x="502" y="215" font-size="13" fill="#555">probabilities (sum to 1)</text>
+<line x1="92" y1="120" x2="126" y2="120" stroke="#555" stroke-width="2" marker-end="url(#arr3)"/>
+<line x1="218" y1="120" x2="256" y2="120" stroke="#555" stroke-width="2" marker-end="url(#arr3)"/>
+<line x1="318" y1="120" x2="350" y2="120" stroke="#555" stroke-width="2" marker-end="url(#arr3)"/>
+<line x1="462" y1="120" x2="496" y2="120" stroke="#555" stroke-width="2" marker-end="url(#arr3)"/>
+</svg>
+<figcaption>Figure 3 — Multinomial logistic regression as a pipeline, with the numbers from this section's worked example (scores 2, 0, 1). Every LLM ends in exactly this picture: a linear layer maps the network's final hidden state to one logit per vocabulary token, and softmax turns logits into next-token probabilities.</figcaption>
+</figure>
+
+<h3>MLE again: the multiclass logistic loss</h3>
+
+<p>Same probabilistic playbook as section 4. Maximize the likelihood of the observed labels under the softmax model; take the negative log and simplify:</p>
+
+$$
+F(\boldsymbol{W}) = \sum_{i=1}^n \ln\left( \frac{\sum_{k \in [C]} e^{\boldsymbol{w}_k^{\top}\boldsymbol{x}_i}}{e^{\boldsymbol{w}_{y_i}^{\top}\boldsymbol{x}_i}} \right) = \sum_{i=1}^n \ln\left( 1 + \sum_{k \ne y_i} e^{(\boldsymbol{w}_k - \boldsymbol{w}_{y_i})^{\top}\boldsymbol{x}_i} \right).
+$$
+
+<p>This is the <strong>multiclass logistic loss</strong> — equivalently the <strong>cross-entropy</strong> or log loss, \(-\sum_k \mathbb{I}(y = k)\ln \tilde f_k(\boldsymbol{x})\): the negative log of the probability assigned to the true class. Read the second form: each wrong class \(k\) contributes \(e^{(\boldsymbol{w}_k - \boldsymbol{w}_{y_i})^\top \boldsymbol{x}_i}\), which is large whenever the wrong class's score approaches or exceeds the true class's. The loss wants the true score to beat every other score by a wide gap — a margin condition, classwise. And it upper-bounds the multiclass 0-1 loss: \(\mathbb{I}[f(\boldsymbol{x}) \ne y] \le \log_2\big(1 + \sum_{k\ne y} e^{(\boldsymbol{w}_k - \boldsymbol{w}_y)^\top\boldsymbol{x}}\big)\), because a misclassification means some wrong class's exponent is \(\ge 0\), forcing the right side to at least \(\log_2 2 = 1\).</p>
+
+<div class="box mathbox"><div class="box-title">The math: the \(C = 2\) sanity check</div>
+<p>Verify that for \(C = 2\) the new loss is the old one. Take one example's term, \(\ln\big(1 + \sum_{k\ne y_i} e^{(\boldsymbol{w}_k - \boldsymbol{w}_{y_i})^\top\boldsymbol{x}_i}\big)\), with only two classes. If \(y_i = 1\), the sum has one term: \(\ln\big(1 + e^{(\boldsymbol{w}_2 - \boldsymbol{w}_1)^{\top} \boldsymbol{x}_i}\big)\). If \(y_i = 2\): \(\ln\big(1 + e^{(\boldsymbol{w}_1 - \boldsymbol{w}_2)^{\top} \boldsymbol{x}_i}\big)\). Now set \(\boldsymbol{w} = \boldsymbol{w}_1 - \boldsymbol{w}_2\) and transfer labels \(\{1, 2\} \to \{+1, -1\}\): both cases collapse into \(\ln\big(1 + e^{-y_i \boldsymbol{w}^{\top} \boldsymbol{x}_i}\big)\) — exactly the binary logistic loss. The same check runs from the cross-entropy side (using \(1 - \sigma(z) = \sigma(-z)\)), and the multiclass version makes a good exercise — a worked-check pattern the exams love.</p></div>
+
+<h3>The gradient: softmax minus one-hot</h3>
+
+<p>Optimization, one last time. The parameter is now a matrix \(\boldsymbol{W} \in \mathbb{R}^{C\times d}\), so the gradient of the single-example loss is also a \(C \times d\) matrix, computed row by row. The result compresses into one unforgettable line:</p>
+
+$$
+\nabla_{\boldsymbol{w}_k^{\top}} F(\boldsymbol{W}) =
+\big(\, \mathbb{P}(y = k \mid \boldsymbol{x}_i; \boldsymbol{W}) - \mathbb{I}[k = y_i] \,\big)\; \boldsymbol{x}_i^{\top}.
+$$
+
+<p>In words: <strong>row \(k\) of the gradient = (softmax probability of class \(k\), minus 1 if \(k\) is the true label) times \(\boldsymbol{x}_i^\top\)</strong> — "prediction minus target," outer-producted with the input. Wrong classes get rows \(+\mathbb{P}(y=k)\,\boldsymbol{x}_i^\top\): the SGD step <em>subtracts</em> these, pushing each wrong score down in proportion to how much probability the model wastes on it. The true class gets \((\mathbb{P}(y = y_i) - 1)\,\boldsymbol{x}_i^\top \le 0\): its score gets pushed <em>up</em> in proportion to the confidence still missing. The SGD algorithm is just this stacked: \(\boldsymbol{W} \leftarrow \boldsymbol{W} - \eta\,(\boldsymbol{p} - \boldsymbol{e}_{y_i})\,\boldsymbol{x}_i^\top\), where \(\boldsymbol{p} \in \mathbb{R}^{C}\) is the softmax probability vector and \(\boldsymbol{e}_{y_i}\) the one-hot vector of the true label (check dimensions: a \(C \times 1\) column times a \(1 \times d\) row is \(C \times d\), matching \(\boldsymbol{W}\)). Note the binary "soft perceptron" is the special case \(C=2\) — the same prediction-minus-target structure.</p>
+
+<div class="box example"><div class="box-title">Worked example: softmax, loss, and gradient with real numbers</div>
+<p>Let \(C = 3\) and suppose for some \(\boldsymbol{x}_i\) the scores are \(\boldsymbol{s} = \boldsymbol{W}\boldsymbol{x}_i = (2, 0, 1)^\top\) with true label \(y_i = 1\).</p>
+<p><strong>Softmax:</strong> \(e^2 \approx 7.389,\; e^0 = 1,\; e^1 \approx 2.718\); sum \(\approx 11.107\). Probabilities: \(\boldsymbol{p} \approx (0.665,\, 0.090,\, 0.245)^\top\) — they sum to 1, and the ordering matches the scores (Figure 3 draws exactly these numbers).</p>
+<p><strong>Loss:</strong> \(-\ln p_{y_i} = -\ln 0.665 \approx 0.408\). Cross-check the other form: \(\ln(1 + e^{0-2} + e^{1-2}) = \ln(1 + 0.135 + 0.368) = \ln 1.503 \approx 0.408\). ✓</p>
+<p><strong>Gradient rows:</strong> \(\boldsymbol{p} - \boldsymbol{e}_1 = (0.665 - 1,\; 0.090,\; 0.245)^\top = (-0.335,\, 0.090,\, 0.245)^\top\), each entry multiplying \(\boldsymbol{x}_i^\top\). The SGD step raises class 1's score (negative row, subtracted) and lowers classes 2 and 3 in proportion to the probability they currently steal.</p></div>
+
+<h3>Predicting: argmax or sample?</h3>
+
+<p>Once \(\boldsymbol{W}\) is trained you hold a full distribution over classes, and you have a genuine choice: predict <strong>deterministically</strong> via \(\operatorname{argmax}_k \boldsymbol{w}_k^\top\boldsymbol{x}\), or predict <strong>randomly</strong> by sampling a class according to \(\mathbb{P}(y = k \mid \boldsymbol{x}; \boldsymbol{W})\). The verdict is exam-worthy: <em>to minimize misclassification rate, make deterministic predictions</em> — the argmax is the single most probable label, so any randomness can only hurt expected accuracy.</p>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>The softmax you just derived from two-class logistic regression is — symbol for symbol — the output layer of every large language model: a linear map from the final hidden state to one logit per vocabulary token, then softmax over the (huge) "class" set of tokens, trained by exactly this cross-entropy/MLE objective (<a href="14-language-models-rnns.html">Chapter 14</a>, <a href="16-transformers-pretraining.html">Chapter 16</a>). Even the deterministic-vs-randomized fork reappears there as greedy decoding versus sampling. For practice, hw3 P1 builds the <em>multiclass perceptron</em> — deriving \(\partial F_i/\partial \boldsymbol{w}_c\) for a max-based multiclass loss, completing the SGD-with-\(\eta{=}1\) pseudocode, then kernelizing it — the precise multiclass echo of this chapter's "algorithm = SGD on a loss" pattern; and quiz2 Q5.4(b) asks you to name and write the cross-entropy loss for next-word prediction.</p></div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Why is the decomposition \(\boldsymbol{w} = \boldsymbol{w}_1 - \boldsymbol{w}_2\) not unique, and why doesn't it matter?</summary><p>Adding any fixed vector \(\boldsymbol{v}\) to both \(\boldsymbol{w}_1\) and \(\boldsymbol{w}_2\) leaves the difference — and hence every score comparison and the argmax — unchanged. Only score <em>differences</em> drive predictions; the softmax probabilities likewise depend only on differences of scores (shifting all logits by a constant cancels in the ratio).</p></details>
+<details><summary>For scores \((2, 0, 1)\) with true label 1, why does the gradient row for class 3 have a larger magnitude than the row for class 2?</summary><p>The rows for wrong classes are \(\mathbb{P}(y = k)\,\boldsymbol{x}_i^\top\): class 3 currently receives probability 0.245 versus class 2's 0.090, so class 3 is the bigger threat and gets pushed down harder. The update's strength self-calibrates to how much probability each wrong class steals.</p></details>
+<details><summary>Verify in one line that the multiclass logistic loss with \(C=2\) is the binary logistic loss.</summary><p>With two classes the inner sum has a single term, \(\ln(1 + e^{(\boldsymbol{w}_{k}-\boldsymbol{w}_{y_i})^\top\boldsymbol{x}_i})\) for the one wrong class \(k\); writing \(\boldsymbol{w} = \boldsymbol{w}_1 - \boldsymbol{w}_2\) and relabeling \(\{1,2\}\) as \(\{+1,-1\}\) gives \(\ln(1+e^{-y_i\boldsymbol{w}^\top\boldsymbol{x}_i})\) in both cases — the \(C = 2\) check.</p></details>
+<p>Practice: hw3 P1.1–P1.3 (multiclass perceptron gradient, SGD pseudocode, kernelization); quiz2 Q5.4(b) (cross-entropy for next-word prediction).</p>
+</div>
+
+<h2>6. The losses, side by side</h2>
+
+<p>You now own three algorithms that share a function class (hyperplanes) and an optimizer (SGD) and differ only in the surrogate \(\ell(z)\) — look back at Figure 2 as you read:</p>
+
+<ul>
+<li><strong>Perceptron loss</strong> \(\max\{0, -z\}\): satisfied the instant \(z \gt 0\). Updates only on mistakes; converges in finitely many mistakes on separable data; offers no confidence and no preference among separators that happen to get everything right.</li>
+<li><strong>Logistic loss</strong> \(\ln(1 + e^{-z})\): never fully satisfied — strictly positive for every finite margin, so it keeps pressing for more confidence on every point. Smooth, convex, and exactly MLE for the sigmoid/softmax model, which is what makes its outputs interpretable as probabilities.</li>
+<li><strong>Hinge loss</strong> \(\max\{0, 1 - z\}\): the in-between character — flat-zero like the perceptron, but only once the margin clears 1, so it actively demands separation with room to spare. Which separator it prefers, and why "room to spare" is the right thing to maximize for generalization, is the story of SVMs in <a href="05-kernels-svm.html">Chapter 5</a>; hw2 P5 has you race logistic regression against linear and RBF SVMs on sklearn's moon/circle datasets to see the differences in the flesh.</li>
+</ul>
+
+<p>All three exist because the loss you actually care about — the 0-1 step — is non-convex and NP-hard to optimize. That tension, and what minimizing a surrogate on \(n\) samples says about errors on <em>unseen</em> data, is precisely where <a href="04-generalization.html">Chapter 4</a> picks up: it proves a generalization theorem for exactly the 0-1 risk of ERM classifiers like these.</p>
+
+<h2>Summary</h2>
+
+<ul>
+<li>A linear classifier predicts \(\operatorname{sign}(\boldsymbol{w}^\top\boldsymbol{x})\); the decision boundary is the hyperplane \(\boldsymbol{w}^\top\boldsymbol{x} = 0\), with \(\boldsymbol{w}\) normal to it pointing into the \(+1\) region. Only the direction of \(\boldsymbol{w}\) matters.</li>
+<li>The margin \(z = y\,\boldsymbol{w}^\top\boldsymbol{x}\) unifies everything: correct ⟺ \(z \gt 0\), and every classification loss is a function \(\ell(z)\).</li>
+<li>The 0-1 loss is the one you care about, but it is non-convex, gradient-free almost everywhere, and NP-hard to minimize — so you minimize a convex surrogate (perceptron, logistic, hinge) with the GD/SGD toolbox; unlike least squares there is no closed form.</li>
+<li>The perceptron is SGD with \(\eta = 1\) on the perceptron loss: update \(\boldsymbol{w} \leftarrow \boldsymbol{w} + y_i\boldsymbol{x}_i\) on mistakes only; each update raises the mistaken point's margin by \(\|\boldsymbol{x}_i\|^2\); on linearly separable data it makes at most \(R^2/\gamma^2\) mistakes (HW1 P1), independent of dimension.</li>
+<li>Logistic regression models \(\mathbb{P}(y \mid \boldsymbol{x}; \boldsymbol{w}) = \sigma(y\,\boldsymbol{w}^\top\boldsymbol{x})\); minimizing logistic loss is exactly MLE for this model, the objective is convex (so SGD's stationary points are global minima), and the SGD update is a soft perceptron weighted by \(\mathbb{P}(-y_i \mid \boldsymbol{x}_i; \boldsymbol{w})\).</li>
+<li>Multiclass linear models keep one weight vector per class and predict \(\operatorname{argmax}_k \boldsymbol{w}_k^\top\boldsymbol{x}\) — a matrix \(\boldsymbol{W} \in \mathbb{R}^{C\times d}\) of scores; softmax converts scores (logits) to probabilities, generalizing the sigmoid.</li>
+<li>MLE under softmax gives the multiclass logistic (cross-entropy) loss; it upper-bounds the 0-1 loss, reduces to binary logistic loss at \(C = 2\), and its gradient has the unforgettable form (softmax probabilities minus one-hot) ⊗ \(\boldsymbol{x}_i\).</li>
+<li>The same softmax + cross-entropy machinery is the output layer and training objective of every modern LLM; deterministic argmax prediction minimizes misclassification rate, while sampling from the softmax is the ancestor of LLM decoding strategies.</li>
+</ul>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>State the four-pillar recipe as instantiated by this chapter, for binary logistic regression.</summary><p>Representation: separating hyperplanes \(f(\boldsymbol{x}) = \operatorname{sign}(\boldsymbol{w}^\top\boldsymbol{x})\). Loss: logistic surrogate \(\ln(1 + e^{-y\boldsymbol{w}^\top\boldsymbol{x}})\) standing in for the 0-1 loss (equivalently, negative log-likelihood of the sigmoid model). Optimization: GD/SGD — convex objective, no closed form, soft-perceptron update. Generalization: deferred to Chapter 4, whose theorem bounds the true 0-1 risk of ERM.</p></details>
+<details><summary>You train both a perceptron and logistic regression on the same separable data. Name one thing each gives you that the other doesn't.</summary><p>The perceptron gives a finite-mistake guarantee (\(M \le R^2/\gamma^2\)) and stops updating once everything is correct. Logistic regression gives calibrated probabilities — confidence, via the sigmoid of the margin — and a strictly convex-style objective tied to MLE, but it never assigns probability exactly 1, so it keeps nudging \(\boldsymbol{w}\) forever (in Chapter 4 you'll see regularization tame this).</p></details>
+<details><summary>An LLM picks its next token. Map the pieces onto this chapter's vocabulary.</summary><p>The vocabulary is the class set \([C]\) (with \(C\) in the tens of thousands or more — the same regime as the ImageNet aside); the final linear layer computes logits \(f_k(\boldsymbol{x})\), one score per token; softmax converts logits to next-token probabilities; training minimizes cross-entropy = multiclass logistic loss = negative log-likelihood, via (variants of) SGD; greedy decoding is the deterministic argmax, sampling is its randomized prediction.</p></details>
+<p>Practice: hw1 P1.1–P1.4 (perceptron convergence); hw2 P4.1–P4.3 and P5.4 (logistic regression, surrogate losses); hw3 P1.1–P1.3 (multiclass perceptron); quiz2 Q5.4(b) (cross-entropy).</p>
+</div>
+
+<h2>Going deeper</h2>
+
+<ul>
+<li><strong>Stanford CS229 lecture notes</strong> (Ng &amp; Ma) — <a href="https://cs229.stanford.edu/main_notes.pdf">cs229.stanford.edu/main_notes.pdf</a>. Free 200+ page PDF; its logistic regression and generalized-linear-model chapters re-derive this chapter's MLE story with full rigor — the best second pass.</li>
+<li><strong>An Introduction to Statistical Learning (ISLR/ISLP)</strong> — <a href="https://www.statlearning.com/">statlearning.com</a>. Free PDFs (R and Python editions); the classification chapter is the gentlest serious treatment of logistic regression, with labs to make it concrete.</li>
+<li><strong>Rosenblatt (1958), the original perceptron paper</strong> — <a href="https://doi.org/10.1037/h0042519">doi:10.1037/h0042519</a>. Mostly of historical interest (a summary suffices), but worth skimming to see how "learning from examples" was first argued.</li>
+<li><strong>Murphy, <em>Probabilistic Machine Learning</em></strong> — <a href="https://probml.github.io/pml-book/">probml.github.io/pml-book/</a>. Free draft PDFs; the modern probabilistic reference for sigmoid/softmax classification (its Figure 13.2 is a clean reference for activation functions).</li>
+<li><strong>StatQuest</strong> (Josh Starmer) — <a href="https://statquest.org/">statquest.org</a>. Short visual videos across statistics and ML; ideal 15-minute first exposure before (not instead of) working the math above.</li>
+</ul>
+
+</div>
+</main>
+<script>window.ROOT='../';</script>
+<script src="../assets/nav.js"></script>
+</body>
+</html>

@@ -1,0 +1,477 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>14 · Language Models &amp; RNNs — Zero to Hero: ML &amp; NLP</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+  onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'\\(',right:'\\)',display:false}]});"></script>
+</head>
+<body>
+<main>
+<div class="content">
+
+<h1>Language Models &amp; RNNs</h1>
+<p class="chapter-meta">Part II · ~55 min read · What this chapter assumes: probability, MLE, and the chain rule (<a href="01-learning-problem.html">Chapter 1</a>), softmax and cross-entropy (<a href="03-linear-classification.html">Chapter 3</a>), neural networks and backprop (<a href="07-neural-networks.html">Chapter 7</a>), word embeddings (<a href="12-word-vectors.html">Chapter 12</a>), and the Markov chains you met inside HMMs (<a href="13-sequence-labeling.html">Chapter 13</a>). · What you'll be able to do after: define a language model two equivalent ways, build an n-gram LM by counting and prove that's the MLE, generate text by sampling, write down the RNN-LM equations and its training loss, compute perplexity, and explain — with a concrete \(2\times 2\) matrix — why recurrence forgets and attention had to be invented.</p>
+
+<p>Finish this sentence: <em>"the students opened their ____."</em> Your brain instantly produces <em>books</em>, <em>laptops</em>, <em>exams</em>, maybe <em>minds</em> — and just as instantly rules out <em>the</em>, <em>photosynthesis</em>, and <em>of</em>. That reflex, made mathematical, is <strong>language modeling</strong>, and it is the single task underneath everything in the rest of this site: autocomplete, machine translation, and every chat assistant you have ever used. This chapter follows the full arc (drawing, as so much of this material does, on Stanford's CS224n): first the pre-deep-learning answer (count n-grams), then why counting hits a wall, then neural language models, then recurrent networks — and finally the numeric punchline that explains why RNNs lost and sets up <a href="15-seq2seq-attention.html">Chapter 15</a>.</p>
+
+<h2>1. What a language model is</h2>
+
+<p>The task, in one line: <strong>language modeling is the task of predicting what word comes next.</strong> Formally, let \(X_i\) be the random variable for the \(i\)-th word in a piece of text, and \(x_i\) the value it takes. A <strong>language model (LM)</strong> is any system that can compute</p>
+
+$$P(X_{t+1} \mid X_t = x_t, \dots, X_1 = x_1),$$
+
+<p>the probability distribution over the next word given everything so far. Read the symbols: \(X_{t+1}\) is the as-yet-unknown next word (a random variable ranging over the whole vocabulary), and the conditioning event pins down the actual words \(x_1, \dots, x_t\) that have already been written. The distinction is worth insisting on: \(X_i\) is a random variable over the randomness in the sentence, context, and so on — the random variable is the slot, the lowercase \(x_i\) is what landed in it. Keep that straight and every formula in this chapter reads itself.</p>
+
+<p>There is a second, equivalent way to see the same object. A language model also <em>assigns a probability to an entire piece of text</em>, because the chain rule of probability (no assumptions needed — it is always true) factors any joint distribution into next-word predictions:</p>
+
+<div class="box mathbox"><div class="box-title">The math</div>
+<p>For text \(x_1, \dots, x_T\),</p>
+$$P(X_1 = x_1, \dots, X_T = x_T) = \prod_{t=1}^{T} P(X_t = x_t \mid X_{t-1} = x_{t-1}, \dots, X_1 = x_1).$$
+<p>Each factor is exactly the next-word distribution evaluated at the word that actually came next. So "next-word predictor" and "probability-assigner over whole texts" are the same model wearing two hats: multiply the next-word probabilities together and you score the text; read off one conditional and you predict. For the running example: \(P(\text{the students opened their books}) = P(\text{the}) \times P(\text{students} \mid \text{the}) \times P(\text{opened} \mid \text{the students}) \times P(\text{their} \mid \text{the students opened}) \times P(\text{books} \mid \text{the students opened their})\).</p>
+</div>
+
+<p>Language modeling is used everywhere, and the examples make the point: your phone keyboard suggesting the next word after "I'll meet you at the" (cafe / airport / office), Google completing "what is the" with everything from <em>weather</em> to <em>meaning of life</em> — and, in the same family, ChatGPT, Claude, and Gemini. That juxtaposition is the thesis of Part II of this site: the gap between autocomplete and a frontier LLM is scale and architecture, not objective.</p>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>The chain-rule factorization above <em>is</em> the modern LLM training objective: predict the next token, multiply the conditionals, maximize the product. <a href="15-seq2seq-attention.html">Chapter 15</a> will call this the <em>autoregressive factorization</em> and stress that it "is just chain-rule" and "does NOT assume any independence." On the exam side, quiz 2 Q5.4 asks you to convert next-word prediction into a supervised learning problem (input: the words so far; output: the next word) and to name and write the training loss — both of which you'll have by Section 7. Since those problems ship without solutions, this chapter's worked examples are your reference.</p>
+</div>
+
+<h2>2. n-gram language models are Markov models</h2>
+
+<p>The chain rule is exact but unhelpful as stated: the last factor conditions on \(t\) words, and \(t\) grows without bound. The pre-deep-learning fix — and the question "how do we learn a LM?" had this answer for decades — is the <strong>n-gram language model</strong>. An <strong>n-gram</strong> is just a chunk of \(n\) consecutive words. Chop up the running example:</p>
+
+<ul>
+<li><strong>unigrams:</strong> "the", "students", "opened", "their"</li>
+<li><strong>bigrams:</strong> "the students", "students opened", "opened their"</li>
+<li><strong>trigrams:</strong> "the students opened", "students opened their"</li>
+<li><strong>four-grams:</strong> "the students opened their"</li>
+</ul>
+
+<p>The idea: collect statistics about how often different n-grams occur in a big corpus, and use those counts to predict the next word. To make that legitimate probability theory, we need an assumption — and it is one you already know from <a href="13-sequence-labeling.html">Chapter 13</a>, where the hidden tag sequence of an HMM formed a Markov chain. Here the <em>words themselves</em> form one. A <strong>Markov model</strong> is a sequence of random variables \(X_1, X_2, \dots\) satisfying the <strong>Markov property</strong>:</p>
+
+$$P(X_{t+1} \mid X_{1:t}) = P(X_{t+1} \mid X_t),$$
+
+<p>where \(X_{1:t}\) abbreviates \(X_1, \dots, X_t\): <em>the next state depends only on the most recent state</em>. For language this gives a <strong>bigram model</strong> — the next word depends only on the current word. The setup, spelled out:</p>
+
+<ul>
+<li>Every \(X_t\) takes values in the same discrete set \(\{1, \dots, S\}\), where \(S\) is the size of the dictionary of all possible words.</li>
+<li>\(P(X_{t+1} = s' \mid X_t = s) = a_{s,s'}\) — the <strong>transition probability</strong> from word \(s\) to word \(s'\). Collected into a matrix, \(\boldsymbol{A} \in \mathbb{R}^{S \times S}\), one row per current word, each row a distribution over next words.</li>
+<li>\(P(X_1 = s) = \pi_s\) — the <strong>initial probability</strong>: the distribution of the first word.</li>
+<li>\((\boldsymbol{\pi}, \boldsymbol{A})\) are the <strong>parameters of the model</strong>. For a language model, \(a_{\text{ice},\,\text{cream}} = P(X_{t+1} = \text{cream} \mid X_t = \text{ice})\).</li>
+</ul>
+
+<p>Under the Markov property the chain rule collapses: \(P(X_1, \dots, X_T) = P(X_1)\,P(X_2 \mid X_1)\,P(X_3 \mid X_2) \cdots P(X_T \mid X_{T-1}) = \pi_{x_1} \prod_{t=2}^{T} a_{x_{t-1}, x_t}\). Every factor is now a single table lookup.</p>
+
+<p>A second running example — easier to draw than a 50,000-word vocabulary — is weather, with two states. Here is the Markov chain:</p>
+
+<figure>
+<svg viewBox="0 0 460 268" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="arr1" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<ellipse cx="230" cy="36" rx="42" ry="21" fill="#f4f1ea" stroke="#999"/>
+<ellipse cx="230" cy="36" rx="35" ry="15" fill="none" stroke="#999"/>
+<text x="230" y="41" text-anchor="middle" font-size="13" fill="#333">Start</text>
+<circle cx="120" cy="160" r="34" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="120" y="165" text-anchor="middle" font-size="13" fill="#0f766e">Rainy</text>
+<circle cx="340" cy="160" r="34" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="340" y="165" text-anchor="middle" font-size="13" fill="#0f766e">Sunny</text>
+<line x1="203" y1="53" x2="142" y2="133" stroke="#555" marker-end="url(#arr1)"/>
+<text x="152" y="88" text-anchor="middle" font-size="13" fill="#333">0.6</text>
+<line x1="257" y1="53" x2="318" y2="133" stroke="#555" marker-end="url(#arr1)"/>
+<text x="308" y="88" text-anchor="middle" font-size="13" fill="#333">0.4</text>
+<path d="M 152,146 C 210,122 250,122 305,144" fill="none" stroke="#555" marker-end="url(#arr1)"/>
+<text x="230" y="122" text-anchor="middle" font-size="13" fill="#333">0.3</text>
+<path d="M 308,176 C 250,200 210,200 155,178" fill="none" stroke="#555" marker-end="url(#arr1)"/>
+<text x="230" y="212" text-anchor="middle" font-size="13" fill="#333">0.4</text>
+<path d="M 98,188 C 58,224 118,254 128,193" fill="none" stroke="#555" marker-end="url(#arr1)"/>
+<text x="78" y="240" text-anchor="middle" font-size="13" fill="#333">0.7</text>
+<path d="M 362,188 C 402,224 342,254 332,193" fill="none" stroke="#555" marker-end="url(#arr1)"/>
+<text x="382" y="240" text-anchor="middle" font-size="13" fill="#333">0.6</text>
+</svg>
+<figcaption>Figure 1 — The weather Markov chain. The Start node carries the initial distribution \(\boldsymbol{\pi}\) (1st day is Rainy with 60% probability, Sunny with 40%); the four state-to-state arrows carry the transition matrix \(\boldsymbol{A}\) (if today is rainy, next day is Rainy with 70% prob., Sunny with 30%). Each node's outgoing probabilities sum to 1.</figcaption>
+</figure>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>Score the three-day sequence (Rainy, Rainy, Sunny) under Figure 1's model. The Markov factorization says multiply one initial probability and one transition per step:</p>
+$$P(\text{R, R, S}) = \pi_{\text{R}} \cdot a_{\text{R,R}} \cdot a_{\text{R,S}} = 0.6 \times 0.7 \times 0.3 = 0.126.$$
+<p>Three table lookups, two multiplications. A bigram language model scores a sentence the same way — just with a 50,000-row table instead of a 2-row one.</p>
+</div>
+
+<div class="box warning"><div class="box-title">Common confusion</div>
+<p>The naming convention has an off-by-one trap that exams love. The plain Markov property ("depends only on the last word") gives a <strong>bigram</strong> model, because the statistics you need are over word <em>pairs</em>. In general, an <strong>\(n\)-th order Markov model</strong> — next word depends on the previous \(n\) words — is an <strong>\((n{+}1)\)-gram model</strong>, because you need counts over chunks of \(n{+}1\) words: the \(n\)-word context plus the next word. So a trigram model is <em>second</em>-order Markov. When quiz 2 Q5.3 says "3-gram (second-order Markov) model," it's spelling out both names so you don't trip.</p>
+</div>
+
+<h2>3. Learning a Markov model: the MLE is counting</h2>
+
+<p>Where do \(\boldsymbol{\pi}\) and \(\boldsymbol{A}\) come from? Data. Suppose you observe \(n\) sequences \(x_{i,1}, \dots, x_{i,T}\) — for instance "(Rainy, Sunny, …, Rainy)". Same story as before: find the <strong>MLE</strong> — the same maximum-likelihood recipe you've used since <a href="01-learning-problem.html">Chapter 1</a>: write the log-likelihood, maximize it in closed form.</p>
+
+<div class="box mathbox"><div class="box-title">The math</div>
+<p>Log-likelihood of one sequence \(x_1, \dots, x_T\), step by step:</p>
+$$\ln P(X_{1:T} = x_{1:T}) = \sum_{t=1}^{T} \ln P(X_t = x_t \mid X_{1:t-1} = x_{1:t-1}) \quad \text{(chain rule — always true)}$$
+$$= \sum_{t=1}^{T} \ln P(X_t = x_t \mid X_{t-1} = x_{t-1}) \quad \text{(Markov property)}$$
+$$= \ln \pi_{x_1} + \sum_{t=2}^{T} \ln a_{x_{t-1}, x_t} = \sum_{s} \mathbb{I}[x_1 = s] \ln \pi_s + \sum_{s,s'} \Big( \sum_{t=2}^{T} \mathbb{I}[x_{t-1} = s,\, x_t = s'] \Big) \ln a_{s,s'}.$$
+<p>Symbols: \(\mathbb{I}[\cdot]\) is the indicator (1 if true, 0 if not), so the last line just groups identical log-terms and counts how many times each appears. Here \(\ln \pi_{x_1}\) is \(\ln P(X_1 = x_1)\) and \(a_{x_{t-1},x_t}\) is the probability of transitioning from \(x_{t-1} \to x_t\); this is over one sequence, and we can sum over all of them. Summing over all \(n\) sequences, the MLE problem becomes</p>
+$$\operatorname*{argmax}_{\boldsymbol{\pi}, \boldsymbol{A}} \;\; \sum_s (\#\text{initial states with value } s) \ln \pi_s \; + \; \sum_{s,s'} (\#\text{transitions from } s \text{ to } s') \ln a_{s,s'},$$
+<p>and the closed-form solution (we skip the by-hand optimization here) is exactly what your intuition wants:</p>
+$$\pi_s = \frac{\#\text{initial states with value } s}{\#\text{initial states}}, \qquad a_{s,s'} = \frac{\#\text{transitions from } s \text{ to } s'}{\#\text{transitions from } s \text{ to any state}}.$$
+<p>The intuition, in one line: if the count is large for some \(s\), then \(\pi_s\) should be large for that \(s\). <strong>The MLE puts probability where the counts are.</strong></p>
+</div>
+
+<p>There is a second route to the same formula that requires no calculus at all: by the definition of conditional probability, \(P(X_{t+1} = x_{t+1} \mid X_t = x_t) = P(X_{t+1}=x_{t+1}, X_t = x_t)\,/\,P(X_t = x_t)\), and you estimate the numerator and denominator by empirical frequencies — dividing both counts by \(\#\text{sequences}\) makes them genuine empirical probabilities, then the factor cancels. Counting bigrams over counting unigrams. That's the entire learning algorithm.</p>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>Work this with two observed sequences of length 5 — circle the transitions and count them, which is exactly what you should do on an exam:</p>
+<ul>
+<li>sunny, sunny, rainy, rainy, rainy</li>
+<li>rainy, sunny, sunny, sunny, rainy</li>
+</ul>
+<p><strong>Initial distribution:</strong> of the 2 sequences, one starts rainy and one starts sunny, so \(\pi_{\text{R}} = \pi_{\text{S}} = \mathbf{0.5}\).</p>
+<p><strong>From rainy:</strong> rainy occurs 3 times as a <em>non-final</em> state (twice in sequence 1, once at the start of sequence 2). Two of those transitions go rainy→rainy, one goes rainy→sunny:</p>
+$$a_{\text{R,R}} = \tfrac{2}{3}, \qquad a_{\text{R,S}} = \tfrac{1}{3}.$$
+<p><strong>From sunny:</strong> sunny occurs 5 times as a non-final state; 3 transitions go sunny→sunny, 2 go sunny→rainy:</p>
+$$a_{\text{S,S}} = \tfrac{3}{5}, \qquad a_{\text{S,R}} = \tfrac{2}{5}.$$
+<p>Sanity check: each row sums to 1, and each \(\pi\) entry too. If yours don't, you miscounted.</p>
+</div>
+
+<div class="box warning"><div class="box-title">Common confusion</div>
+<p>The denominator of \(a_{s,s'}\) counts occurrences of \(s\) <em>that are not the last state of a sequence</em> — a final-position rainy has no "next day," so it contributes no transition. In the example above, rainy appears 5 times total but only 3 times as a non-final state, which is why the denominator is 3, not 5. Stated precisely: the denominator is the number of times \(x_t\) appears and is not the last state. This is the most common arithmetic slip on this problem type.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Why is "just count and normalize" not a heuristic but the actual maximum-likelihood estimator?</summary><p>Because the log-likelihood of the data under a Markov model decomposes into a sum of \((\text{count}) \times \ln(\text{parameter})\) terms — one per initial state and one per transition type — and maximizing such a sum subject to each distribution summing to 1 puts mass proportional to the counts. The derivation above does the decomposition; normalized counts solve the resulting optimization exactly.</p></details>
+<details><summary>Using the Figure 1 chain (not the learned one), what's the probability of the sequence (Sunny, Rainy, Rainy)?</summary><p>\(\pi_{\text{S}} \cdot a_{\text{S,R}} \cdot a_{\text{R,R}} = 0.4 \times 0.4 \times 0.7 = 0.112\).</p></details>
+<details><summary>You observe one extra sequence: (rainy, rainy). How do the estimates change?</summary><p>Initial states are now {sunny, rainy, rainy}, so \(\pi_{\text{R}} = 2/3\), \(\pi_{\text{S}} = 1/3\). The new sequence adds one rainy→rainy transition: rainy is now a non-final state 4 times, with 3 rainy→rainy, so \(a_{\text{R,R}} = 3/4\), \(a_{\text{R,S}} = 1/4\). Sunny's row is untouched.</p></details>
+</div>
+
+<h2>4. Higher-order n-grams and the sparsity wall</h2>
+
+<p>Is the Markov assumption reasonable for language? Bluntly: not really. "The students opened their ____" needs at least <em>students</em> from four words back to predict <em>books</em>; a bigram model conditioning only on "their" is nearly blind. Higher-order chains make the assumption "a bit more reasonable": a <strong>second-order Markov assumption</strong>, \(P(X_{t+1} \mid X_t, \dots, X_1) = P(X_{t+1} \mid X_t, X_{t-1})\), conditions on the last two words — a <strong>trigram model</strong>. In general, the \(n\)-th order assumption keeps the previous \(n\) observations:</p>
+
+$$P(X_{t+1} \mid X_t, \dots, X_1) = P(X_{t+1} \mid X_t, X_{t-1}, \dots, X_{t-n+1}),$$
+
+<p>and learning is the same counting story, one size up:</p>
+
+$$P(X_{t+1} = x_{t+1} \mid X_t = x_t, \dots) \approx \frac{\operatorname{count}(x_{t-n+1}, \dots, x_t, x_{t+1})}{\operatorname{count}(x_{t-n+1}, \dots, x_t)}.$$
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>Consider the 4-gram LM on the full sentence <em>"as the proctor started the clock, the students opened their ____"</em>. A 4-gram model conditions on exactly the last 3 words, so it <em>discards</em> "as the proctor started the clock, the" and keeps only "students opened their." Suppose the corpus contains:</p>
+<ul>
+<li>"students opened their" — <strong>1000</strong> times</li>
+<li>"students opened their <strong>books</strong>" — <strong>400</strong> times \(\Rightarrow P(\text{books} \mid \text{students opened their}) = 400/1000 = \mathbf{0.4}\)</li>
+<li>"students opened their <strong>exams</strong>" — <strong>100</strong> times \(\Rightarrow P(\text{exams} \mid \text{students opened their}) = 100/1000 = \mathbf{0.1}\)</li>
+</ul>
+<p>The uncomfortable question: <em>should we have discarded the "proctor" context?</em> With a proctor and a clock in view, <em>exams</em> ought to beat <em>books</em> — but the 4-gram model threw that evidence away. Truncating context isn't a numerical nuisance; it changes the answer.</p>
+</div>
+
+<p>So just crank up \(n\)? Two walls. First, <strong>sparsity</strong>. A fun fact: you can build a trigram LM over a 1.7-million-word Reuters corpus (business and financial news) in a few seconds on a laptop. Prompt it with "today the ___" and you get a real distribution — <em>company</em> 0.153, <em>bank</em> 0.153, <em>price</em> 0.077, <em>italian</em> 0.039, <em>emirate</em> 0.039, … — but there isn't much granularity, because "today the" doesn't appear often in the corpus, and <strong>most two-grams won't appear too often</strong>. Contexts you care about are rare; longer contexts are rarer; most counts are zero.</p>
+
+<p>Second, <strong>table blow-up</strong>. Picture the count table for a 4-gram model: \(S^3\) rows — one per possible 3-word context — and \(S\) columns, one per next word. With even a modest vocabulary of \(S = 10{,}000\) words, that's \(10^{12}\) rows of \(10^4\) entries each: \(10^{16}\) parameters, almost all of which you have zero data for. The parameter count grows as \(S^n\) — exponential in the context length. This pair of facts (the statistical problem and the storage problem) is the exam-worthy answer to "why not just use a 10-gram model?"</p>
+
+<h2>5. Generating text with an n-gram LM</h2>
+
+<p>A language model doesn't just score text — run it forwards and it <em>writes</em>. The recipe: condition on the current context, get the next-word distribution, <strong>sample</strong> a word from it, append it, slide the context window, repeat. Here are three steps with the actual Reuters trigram model:</p>
+
+<ol>
+<li>Condition on "today the" → {company 0.153, bank 0.153, price 0.077, italian 0.039, emirate 0.039, …} → sample <strong>"price"</strong>.</li>
+<li>Condition on "the price" (the last two words) → {of 0.308, for 0.050, it 0.046, to 0.046, is 0.031, …} → sample <strong>"of"</strong>.</li>
+<li>Condition on "price of" → {the 0.072, 18 0.043, oil 0.043, its 0.036, gold 0.018, …} → sample <strong>"gold"</strong>.</li>
+</ol>
+
+<p>Note that sampling is not argmax: "price" was only the third-most-likely word, but the dice came up that way — that randomness is what keeps generated text from looping. Let the process run and here is what you get:</p>
+
+<blockquote><p>"today the price of gold per ton , while production of shoe lasts and shoe industry , the bank intervened just after it considered and rejected an imf demand to rebuild depleted european stocks , sept 30 end primary 76 cts a share ."</p></blockquote>
+
+<p>The verdict: <strong>surprisingly grammatical</strong> … but <strong>incoherent</strong>. Each three-word window is locally plausible English — that's all the model optimizes — but there is no topic, no memory, no plan, because nothing in the model can see more than two words back. To model language well we need to consider much more context, and we just established that raising \(n\) costs \(S^n\) parameters and runs out of data. The n-gram road ends here.</p>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Quiz 2 Q5.3 hands you the lyrics of "Hey Jude" as a training corpus and asks: under a 3-gram model, what is the predicted distribution of the next word after "…Hey Jude, ___"? How do you produce it?</summary><p>A 3-gram model is second-order Markov: condition on the <em>last two words</em>, here the bigram "Hey Jude". Go through the lyrics and tally every word that immediately follows an occurrence of "Hey Jude" (counting only occurrences that aren't sentence-final), then divide each tally by the total. The answer is that normalized count table — e.g., if "Hey Jude" appears 10 times with a following word, and "don't" follows 4 of them, then \(P(\text{don't} \mid \text{Hey Jude}) = 0.4\). This is the weather computation from Section 3 wearing Beatles clothing; no solutions are provided for that quiz, so check your method against the worked example in Section 3.</p></details>
+<details><summary>Why does the generated Reuters text manage grammar but not coherence?</summary><p>Because the model's entire view of the world is the last two words. Local syntax (article–noun, preposition–object) mostly fits inside a three-word window, so each step looks fine; discourse-level structure (topic, reference, narrative) spans dozens of words and is invisible to the model, so the windows chain into nonsense.</p></details>
+<details><summary>Your vocabulary has \(S = 20{,}000\) words. How many rows does a trigram count table need, and why is "use a bigger corpus" not a full fix?</summary><p>A trigram conditions on 2-word contexts: \(S^2 = 4 \times 10^8\) rows (each with \(S\) columns). Even enormous corpora leave most cells at zero — the contexts follow a long-tailed distribution, so data requirements grow much faster than any realistic corpus. That's the sparsity problem, separate from storage.</p></details>
+<p>Practice: quiz2 Q5.3.</p>
+</div>
+
+<h2>6. Neural language models</h2>
+
+<p>Time to spend everything you built in <a href="07-neural-networks.html">Chapter 7</a>. The task is unchanged — input: a sequence of words \(\boldsymbol{x}^{(1)}, \dots, \boldsymbol{x}^{(t)}\); output: the distribution of the next word — but now we'll <em>learn</em> the function instead of tabulating it. (One notation shift: from here on, superscripts-in-parentheses index sequence position, and the random-variable/value distinction is dropped — \(x^{(1)}\) does double duty.)</p>
+
+<h3>6.1 Words must become vectors</h3>
+
+<p>Neural networks eat vectors, so the first question is how to feed them a word. There are two options. Work the first one out concretely: with a vocabulary of size \(S\), <strong>one-hot encoding</strong> sets "the" \(= [1, 0, 0, 0, \dots, 0]\) and "student" \(= [0, 1, 0, 0, \dots, 0]\) — each word an \(S\)-dimensional vector with a single 1. It has two problems: (1) high-dimensional; (2) each representation is orthogonal — even similar words have representations which are far away. Check the complaint yourself: the dot product of any two distinct one-hot vectors is exactly 0, so "books" is precisely as unrelated to "laptops" as it is to "photosynthesis." Nothing about meaning survives the encoding.</p>
+
+<p>Option two is the fix you already know from <a href="12-word-vectors.html">Chapter 12</a>: <strong>word embeddings</strong> — dense, low-dimensional vectors where words similar in meaning land close together. Picture a toy ~10-dimensional embedding of "expect" and a 2-D scatter where {expect, want, think, say} cluster together — the point: nearby words are similar in meaning. There is a simple way to construct these, namely hw4 P4, where you build embeddings from a Wikipedia co-occurrence matrix with PCA.</p>
+
+<h3>6.2 The fixed-window neural LM</h3>
+
+<p>First neural attempt: keep the n-gram trick of a fixed context window, but replace the count table with a fully-connected network. Take the last 4 words, embed each one, and stack:</p>
+
+$$\boldsymbol{e} = [\boldsymbol{e}^{(1)}; \boldsymbol{e}^{(2)}; \boldsymbol{e}^{(3)}; \boldsymbol{e}^{(4)}], \qquad \boldsymbol{h} = f(\boldsymbol{W}\boldsymbol{e} + \boldsymbol{b}_1), \qquad \hat{\boldsymbol{y}} = \operatorname{softmax}(\boldsymbol{U}\boldsymbol{h} + \boldsymbol{b}_2) \in \mathbb{R}^{|V|}.$$
+
+<p>Read it bottom-up: \(\boldsymbol{e}\) is the <em>concatenation</em> of the four word embeddings — suppose each is 10-dim, so the concatenation is 40-dimensional. \(\boldsymbol{h}\) is an ordinary hidden layer (\(f\) is a nonlinearity, e.g. ReLU). \(\hat{\boldsymbol{y}}\) is a softmax over the whole vocabulary \(|V|\) — picture the output as a histogram over every word "from a to zoo," with peaks at <em>books</em> and <em>laptops</em>. This already beats n-grams in one big way: similar words share embedding-space structure, so evidence about "students opened their books" transfers to "pupils opened their books" — no exact-match counting required.</p>
+
+<p>But there are three problems, and the list is exam-worthy:</p>
+
+<ol>
+<li>The window is <strong>fixed</strong>, and can be too small — the proctor problem all over again.</li>
+<li>Enlarging the window enlarges \(\boldsymbol{W}\): its width is (window length) × (embedding dim), so context is paid for in parameters.</li>
+<li>The big one: <strong>no symmetry in how inputs are processed.</strong> The block of \(\boldsymbol{W}\) that multiplies \(\boldsymbol{e}^{(1)}\) is completely different from the block that multiplies \(\boldsymbol{e}^{(2)}\), so what the network learns about words in position 1 doesn't transfer to position 2.</li>
+</ol>
+
+<p>The way out should sound familiar from the CNN section of <a href="07-neural-networks.html">Chapter 7</a>: as with images, we need an architecture with the same symmetries as the data — and language's extra requirement is an architecture that can <em>process any input length</em>.</p>
+
+<h2>7. Recurrent neural networks</h2>
+
+<p>The answer, the core idea: <strong>apply the same weights \(\boldsymbol{W}\) repeatedly.</strong> This is similar to filters in CNNs — weight sharing again, but across <em>time</em> instead of space. A <strong>recurrent neural network (RNN)</strong> maintains a hidden state \(\boldsymbol{h}^{(t)}\) — a fixed-size vector summarizing everything read so far — and updates it with the same function at every step. One word in, one state update; any sequence length works, and position 1 is processed by exactly the same weights as position 1000.</p>
+
+<figure>
+<svg viewBox="0 0 720 320" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="arr2" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<rect x="528" y="18" width="150" height="58" rx="6" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="603" y="40" text-anchor="middle" font-size="13" fill="#0f766e">ŷ⁽⁴⁾ = softmax(Uh⁽⁴⁾+b₂)</text>
+<text x="603" y="60" text-anchor="middle" font-size="13" fill="#0f766e">P(next word | context)</text>
+<line x1="603" y1="118" x2="603" y2="80" stroke="#555" marker-end="url(#arr2)"/>
+<text x="615" y="102" font-size="13" fill="#333">U</text>
+<rect x="28" y="118" width="64" height="40" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="60" y="142" text-anchor="middle" font-size="13" fill="#333">h⁽⁰⁾</text>
+<rect x="180" y="118" width="64" height="40" rx="6" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="212" y="142" text-anchor="middle" font-size="13" fill="#0f766e">h⁽¹⁾</text>
+<rect x="310" y="118" width="64" height="40" rx="6" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="342" y="142" text-anchor="middle" font-size="13" fill="#0f766e">h⁽²⁾</text>
+<rect x="440" y="118" width="64" height="40" rx="6" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="472" y="142" text-anchor="middle" font-size="13" fill="#0f766e">h⁽³⁾</text>
+<rect x="570" y="118" width="64" height="40" rx="6" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="602" y="142" text-anchor="middle" font-size="13" fill="#0f766e">h⁽⁴⁾</text>
+<line x1="92" y1="138" x2="178" y2="138" stroke="#555" marker-end="url(#arr2)"/>
+<text x="135" y="130" text-anchor="middle" font-size="13" fill="#333">W_h</text>
+<line x1="244" y1="138" x2="308" y2="138" stroke="#555" marker-end="url(#arr2)"/>
+<text x="276" y="130" text-anchor="middle" font-size="13" fill="#333">W_h</text>
+<line x1="374" y1="138" x2="438" y2="138" stroke="#555" marker-end="url(#arr2)"/>
+<text x="406" y="130" text-anchor="middle" font-size="13" fill="#333">W_h</text>
+<line x1="504" y1="138" x2="568" y2="138" stroke="#555" marker-end="url(#arr2)"/>
+<text x="536" y="130" text-anchor="middle" font-size="13" fill="#333">W_h</text>
+<rect x="186" y="200" width="52" height="32" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="212" y="220" text-anchor="middle" font-size="13" fill="#333">e⁽¹⁾</text>
+<rect x="316" y="200" width="52" height="32" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="342" y="220" text-anchor="middle" font-size="13" fill="#333">e⁽²⁾</text>
+<rect x="446" y="200" width="52" height="32" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="472" y="220" text-anchor="middle" font-size="13" fill="#333">e⁽³⁾</text>
+<rect x="576" y="200" width="52" height="32" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="602" y="220" text-anchor="middle" font-size="13" fill="#333">e⁽⁴⁾</text>
+<line x1="212" y1="198" x2="212" y2="160" stroke="#555" marker-end="url(#arr2)"/>
+<line x1="342" y1="198" x2="342" y2="160" stroke="#555" marker-end="url(#arr2)"/>
+<line x1="472" y1="198" x2="472" y2="160" stroke="#555" marker-end="url(#arr2)"/>
+<line x1="602" y1="198" x2="602" y2="160" stroke="#555" marker-end="url(#arr2)"/>
+<text x="224" y="184" font-size="13" fill="#333">W_e</text>
+<text x="354" y="184" font-size="13" fill="#333">W_e</text>
+<text x="484" y="184" font-size="13" fill="#333">W_e</text>
+<text x="614" y="184" font-size="13" fill="#333">W_e</text>
+<rect x="176" y="272" width="72" height="32" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="212" y="292" text-anchor="middle" font-size="13" fill="#333">the</text>
+<rect x="306" y="272" width="72" height="32" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="342" y="292" text-anchor="middle" font-size="13" fill="#333">students</text>
+<rect x="436" y="272" width="72" height="32" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="472" y="292" text-anchor="middle" font-size="13" fill="#333">opened</text>
+<rect x="566" y="272" width="72" height="32" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="602" y="292" text-anchor="middle" font-size="13" fill="#333">their</text>
+<line x1="212" y1="270" x2="212" y2="234" stroke="#555" marker-end="url(#arr2)"/>
+<line x1="342" y1="270" x2="342" y2="234" stroke="#555" marker-end="url(#arr2)"/>
+<line x1="472" y1="270" x2="472" y2="234" stroke="#555" marker-end="url(#arr2)"/>
+<line x1="602" y1="270" x2="602" y2="234" stroke="#555" marker-end="url(#arr2)"/>
+<text x="224" y="256" font-size="13" fill="#333">E</text>
+<text x="354" y="256" font-size="13" fill="#333">E</text>
+<text x="484" y="256" font-size="13" fill="#333">E</text>
+<text x="614" y="256" font-size="13" fill="#333">E</text>
+</svg>
+<figcaption>Figure 2 — The RNN language model, unrolled over "the students opened their." Every horizontal arrow is the <em>same</em> matrix \(W_h\), every embedding lookup the same \(E\), every input projection the same \(W_e\) — weight sharing across time. The prediction \(\hat{\boldsymbol{y}}^{(4)}\) is a softmax over the whole vocabulary; picture it as a histogram from "a" to "zoo" peaking at <em>books</em> and <em>laptops</em>. And note: this input sequence could be much longer now.</figcaption>
+</figure>
+
+<p>The three equations of the simple RNN-LM, with every symbol unpacked:</p>
+
+$$\boldsymbol{e}^{(t)} = \boldsymbol{E}\boldsymbol{x}^{(t)}, \qquad \boldsymbol{h}^{(t)} = \sigma\!\left(\boldsymbol{W}_h \boldsymbol{h}^{(t-1)} + \boldsymbol{W}_e \boldsymbol{e}^{(t)} + \boldsymbol{b}_1\right), \qquad \hat{\boldsymbol{y}}^{(t)} = \operatorname{softmax}\!\left(\boldsymbol{U}\boldsymbol{h}^{(t)} + \boldsymbol{b}_2\right) \in \mathbb{R}^{|V|}.$$
+
+<ul>
+<li><strong>Embedding:</strong> \(\boldsymbol{x}^{(t)}\) is the one-hot vector for word \(t\); \(\boldsymbol{E}\) is a \(d \times |V|\) embedding matrix. Work the multiplication out: a matrix times a vector that is all zeros except one 1 just <em>selects a column</em> — the columns of \(E\) are word embeddings.</li>
+<li><strong>Recurrence:</strong> the new state \(\boldsymbol{h}^{(t)}\) mixes the old state (via \(\boldsymbol{W}_h\)) with the new word (via \(\boldsymbol{W}_e\)), adds a bias \(\boldsymbol{b}_1\), and squashes through a nonlinearity \(\sigma\) — here ReLU; the classic \(\tanh\) version is \(h_t = \tanh(W_x x_t + W_h h_{t-1} + b)\), describing an RNN as re-using one feed-forward network in a recurrent way. Same architecture, different activation choice. \(\boldsymbol{h}^{(0)}\) is an initial state (often zeros).</li>
+<li><strong>Prediction:</strong> a linear layer \(\boldsymbol{U}\) plus softmax turns the state into a distribution over all \(|V|\) words — linear prediction plus softmax. At \(t = 4\): \(\hat{\boldsymbol{y}}^{(4)} = P(\boldsymbol{x}^{(5)} \mid \text{the students opened their})\).</li>
+</ul>
+
+<div class="box intuition"><div class="box-title">Intuition</div>
+<p>The hidden state is a <em>running summary with a fixed budget</em>. Each step, the RNN must cram everything it might ever need about the prefix — topic, syntax, that there was a proctor — into one \(d\)-dimensional vector, using the same update rule every time. The fixed budget is the strength (any length, constant parameters: just \(E, W_h, W_e, U\) and biases, no matter how long the input) and, as Section 9 will make brutally precise, also the fatal weakness.</p>
+</div>
+
+<h2>8. Training, generating, and measuring</h2>
+
+<h3>8.1 Training: cross-entropy at every step</h3>
+
+<p>Training data for a language model is gloriously cheap: any big corpus of text \(\boldsymbol{x}^{(1)}, \dots, \boldsymbol{x}^{(T)}\), no labels needed — the next word <em>is</em> the label. Feed the corpus through the RNN, and at every step \(t\) the model outputs \(\hat{\boldsymbol{y}}^{(t)}\), its guess at the distribution of word \(t{+}1\). The per-step loss is the cross-entropy from <a href="03-linear-classification.html">Chapter 3</a> between the prediction and the one-hot truth — which collapses to the negative log of the probability the model gave to the word that actually came next:</p>
+
+<div class="box mathbox"><div class="box-title">The math</div>
+$$J^{(t)}(\theta) = \operatorname{CrossEntropy}\!\left(\boldsymbol{y}^{(t)}, \hat{\boldsymbol{y}}^{(t)}\right) = -\log \hat{y}^{(t)}_{\,\boldsymbol{x}^{(t+1)}}, \qquad J(\theta) = \frac{1}{T} \sum_{t=1}^{T} J^{(t)}(\theta).$$
+<p>Symbols: \(\theta\) is all parameters of the RNN-LM; \(\hat{y}^{(t)}_{\,\boldsymbol{x}^{(t+1)}}\) is the entry of the predicted distribution at the index of the true next word; the overall loss \(J(\theta)\) averages over every position in the corpus. Take the per-step losses one by one on the corpus "the students opened their exams …": \(J^{(1)}\) is the negative log probability of "students" (the word after "the"), \(J^{(2)}\) of "opened", \(J^{(3)}\) of "their", \(J^{(4)}\) of "exams". Tiny numeric check: if the model assigns probability 0.4 to the true next word at some step, that step contributes \(-\ln 0.4 \approx 0.92\); if it assigns 0.9, only \(-\ln 0.9 \approx 0.11\). Perfect prediction (probability 1) costs 0.</p>
+</div>
+
+<p>Two more facts complete the training recipe. First, <strong>teacher forcing</strong> — during training, the input at step \(t{+}1\) is the <em>true</em> next word from the corpus, not whatever the model would have predicted. Every step is graded against reality from a correct premise. Second, the answer to "how to train this?": <strong>backprop + SGD</strong> — the same machinery from <a href="07-neural-networks.html">Chapter 7</a> and <a href="08-training-in-practice.html">Chapter 8</a>, with gradients flowing backwards through the unrolled chain of Figure 2.</p>
+
+<div class="box warning"><div class="box-title">Common confusion</div>
+<p>Teacher forcing is a <em>training-time</em> device only. At generation time the model feeds on its own samples (next subsection) — so it is trained exclusively on gold prefixes but deployed on its own, possibly erroneous, prefixes. The resulting train/test mismatch has a name, <em>exposure bias</em>: one early sampling mistake puts the model in territory it never saw during training. Keep the two regimes separate in your head; quiz questions like to blur them.</p>
+</div>
+
+<h3>8.2 Generating: sample, feed back, repeat</h3>
+
+<p>Generation works exactly like the n-gram sampler of Section 5, except the "conditioning" is now the hidden state: sample a word from \(\hat{\boldsymbol{y}}^{(t)}\), then <em>use the sampled word as the next step's input</em>. Trace it: start with "my", sample "favorite" from \(\hat{\boldsymbol{y}}^{(1)}\), feed it in, sample "season", then "is", then "spring" — the inputs along the bottom spell out the generated sentence "my favorite season is spring." Unlike the trigram sampler, nothing is forgotten after two words: the whole prefix flows through the recurrence.</p>
+
+<p>How well does this work? Consider Andrej Karpathy's famous demonstration from <a href="https://karpathy.github.io/2015/05/21/rnn-effectiveness/">"The Unreasonable Effectiveness of Recurrent Neural Networks"</a> (2015): a <em>character-level</em> RNN trained on Shakespeare produces fake-Shakespeare with character names, stage directions, and blank-verse cadence ("VIOLA: Why, Salisbury must find his flesh and thought…"). Remember the Reuters trigram's word salad — this is the same sampling loop, with a model that actually carries state. If you want to watch the forward pass with real numbers, there is <a href="https://joshvarty.github.io/VisualizingRNNs/">an interactive char-RNN visualization</a> whose numpy core is literally the equations above: <code>hidden_states[t] = np.tanh(U @ xs[t] + W @ hidden_states[t-1] + b)</code> plus a softmax and <code>loss += -np.log(probabilities[t][target])</code>.</p>
+
+<h3>8.3 Measuring: perplexity</h3>
+
+<p>Loss curves are for training; the standard <em>reported</em> number for language models is <strong>perplexity</strong>, and it is nothing but the cross-entropy loss exponentiated.</p>
+
+<div class="box mathbox"><div class="box-title">The math</div>
+<p>On held-out text \(x_1, \dots, x_T\), a model's perplexity is</p>
+$$\operatorname{PP} = P(x_1, \dots, x_T)^{-1/T} = \exp\!\Big(\frac{1}{T}\sum_{t=1}^{T} -\ln \hat{y}^{(t)}_{\,x_{t+1}}\Big) = e^{J(\theta)}.$$
+<p>Read it: take the probability the model assigns to the whole text (chain rule, Section 1), invert it, and take the \(T\)-th root to make it per-word. The middle form shows it's exactly \(e^{\text{average cross-entropy}}\) — minimize the training loss and you are minimizing perplexity. <strong>Lower is better</strong>, and the floor is 1 (perfect prediction).</p>
+</div>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>Two quick computations. (1) A model that knows nothing and predicts uniformly over \(k\) equally-likely choices at every step has \(\operatorname{PP} = (k^{-T})^{-1/T} = k\). That's the intuition: <strong>perplexity is the effective branching factor</strong> — "the model is as confused as if it were choosing uniformly among \(\operatorname{PP}\) words." (2) Suppose on a 3-word test text the model assigns the true words probabilities 0.1, 0.25, and 0.4. Then \(P(\text{text}) = 0.1 \times 0.25 \times 0.4 = 0.01\) and \(\operatorname{PP} = 0.01^{-1/3} \approx 4.64\) — as confused as a uniform choice among ~4.6 words. Check via the loss: \(J = \tfrac{1}{3}(2.303 + 1.386 + 0.916) = 1.535\), and \(e^{1.535} \approx 4.64\). Same number, two routes.</p>
+</div>
+
+<p>Perplexity matters beyond this chapter: the Luong et al. (2015) results table has a <em>Ppl</em> column right next to BLEU, and as attention components are added the perplexity falls from 10.6 to 5.9 while translation quality climbs — better next-word prediction and better downstream output move together. Perplexity returns as a first-class citizen in <a href="17-evaluation.html">Chapter 17</a>.</p>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Quiz 2 Q5.4: (a) how do you turn next-word prediction into a supervised learning problem? (b) Name and write the training loss, given a softmax output.</summary><p>(a) Each position of the corpus yields one training example: input = the words so far (e.g., input "the students opened their", from the corpus "the students opened their exams"), output/label = the actual next word ("exams"). A \(T\)-word corpus gives \(T{-}1\) examples for free. (b) Cross-entropy: \(J^{(t)}(\theta) = -\log \hat{y}^{(t)}_{\,x^{(t+1)}}\) — the negative log of the predicted probability of the true next word, averaged over positions. Watch the sign and the index: it's \(-\log\) of the <em>true</em> word's predicted probability, not the argmax's.</p></details>
+<details><summary>During training on "the students opened their exams", what exactly is the input at the step whose loss is \(J^{(4)}\), under teacher forcing?</summary><p>The true fourth word "their" (with the hidden state summarizing "the students opened") — not whatever the model sampled or argmaxed at step 3. The loss \(J^{(4)} = -\log \hat{y}^{(4)}_{\text{exams}}\) then grades the prediction of "exams".</p></details>
+<details><summary>Model A has average cross-entropy 2.0 nats per word on a test set; model B has perplexity 6. Which predicts the test text better?</summary><p>Model A's perplexity is \(e^{2.0} \approx 7.39\). Model B's 6 is lower, so B assigns the test text higher probability per word — B is better. Converting everything to one scale before comparing is the whole trick.</p></details>
+<p>For practice: quiz2 Q5.4; hw3 P4 (bonus) trains a character-level Transformer LM with exactly this loss.</p>
+</div>
+
+<h2>9. The punchline: recurrence forgets</h2>
+
+<p>So the RNN-LM handles any length with constant parameters, beats n-grams, and writes passable Shakespeare. Now turn directly to the problem with recurrence — and work the example that justifies the next three chapters of this site.</p>
+
+<p>Look at Figure 2 again and follow the <em>first</em> input's journey. \(\boldsymbol{x}^{(1)}\) enters the state at step 1; to influence the prediction at step 5, its contribution must survive four more applications of the recurrence — four more multiplications by \(\boldsymbol{W}_h\) (each followed by the nonlinearity). Track this above the unrolled chain for the sentence "I loved their mango ice-cream": the contribution of \(x^{(1)}\) is \(\approx W x^{(1)}\), then \(\approx W^2 x^{(1)}\), then \(\approx W^3 x^{(1)}\), then \(\approx W^4 x^{(1)}\) — after \(k\) steps, the first input's influence has been hit by \(\boldsymbol{W}^k\).</p>
+
+<figure>
+<svg viewBox="0 0 720 230" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="arr3" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<text x="116" y="38" text-anchor="middle" font-size="13" fill="#0f766e">≈ W x⁽¹⁾</text>
+<text x="256" y="38" text-anchor="middle" font-size="13" fill="#0f766e" opacity="0.75">≈ W² x⁽¹⁾</text>
+<text x="396" y="38" text-anchor="middle" font-size="13" fill="#0f766e" opacity="0.5">≈ W³ x⁽¹⁾</text>
+<text x="536" y="38" text-anchor="middle" font-size="13" fill="#0f766e" opacity="0.3">≈ W⁴ x⁽¹⁾</text>
+<text x="640" y="38" text-anchor="start" font-size="13" fill="#999">…fading</text>
+<rect x="0" y="60" width="60" height="40" rx="6" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="30" y="84" text-anchor="middle" font-size="13" fill="#0f766e">h⁽¹⁾</text>
+<rect x="140" y="60" width="60" height="40" rx="6" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="170" y="84" text-anchor="middle" font-size="13" fill="#0f766e">h⁽²⁾</text>
+<rect x="280" y="60" width="60" height="40" rx="6" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="310" y="84" text-anchor="middle" font-size="13" fill="#0f766e">h⁽³⁾</text>
+<rect x="420" y="60" width="60" height="40" rx="6" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="450" y="84" text-anchor="middle" font-size="13" fill="#0f766e">h⁽⁴⁾</text>
+<rect x="560" y="60" width="60" height="40" rx="6" fill="#d9f2ee" stroke="#0f766e"/>
+<text x="590" y="84" text-anchor="middle" font-size="13" fill="#0f766e">h⁽⁵⁾</text>
+<line x1="60" y1="80" x2="138" y2="80" stroke="#555" marker-end="url(#arr3)"/>
+<text x="99" y="72" text-anchor="middle" font-size="13" fill="#333">W</text>
+<line x1="200" y1="80" x2="278" y2="80" stroke="#555" marker-end="url(#arr3)"/>
+<text x="239" y="72" text-anchor="middle" font-size="13" fill="#333">W</text>
+<line x1="340" y1="80" x2="418" y2="80" stroke="#555" marker-end="url(#arr3)"/>
+<text x="379" y="72" text-anchor="middle" font-size="13" fill="#333">W</text>
+<line x1="480" y1="80" x2="558" y2="80" stroke="#555" marker-end="url(#arr3)"/>
+<text x="519" y="72" text-anchor="middle" font-size="13" fill="#333">W</text>
+<rect x="2" y="150" width="56" height="32" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="30" y="170" text-anchor="middle" font-size="13" fill="#333">I</text>
+<rect x="142" y="150" width="56" height="32" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="170" y="170" text-anchor="middle" font-size="13" fill="#333">loved</text>
+<rect x="282" y="150" width="56" height="32" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="310" y="170" text-anchor="middle" font-size="13" fill="#333">their</text>
+<rect x="422" y="150" width="56" height="32" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="450" y="170" text-anchor="middle" font-size="13" fill="#333">mango</text>
+<rect x="554" y="150" width="72" height="32" rx="6" fill="#f4f1ea" stroke="#999"/>
+<text x="590" y="170" text-anchor="middle" font-size="13" fill="#333">ice-cream</text>
+<line x1="30" y1="148" x2="30" y2="102" stroke="#555" marker-end="url(#arr3)"/>
+<line x1="170" y1="148" x2="170" y2="102" stroke="#555" marker-end="url(#arr3)"/>
+<line x1="310" y1="148" x2="310" y2="102" stroke="#555" marker-end="url(#arr3)"/>
+<line x1="450" y1="148" x2="450" y2="102" stroke="#555" marker-end="url(#arr3)"/>
+<line x1="590" y1="148" x2="590" y2="102" stroke="#555" marker-end="url(#arr3)"/>
+<text x="360" y="216" text-anchor="middle" font-size="13" fill="#333">After k steps, the first word's contribution has been multiplied by Wᵏ — and Wᵏ → 0.</text>
+</svg>
+<figcaption>Figure 3 — Vanishing influence ("I loved their mango ice-cream"). The annotations above the chain track the first input's contribution: ≈ W x⁽¹⁾, ≈ W² x⁽¹⁾, ≈ W³ x⁽¹⁾, ≈ W⁴ x⁽¹⁾ — fading with every step.</figcaption>
+</figure>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>Make "multiplied by \(W^k\)" concrete with an actual matrix — this is the chapter's punchline and it is exam-worthy. Suppose</p>
+$$\boldsymbol{W} = \begin{pmatrix} 0.8 &amp; 0.2 \\ -0.6 &amp; 0.9 \end{pmatrix}.$$
+<p>First, one power by hand so the arithmetic is real:</p>
+$$\boldsymbol{W}^2 = \begin{pmatrix} 0.8(0.8) + 0.2(-0.6) &amp; 0.8(0.2) + 0.2(0.9) \\ -0.6(0.8) + 0.9(-0.6) &amp; -0.6(0.2) + 0.9(0.9) \end{pmatrix} = \begin{pmatrix} 0.52 &amp; 0.34 \\ -1.02 &amp; 0.69 \end{pmatrix}.$$
+<p>Now the higher powers:</p>
+$$\boldsymbol{W}^5 = \begin{pmatrix} -0.31 &amp; 0.35 \\ -1.06 &amp; -0.13 \end{pmatrix}, \quad \boldsymbol{W}^{10} = \begin{pmatrix} -0.28 &amp; -0.16 \\ 0.47 &amp; -0.36 \end{pmatrix}, \quad \boldsymbol{W}^{50} = \begin{pmatrix} 0.01 &amp; 0.00 \\ -0.01 &amp; 0.01 \end{pmatrix}.$$
+<p>Watch the story in the numbers: the entries churn and even grow for a while (that \(-1.06\)), but by the 50th power every entry is essentially zero — \(\boldsymbol{W}^{50} \approx \boldsymbol{0}\). Multiply <em>any</em> input vector by \(\boldsymbol{W}^{50}\) and you get (approximately) the zero vector. The conclusion: <strong>inputs from sufficiently far away do not contribute to hidden state representation.</strong> Word 1 of a 60-word sentence is simply gone by the time the model predicts word 61. And since the gradient flows backwards through the same chain of multiplications, the learning signal from a late loss to an early input dies the same death — the <strong>vanishing gradients problem</strong>.</p>
+</div>
+
+<p>The two problems with recurrence sit side by side, and both will be attacked head-on in <a href="15-seq2seq-attention.html">Chapter 15</a>:</p>
+
+<ol>
+<li><strong>The bottleneck:</strong> all necessary information about the prefix must be compressed into one fixed-size hidden state. (In the encoder-decoder architecture, exactly this junction is the <em>bottleneck</em>.)</li>
+<li><strong>No long-range dependencies:</strong> influence and gradients decay through repeated multiplication — the \(\boldsymbol{W}^{50} \approx 0\) computation. (Trace the gradient path from a late decoder loss all the way back to an early encoder input and you see the same effect: longer sequences can lead to vanishing gradients.)</li>
+</ol>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>This single computation is the reason the rest of this site exists. Quiz 2 Q3 tests the same disease in <em>depth</em> rather than time: a 152-layer chain network where you derive the gradient recursion and explain what sigmoid's \(h' \in (0, 1/4]\) does to early-layer gradients — the recursion you derived in <a href="07-neural-networks.html">Chapter 7</a>, iterated until it vanishes. In time, the fix is the topic of <a href="15-seq2seq-attention.html">Chapter 15</a> (attention: skip the chain, look back directly) and <a href="16-transformers-pretraining.html">Chapter 16</a> (drop the chain entirely); the solution arrives with "Attention Is All You Need" (Vaswani et al.). When you read that paper's abstract — "dispensing with recurrence … entirely" — \(\boldsymbol{W}^{50} \approx 0\) is what it's dispensing <em>with</em>.</p>
+</div>
+
+<h2>10. LSTMs: one honest paragraph</h2>
+
+<p>The pre-attention answer to vanishing gradients was not to abandon recurrence but to re-plumb it. The <strong>LSTM</strong> (long short-term memory) adds a second running vector — the <strong>cell state</strong> \(\boldsymbol{c}_t\), an internal memory — and three learned <strong>gates</strong>, each a sigmoid output between 0 and 1: an input gate \(\boldsymbol{i}_t\), a forget gate \(\boldsymbol{f}_t\), and an output gate \(\boldsymbol{o}_t\) (each computed as \(\sigma(\boldsymbol{W}\boldsymbol{h}_{t-1} + \boldsymbol{U}\boldsymbol{x}_t + \boldsymbol{b})\) with its own weights). A candidate update \(\boldsymbol{g}_t = \tanh(\cdot)\) — itself just the simple-RNN update — is then blended into memory <em>additively</em>:</p>
+
+$$\boldsymbol{c}_t = \boldsymbol{c}_{t-1} \odot \boldsymbol{f}_t + \boldsymbol{g}_t \odot \boldsymbol{i}_t, \qquad \boldsymbol{h}_t = \tanh(\boldsymbol{c}_t) \odot \boldsymbol{o}_t,$$
+
+<p>where \(\odot\) is element-wise multiplication. The crucial difference from the simple RNN: information in \(\boldsymbol{c}_t\) is carried forward by element-wise gating (multiply by \(\boldsymbol{f}_t \approx 1\) to keep, \(\approx 0\) to erase), not by repeated multiplication with a full matrix \(\boldsymbol{W}\) — so a memory the network wants to keep can survive many steps without being ground to zero the way \(\boldsymbol{W}^{50}\) grinds everything. This genuinely works: LSTMs made translation an end-to-end neural learning problem and powered the first generation of neural MT systems. But be honest about what gating buys: it <em>mitigates</em> vanishing influence; it does not remove the architecture's two structural problems. The whole prefix must still squeeze through one fixed-size state, and very long dependencies still fade. The MT-progress chart tells the ending: vanilla LSTM seq2seq arrives in 2015 <em>below</em> the phrase-based systems it hoped to replace, attention pushes neural MT past them in 2016, and the 2017 bar — labeled "Transformer" — pulls far ahead. The gates bought time; they did not win the war.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Sequence to Sequence Learning with Neural Networks</strong> (Sutskever et al., 2014) — <a href="https://arxiv.org/abs/1409.3215">arXiv</a>. Stacked 4-layer LSTMs — an encoder reads the source sentence into a fixed vector, a decoder LSTM generates the translation word by word — reaching 34.8 BLEU on WMT'14 English→French. The telling detail: they found that <em>reversing the source sentence</em> helps, because it shortens the early dependencies the recurrence must carry — a hack that exists only because of this chapter's punchline, and that attention (next chapter) made unnecessary.</p>
+</div>
+
+<h2>11. Where this leaves us</h2>
+
+<p>Step back and look at the arc. n-gram models could only see a fixed window, and paid \(S^n\) to widen it. The fixed-window neural LM learned its features but kept the window. The RNN finally accepted unbounded context — and then quietly threw most of it away, because everything must funnel through one fixed-size state, multiplied by the same matrix at every step, and \(\boldsymbol{W}^{50} \approx 0\). LSTMs gated the funnel but kept the funnel. The bottleneck is not a bug in any one architecture; <strong>recurrence itself is the bottleneck</strong>. The escape — letting the model reach back and <em>directly look at</em> any earlier position, instead of hoping a summary survived the chain — is called attention, and it is where <a href="15-seq2seq-attention.html">Chapter 15</a> picks up, with the encoder-decoder systems that made it famous.</p>
+
+<h2>Summary</h2>
+
+<ul>
+<li>A <strong>language model</strong> computes \(P(X_{t+1} \mid X_t, \dots, X_1)\); equivalently, via the chain rule, it assigns a probability to any text. The two views are the same model.</li>
+<li>An <strong>n-gram LM</strong> is an \((n{-}1)\)-th order Markov model: the next word depends only on the previous \(n{-}1\) words. The <strong>MLE is counting</strong>: \(\pi_s\) = fraction of sequences starting with \(s\); \(a_{s,s'}\) = (transitions \(s \to s'\)) / (occurrences of \(s\) as a non-final state). Worked weather example: \(\pi = (0.5, 0.5)\), \(a_{RR} = 2/3\), \(a_{RS} = 1/3\), \(a_{SS} = 3/5\), \(a_{SR} = 2/5\).</li>
+<li>Bigger \(n\) means better context but an \(S^n\) parameter table and crippling <strong>sparsity</strong> — the Reuters trigram generates text that is "surprisingly grammatical … but incoherent."</li>
+<li><strong>Generation</strong> = repeatedly sample from the next-word distribution and feed the sample back in — for n-gram and RNN models alike.</li>
+<li>One-hot vectors are high-dimensional and mutually orthogonal; <strong>embeddings</strong> fix that. The fixed-window neural LM still has a fixed window and "no symmetry in how inputs are processed."</li>
+<li>The <strong>RNN-LM</strong> applies the same weights at every step: \(\boldsymbol{h}^{(t)} = \sigma(\boldsymbol{W}_h \boldsymbol{h}^{(t-1)} + \boldsymbol{W}_e \boldsymbol{e}^{(t)} + \boldsymbol{b}_1)\), \(\hat{\boldsymbol{y}}^{(t)} = \operatorname{softmax}(\boldsymbol{U}\boldsymbol{h}^{(t)} + \boldsymbol{b}_2)\). Train with per-step cross-entropy \(-\log \hat{y}^{(t)}_{x^{(t+1)}}\), teacher forcing, and backprop + SGD.</li>
+<li><strong>Perplexity</strong> \(= P(\text{text})^{-1/T} = e^{\text{avg cross-entropy}}\): the effective branching factor; lower is better. It returns in <a href="17-evaluation.html">Chapter 17</a>.</li>
+<li>The punchline: after \(k\) steps an input's influence is \(\approx \boldsymbol{W}^k x\), and for the \(2 \times 2\) example above \(\boldsymbol{W}^{50} \approx \boldsymbol{0}\) — <strong>vanishing influence/gradients</strong> plus the one-vector bottleneck are why LSTMs only mitigated the problem and why attention replaced recurrence.</li>
+</ul>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>State the two equivalent definitions of a language model and the identity connecting them.</summary><p>(1) A next-word predictor: a system computing \(P(X_{t+1} \mid X_t = x_t, \dots, X_1 = x_1)\). (2) A probability-assigner over texts. The chain rule connects them: the probability of a text is the product of its next-word conditionals, \(P(x_1, \dots, x_T) = \prod_t P(x_t \mid x_{1:t-1})\).</p></details>
+<details><summary>A trigram model is which order of Markov model, and what counts do you need to estimate it?</summary><p>Second-order: the next word depends on the previous two. You need counts of all 3-word chunks (for numerators) and all 2-word chunks (for denominators): \(P(w \mid u, v) \approx \operatorname{count}(u, v, w) / \operatorname{count}(u, v)\).</p></details>
+<details><summary>List the three problems of the fixed-window neural LM and say which one the RNN's weight sharing fixes directly.</summary><p>(1) The fixed window can be too small; (2) enlarging the window enlarges \(\boldsymbol{W}\); (3) no symmetry — different positions get completely different weights. Weight sharing across time fixes (3) directly (the same \(W_e, W_h\) process every position), and as a consequence dissolves (1) and (2): any input length, constant parameter count.</p></details>
+<details><summary>Why doesn't an RNN's ability to "see" unbounded context translate into actually using a word from 50 steps ago?</summary><p>Because that word's contribution to the current hidden state has been multiplied by (roughly) \(\boldsymbol{W}^{50}\), and powers of a typical weight matrix collapse toward zero — the worked example gives \(W^{50}\) with all entries at most 0.01. Forward influence and backward gradients both die, so the model can neither use nor learn long-range dependencies, even though nothing in the architecture forbids them in principle.</p></details>
+<details><summary>In one sentence each: what do the LSTM's forget gate and cell state change about the simple RNN, and what do they fail to change?</summary><p>The cell state carries memory forward through element-wise gating (\(\boldsymbol{c}_t = \boldsymbol{c}_{t-1} \odot \boldsymbol{f}_t + \boldsymbol{g}_t \odot \boldsymbol{i}_t\)), so a kept memory avoids repeated full-matrix multiplication and can survive far longer. They fail to change the structure: all context still compresses into fixed-size state vectors passed step by step, so the bottleneck and (eventually) the decay remain — which is why attention won.</p></details>
+<p>For practice: quiz2 Q5.3 (Hey Jude n-grams), quiz2 Q5.4 (neural LM loss), quiz2 Q3(c)–(d) (vanishing gradients), hw3 P4 bonus (character-level Transformer LM). None of these include solutions — the worked examples in Sections 3, 4, 8, and 9 are your reference.</p>
+</div>
+
+<h2>Going deeper</h2>
+
+<ul>
+<li><a href="https://web.stanford.edu/~jurafsky/slp3/">Jurafsky &amp; Martin, <em>Speech and Language Processing</em> (3rd ed. draft)</a> — Chapter 3 (N-gram LMs) covers smoothing, the topic this chapter skips, and Chapter 13 (RNNs and LSTMs) fills in backpropagation-through-time. Free online, updated January 2026.</li>
+<li><a href="https://karpathy.github.io/2015/05/21/rnn-effectiveness/">Karpathy, "The Unreasonable Effectiveness of Recurrent Neural Networks" (2015)</a> — the char-RNN post behind the Shakespeare example: Shakespeare, LaTeX, Linux source code, and a readable tour of what hidden states learn.</li>
+<li><a href="https://joshvarty.github.io/VisualizingRNNs/">Visualizing RNNs</a> — the interactive demo referenced above: step through a character-level RNN forward pass with concrete small matrices and watch the loss accumulate.</li>
+<li><a href="https://web.stanford.edu/class/cs224n/">Stanford CS224n</a> — much of this material draws on this course; its notes and lectures on language models and RNNs go one level deeper on backpropagation through time and gradient clipping.</li>
+<li><a href="https://arxiv.org/abs/1409.3215">Sutskever, Vinyals &amp; Le, "Sequence to Sequence Learning with Neural Networks" (2014)</a> — LSTMs at their peak, plus the sentence-reversal trick that quietly concedes this chapter's punchline. Read it as the bridge into <a href="15-seq2seq-attention.html">Chapter 15</a>.</li>
+</ul>
+
+</div>
+</main>
+<script>window.ROOT='../';</script>
+<script src="../assets/nav.js"></script>
+</body>
+</html>

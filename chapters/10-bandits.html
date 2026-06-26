@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>10 · Bandits & Online Decisions — Zero to Hero: ML & NLP</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+  onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'\\(',right:'\\)',display:false}]});"></script>
+</head>
+<body>
+<main>
+<div class="content">
+
+<h1>Bandits &amp; Online Decisions</h1>
+<p class="chapter-meta">Part I · ~30 min read · What this chapter assumes: expectation, Bernoulli random variables, and basic probability from <a href="01-learning-problem.html">Chapter 1</a>, plus the "empirical averages concentrate around true means" instinct from <a href="04-generalization.html">Chapter 4</a> · What you'll be able to do after: formalize an online decision problem as a K-armed bandit, define and compute regret, reproduce the numeric proof that greedy fails, run explore-then-exploit, ε-greedy, and UCB by hand, and explain precisely what "state" adds when you graduate to full reinforcement learning.</p>
+
+<p>Every learning problem in this book so far has had the same shape: someone hands you a frozen dataset, you fit a model on it, and you ship the model. Regression, classification, kernels, trees, neural networks, even the unsupervised methods of <a href="09-unsupervised.html">Chapter 9</a> — all of them start from data that already exists. But the classical-ML arc ends on a different note. After wrapping up EM, picture the ML-taxonomy figure one last time, and this time the third circle is the one filled orange: <strong>reinforcement learning</strong> — "aim to make sequential decisions."</p>
+
+<p>This chapter covers that transition. It is a compact slice of material, so this is the shortest chapter of Part I — but the three ideas it introduces (regret, the exploration–exploitation dilemma, and optimism in the face of uncertainty) run much of the modern internet, and the learning-from-feedback mindset returns when we reach LLM post-training in <a href="16-transformers-pretraining.html">Chapter 16</a>.</p>
+
+<h2>1. Learning that never stops</h2>
+
+<p>The contrast is worth drawing directly. Problems so far: start with a fixed training dataset; learn a predictor or discover patterns. But many real-life problems are about <strong>learning continuously</strong>:</p>
+
+<p style="text-align:center;"><em>make a prediction or decision → receive some feedback → repeat.</em></p>
+
+<p>Broadly, these are called <strong>online decision making problems</strong>. Two families of examples:</p>
+
+<ul>
+<li><strong>Recommendation systems</strong> (Amazon, Netflix, Instagram): a user visits the website or views a post → the system recommends products, movies, or posts → the system observes whether the user clicks. Then the next user arrives, and the loop runs again — forever.</li>
+<li><strong>Playing games</strong> (Go, Atari, StarCraft) or <strong>controlling robots</strong>: make a move → receive a reward (score a point) or a loss (fall down) → make another move…</li>
+</ul>
+
+<p>The same template fits far more than these two examples. Ad serving is the loop with ads as the choices and clicks as the feedback. A/B testing is the loop with website variants as the choices — and an online algorithm can shift traffic toward the winning variant <em>while the test is still running</em>, instead of splitting traffic 50/50 until some fixed end date. Clinical trials are the loop with treatments as the choices, where wasted exploration has ethical stakes, not just monetary ones. This isn't idle motivation: quiz2 Q6.2(b) hands you a retail website that places items, has limited features, observes click/purchase feedback, and "should self-improve" — and asks you to recommend an approach. The expected answer is exactly this chapter: bandits / online learning.</p>
+
+<div class="box intuition"><div class="box-title">Intuition</div>
+<p>The name comes from a casino story. A slot machine robs you — it's a <em>"bandit" with a single arm</em>. A casino has many slot machines: a bandit with multiple arms, hence <strong>multi-armed bandit</strong> (MAB). Each machine pays out with its own unknown probability. The whole field can be posed as one question: <em>"if I can play 10 times, which machines should I play?"</em> Every algorithm in this chapter is an answer to that question.</p>
+</div>
+
+<p>And the toy model earns its keep in practice: this simple model and its variants capture many real applications. In recommendation, each product, movie, or news story is an arm — <strong>Netflix employs a variant of a bandit algorithm</strong> in its recommender; in game playing, each possible move is an arm — <strong>AlphaGo has a bandit algorithm as one of its components</strong>.</p>
+
+<h2>2. The formal setup: K arms, one peek per round</h2>
+
+<p>Here is the model. There are \(K\) <strong>arms</strong> — actions, choices, slot machines, ads. The problem proceeds in rounds between an <strong>environment</strong> and a <strong>learner</strong>. For each time \(t = 1, \dots, T\):</p>
+
+<ol>
+<li>the environment decides the reward for <em>every</em> arm: \(r_{t,1}, \dots, r_{t,K}\) — the reward for each arm at time \(t\);</li>
+<li>the learner picks an arm \(a_t \in [K]\) (recall from Chapter 9's notation that \([K] = \{1,\dots,K\}\));</li>
+<li>the learner observes the reward <em>for arm \(a_t\) only</em>: \(r_{t,a_t}\).</li>
+</ol>
+
+<p>The third step carries the whole difficulty: <em>the learner does <strong>not</strong> observe rewards for arms not selected!</em> This kind of limited feedback is called <strong>bandit feedback</strong>. The environment wrote down a full table of rewards; you get to read one cell per row.</p>
+
+<figure>
+<svg viewBox="0 0 560 280" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="arr1" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<rect x="180" y="14" width="200" height="36" fill="#f4f1ea" stroke="#999" rx="6"/>
+<text x="280" y="37" font-size="14" text-anchor="middle" fill="#333">Environment</text>
+<line x1="222" y1="50" x2="110" y2="88" stroke="#999" stroke-width="1.2" stroke-dasharray="4 3"/>
+<line x1="280" y1="50" x2="280" y2="88" stroke="#999" stroke-width="1.2" stroke-dasharray="4 3"/>
+<line x1="338" y1="50" x2="450" y2="88" stroke="#999" stroke-width="1.2" stroke-dasharray="4 3"/>
+<text x="420" y="68" font-size="12" fill="#777">sets a reward for every arm</text>
+<rect x="50" y="90" width="120" height="56" fill="#f4f1ea" stroke="#999" rx="6"/>
+<text x="110" y="113" font-size="13" text-anchor="middle" fill="#333">Arm 1</text>
+<text x="110" y="133" font-size="13" text-anchor="middle" fill="#777">reward: ?</text>
+<rect x="220" y="90" width="120" height="56" fill="#d9f2ee" stroke="#0f766e" stroke-width="1.5" rx="6"/>
+<text x="280" y="113" font-size="13" text-anchor="middle" fill="#0f766e">Arm 2 (pulled)</text>
+<text x="280" y="133" font-size="13" text-anchor="middle" fill="#0f766e">reward: 1</text>
+<rect x="390" y="90" width="120" height="56" fill="#f4f1ea" stroke="#999" rx="6"/>
+<text x="450" y="113" font-size="13" text-anchor="middle" fill="#333">Arm 3</text>
+<text x="450" y="133" font-size="13" text-anchor="middle" fill="#777">reward: ?</text>
+<rect x="205" y="218" width="150" height="40" fill="#f4f1ea" stroke="#999" rx="6"/>
+<text x="280" y="243" font-size="14" text-anchor="middle" fill="#333">Learner</text>
+<line x1="245" y1="218" x2="245" y2="150" stroke="#555" stroke-width="1.5" marker-end="url(#arr1)"/>
+<text x="138" y="190" font-size="13" fill="#333">picks arm 2</text>
+<line x1="315" y1="150" x2="315" y2="214" stroke="#0f766e" stroke-width="1.5" marker-end="url(#arr1)"/>
+<text x="328" y="190" font-size="13" fill="#0f766e">sees only this reward</text>
+</svg>
+<figcaption>Figure 1 — One round of the bandit protocol. The environment assigns a reward to every arm, but the learner observes only the reward of the arm it pulled: bandit feedback. The rewards of arms 1 and 3 existed this round — the learner will simply never know what they were.</figcaption>
+</figure>
+
+<div class="box warning"><div class="box-title">Common confusion</div>
+<p>Bandit feedback is <em>not</em> the supervised-learning setup with a smaller dataset. In classification (<a href="03-linear-classification.html">Chapter 3</a>), after your model predicts, the training data tells you the correct label — you learn what you <em>should</em> have done. Under bandit feedback you only learn how the action you took worked out; the counterfactual ("what would the other ad have earned?") is never revealed. That single difference is why exploration becomes necessary at all: the only way to learn about an arm is to spend a round pulling it.</p>
+</div>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>A tiny instance of our own, to make the protocol concrete: \(K = 2\), \(T = 4\). The environment's full reward table (which the learner never sees in full) and one learner's choices:</p>
+<table>
+<tr><th>round \(t\)</th><th>\(r_{t,1}\)</th><th>\(r_{t,2}\)</th><th>learner plays</th><th>learner sees</th></tr>
+<tr><td>1</td><td>1</td><td>0</td><td>arm 1</td><td>1</td></tr>
+<tr><td>2</td><td>0</td><td>1</td><td>arm 1</td><td>0</td></tr>
+<tr><td>3</td><td>1</td><td>1</td><td>arm 2</td><td>1</td></tr>
+<tr><td>4</td><td>1</td><td>0</td><td>arm 2</td><td>0</td></tr>
+</table>
+<p>The learner earned \(1 + 0 + 1 + 0 = 2\). Out of eight reward values that existed, it observed four. Hold on to this table — we compute its regret in the next section.</p>
+</div>
+
+<h2>3. Keeping score: regret</h2>
+
+<p>How should we evaluate a bandit algorithm? Start with the obvious candidate — maximize total reward \(\sum_{t=1}^T r_{t,a_t}\) — and immediately reject it as a <em>standard</em>: the absolute value of rewards is not meaningful on its own. If every machine in the casino pays terribly, even perfect play earns little; a raw total can't tell you whether the algorithm played well or the environment was stingy. So we compare against a <strong>benchmark</strong>. The classic one:</p>
+
+$$
+\max_{a \in [K]} \sum_{t=1}^{T} r_{t,a}
+$$
+
+<p>— in words, <em>the largest reward one can achieve by always playing a fixed arm.</em> Imagine a friend who was told, in advance, which single arm would pay the most in total, and who pulls it every round. We measure ourselves against that friend.</p>
+
+<div class="box mathbox"><div class="box-title">The math</div>
+$$
+\text{Regret} \;=\; \underbrace{\max_{a \in [K]} \sum_{t=1}^{T} r_{t,a}}_{\text{best fixed arm, in hindsight}} \;-\; \underbrace{\sum_{t=1}^{T} r_{t,a_t}}_{\text{what you actually earned}}
+$$
+<p>Symbol by symbol: \(T\) is the number of rounds (the horizon), \(K\) the number of arms, \(r_{t,a}\) the reward arm \(a\) would have paid at round \(t\), and \(a_t\) the arm the learner actually pulled at round \(t\). The first term is the benchmark — the best total achievable by any <em>single fixed arm</em>, judged after all rewards are known. The second is the learner's total. Minimizing regret = closing the gap to that hindsight-best fixed arm. The plain-English version is the one to remember: regret asks <em>"how much do I regret not sticking with the best fixed arm in hindsight?"</em></p>
+</div>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>Back to the table above. Arm 1's column sums to \(1+0+1+1 = 3\); arm 2's sums to \(0+1+1+0 = 2\). The benchmark is \(\max(3, 2) = 3\) — the best fixed arm is arm 1. The learner earned 2, so</p>
+$$
+\text{Regret} = 3 - 2 = 1.
+$$
+<p>One more thing worth noticing: a clairvoyant who could switch arms every round would collect the row-wise maxima, \(1+1+1+1 = 4\). The benchmark is deliberately <em>not</em> that.</p>
+</div>
+
+<div class="box warning"><div class="box-title">Common confusion</div>
+<p>Regret compares you to the best <strong>fixed</strong> arm, not to a per-round oracle that always picks each round's best arm. Competing with the round-by-round oracle is hopeless under bandit feedback (you'd need to know every unobserved cell of the table). Competing with the best fixed arm turns out to be exactly the right difficulty: hard enough to be meaningful, achievable enough that algorithms like UCB can drive the gap per round toward zero.</p>
+</div>
+
+<h3>3.1 What generates the rewards?</h3>
+
+<p>There are three possible environments: rewards drawn from a <strong>fixed distribution</strong>, from a <strong>changing distribution</strong>, or chosen <strong>completely arbitrarily / adversarially</strong>. This chapter sticks to the simplest: the rewards of arm \(a\) are i.i.d. samples of a Bernoulli, \(\text{Ber}(\mu_a)\) — meaning \(r_{t,a} = 1\) with probability \(\mu_a\) and \(0\) with probability \(1 - \mu_a\), independently of everything else. Each arm has its own unknown mean, \((\mu_1, \dots, \mu_K)\), and the problem becomes: <strong>find the best arm \(\operatorname*{argmax}_a \mu_a\) as quickly as possible</strong>, while wasting as few rounds as possible on the others.</p>
+
+<p>Since we must estimate the means from observations, define the <strong>empirical mean</strong> of arm \(a\) up to time \(t\):</p>
+
+$$
+\hat{\mu}_{t,a} = \frac{1}{n_{t,a}} \sum_{\tau \le t \,:\, a_\tau = a} r_{\tau,a},
+\qquad
+n_{t,a} = \sum_{\tau \le t} \mathbb{I}[a_\tau = a],
+$$
+
+<p>where \(n_{t,a}\) counts how many times arm \(a\) has been pulled so far, the sum runs over exactly those rounds, and \(\mathbb{I}[\cdot]\) is the indicator function from Chapter 9's k-means assignments. The key statistical fact is <strong>concentration</strong>: \(\hat{\mu}_{t,a}\) should be close to \(\mu_a\) if \(n_{t,a}\) is large. This is the same "averages of many samples settle near the truth" principle that made test error estimable in <a href="04-generalization.html">Chapter 4</a>; here it has a twist with teeth: <em>you</em> control each \(n_{t,a}\) through your choices. Estimates only sharpen for arms you spend rounds on.</p>
+
+<p>A quick expected-value sanity check of what's at stake: with \(\mu_1 = 0.6\), \(\mu_2 = 0.5\), and \(T = 100\), always playing arm 1 earns \(100 \times 0.6 = 60\) in expectation; always playing arm 2 earns \(50\). An algorithm stuck on the wrong arm leaves about 10 units of reward on the table — and the loss scales linearly with \(T\). The whole game is to make regret grow much more <em>slowly</em> than \(T\), so the average regret per round shrinks toward zero as you play longer.</p>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Why do we compare against the best fixed arm rather than just reporting total reward?</summary><p>Total reward has no meaningful absolute scale — it confounds the algorithm's skill with the environment's generosity. The benchmark normalizes for the environment: regret measures only the part of the shortfall that better decisions could have avoided. (And we use the best <em>fixed</em> arm, not the per-round oracle, because the fixed benchmark is the one that's achievable to approach under bandit feedback.)</p></details>
+<details><summary>In the Section 2 table, what is the regret of the strategy "play arm 2 every round"?</summary><p>Arm 2's fixed total is 2, the benchmark is arm 1's total of 3, so regret \(= 3 - 2 = 1\). Note the strategy's regret is computed from the same realized table — regret is a hindsight quantity.</p></details>
+<details><summary>Why does bandit feedback make this fundamentally harder than supervised learning?</summary><p>In supervised learning the data reveals the correct answer regardless of what you predicted (full feedback). Under bandit feedback you only see the consequence of the action taken; information about other arms costs you rounds to acquire. Learning and earning compete for the same budget of pulls — which is exactly the exploration–exploitation dilemma of the next section.</p></details>
+</div>
+
+<h2>4. Why pure exploitation fails: the greedy trap</h2>
+
+<p>The most natural algorithm trusts the empirical means completely. Call it <strong>Greedy</strong>:</p>
+
+<ol>
+<li>Pick each arm once in the first \(K\) rounds (so every empirical mean is defined).</li>
+<li>For \(t = K+1, \dots, T\): pick \(a_t = \operatorname*{argmax}_a \hat{\mu}_{t-1,a}\).</li>
+</ol>
+
+<p>This is <em>exploitation only</em>: always harvest the arm that currently looks best. What could go wrong? A tiny worked failure case answers — with the probability arithmetic spelled out.</p>
+
+<div class="box example"><div class="box-title">Worked example — the greedy failure case</div>
+<p>Let \(K = 2\), \(\mu_1 = 0.6\), \(\mu_2 = 0.5\), so arm 1 is genuinely better. Run Greedy:</p>
+<ul>
+<li><strong>Round 1:</strong> pull arm 1; suppose it pays \(0\). This happens with probability \(1 - 0.6 = 0.4\).</li>
+<li><strong>Round 2:</strong> pull arm 2; suppose it pays \(1\). This happens with probability \(0.5\).</li>
+</ul>
+<p>This joint outcome happens with decent probability — work it out: \(0.4 \times 0.5 = 0.2\), a one-in-five chance. Now \(\hat{\mu}_{2,1} = 0\) and \(\hat{\mu}_{2,2} = 1\), so Greedy pulls arm 2 at round 3. And here is the trap: <strong>the algorithm will never pick arm 1 again.</strong> Arm 1's empirical mean is frozen at \(0\) (it gets no new pulls), while arm 2's empirical mean — having banked at least one reward of 1 — always satisfies \(\hat{\mu}_{t,2} \ge 1/n_{t,2} \gt 0 = \hat{\mu}_{t,1}\). Exploitation keeps reinforcing arm 2 forever.</p>
+<p>The damage compounds: locked onto arm 2, the learner gives up \(\mu_1 - \mu_2 = 0.1\) expected reward <em>every round</em>. From this one event alone, expected regret is at least about \(0.2 \times 0.1 \times (T - 2) \approx 0.02\,T\) — it grows <em>linearly</em> with the horizon. Playing longer never fixes it, because the algorithm has stopped gathering the only evidence that could change its mind.</p>
+</div>
+
+<div class="box intuition"><div class="box-title">Intuition</div>
+<p>This is the dilemma every bandit algorithm must resolve — the <strong>exploitation vs. exploration trade-off</strong>: exploit the arms we think are good, but explore all arms often enough to figure out which one actually <em>is</em> good. Every round poses the same question: <em>"do I explore or exploit? and how?"</em> Greedy answers "always exploit" and pays linear regret for it. Three progressively smarter answers fill the rest of this chapter.</p>
+</div>
+
+<h2>5. Two simple fixes: explore-then-exploit and ε-greedy</h2>
+
+<h3>5.1 Way 1: Explore-then-Exploit</h3>
+
+<p>The bluntest fix: separate the two activities in time. The algorithm takes a parameter \(T_0 \in [T]\):</p>
+
+<ol>
+<li><strong>Exploration phase:</strong> for the first \(T_0\) rounds, pull each arm \(T_0 / K\) times.</li>
+<li><strong>Exploitation phase:</strong> for the remaining \(T - T_0\) rounds, stick with the empirically best arm, \(\operatorname*{argmax}_a \hat{\mu}_{T_0, a}\).</li>
+</ol>
+
+<p>\(T_0\) is the dial that trades exploration against exploitation, and choosing it is genuinely uncomfortable.</p>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>Take \(T = 1000\), \(K = 2\), \(\mu_1 = 0.6\), \(\mu_2 = 0.5\) again, and consider two settings of \(T_0\).</p>
+<p><strong>\(T_0 = 20\)</strong> (10 pulls per arm): the exploration phase costs only about \(10 \times 0.1 = 1\) unit of expected reward versus playing arm 1 throughout. But 10 pulls is a terrible sample: the standard deviation of an average of 10 coin-like pulls is about \(\sqrt{0.25/10} \approx 0.16\) — bigger than the \(0.1\) gap you're trying to detect. There's a substantial chance \(\hat{\mu}_{T_0,2} \gt \hat{\mu}_{T_0,1}\), and then you commit to the wrong arm for 980 rounds, an expected loss of \(980 \times 0.1 = 98\).</p>
+<p><strong>\(T_0 = 400\)</strong> (200 pulls per arm): now the estimates are sharp and you'll almost surely identify arm 1 — but you guaranteed-spent 200 pulls on the worse arm, about \(200 \times 0.1 = 20\) units of expected regret, before exploiting at all.</p>
+<p>Small \(T_0\) risks a catastrophic wrong commitment; large \(T_0\) locks in waste. The "right" \(T_0\) depends on \(T\), \(K\), and the unknown gap \(\mu_1 - \mu_2\) — which you don't know.</p>
+</div>
+
+<p>Three issues stand out, all visible in the example: (1) it's not clear how to tune the hyperparameter \(T_0\); (2) during exploration, even an arm that is <em>clearly worse</em> after a few pulls still gets its full quota of \(T_0/K\) pulls — pure waste; and (3) the scheme clearly won't work if the environment is <strong>changing</strong>, because all learning is frozen after round \(T_0\).</p>
+
+<h3>5.2 Way 2: ε-Greedy</h3>
+
+<p>Instead of separating exploration in time, interleave it randomly. The algorithm: pull each arm once in the first \(K\) rounds; then for \(t = K+1, \dots, T\):</p>
+
+<ul>
+<li>with probability \(\epsilon\), <strong>explore</strong>: pick an arm uniformly at random;</li>
+<li>with probability \(1 - \epsilon\), <strong>exploit</strong>: pick \(a_t = \operatorname*{argmax}_a \hat{\mu}_{t-1,a}\).</li>
+</ul>
+
+<p>The verdict — pros: it is always both exploring and exploiting, the idea transfers to many other problems, and it's usually the first thing to try. Cons: you still need to tune \(\epsilon\), and the exploration is <strong>uniform</strong> — when it explores, it is just as likely to re-test an arm that has looked terrible for hundreds of rounds as the close runner-up it should be disambiguating. Which raises the natural question: <em>is there a more adaptive way to explore?</em></p>
+
+<p>A back-of-envelope computation shows the cost of never adapting: with \(K = 2\) and a fixed \(\epsilon = 0.1\), every round has probability \(\epsilon / 2 = 0.05\) of pulling the worse arm purely by exploration, costing \(0.05 \times 0.1 = 0.005\) expected regret per round — so at least \(0.005\,T\) over the horizon. Still linear in \(T\): better constants than Greedy's trap, but uniform-forever exploration never stops paying the tax.</p>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>What exactly does \(T_0\) control in Explore-then-Exploit, and what goes wrong at each extreme?</summary><p>\(T_0\) is the length of the pure-exploration phase — the exploration/exploitation dial. Too small: empirical means are noisy (std \(\approx 0.16\) after 10 pulls vs. a gap of 0.1 in our example) and you risk committing to the wrong arm for all remaining rounds. Too large: you knowingly burn \(T_0/K\) pulls per bad arm before earning. And whatever you choose, the algorithm stops learning after \(T_0\), so a changing environment defeats it entirely.</p></details>
+<details><summary>Why does ε-greedy with a fixed ε have regret that keeps growing linearly, even after it has clearly identified the best arm?</summary><p>The exploration probability never decays, and when exploring it picks uniformly — so every round it throws away an \(\epsilon \cdot \frac{K-1}{K}\) chance (times the mean gap) on arms it already knows are worse. The waste per round is constant, so total regret grows proportionally to \(T\).</p></details>
+<details><summary>What single weakness do Explore-then-Exploit and ε-greedy share?</summary><p>Both explore <em>uniformly</em>, ignoring the evidence collected so far: an obviously bad arm gets the same exploration budget as a promising one. Neither lets the data shape <em>where</em> exploration goes — which is precisely what UCB fixes.</p></details>
+</div>
+
+<h2>6. UCB: optimism in the face of uncertainty</h2>
+
+<p>The third answer is the one with a theory behind it: the <strong>Upper Confidence Bound (UCB)</strong> algorithm. There are no phases and no exploration coin-flip. For every round \(t = 1, \dots, T\), simply pick</p>
+
+$$
+a_t = \operatorname*{argmax}_{a \in [K]} \text{UCB}_{t,a}.
+$$
+
+<div class="box mathbox"><div class="box-title">The math</div>
+$$
+\text{UCB}_{t,a} \;=\; \underbrace{\hat{\mu}_{t-1,a}}_{\text{exploitation}} \;+\; \underbrace{2\sqrt{\frac{\ln t}{n_{t-1,a}}}}_{\text{exploration bonus}}
+$$
+<p>Every symbol: \(\hat{\mu}_{t-1,a}\) is arm \(a\)'s empirical mean reward over all its pulls before round \(t\); \(n_{t-1,a}\) is the number of times arm \(a\) has been pulled before round \(t\); \(\ln t\) is the natural log of the current round number; and the constant 2 calibrates the confidence width. Read both terms this way: the first is the estimate of rewards — initialize all to be 1 — and for the second, if \(n_{t-1,a}\) is small, then \(\text{UCB}_{t,a}\) is large. The first term says <em>exploit what looks good</em>; the bonus says <em>be generous to what you barely know</em>.</p>
+<p>About that initialization note: at \(t=1\) no arm has been pulled, so \(n_{0,a} = 0\) and the formula isn't even defined. Starting every estimate at 1 — the largest possible Bernoulli reward — is maximal optimism about untried arms, and it forces the algorithm to try each arm before it can dismiss any. (Pulling each arm once up front achieves the same thing.)</p>
+</div>
+
+<p>Read the formula as a self-balancing argument between the two pressures of the explore–exploit trade-off. An arm that has been pulled rarely has a large bonus, so it gets explored — but <em>adaptively</em>: an arm with many pulls and a low mean has a small bonus <em>and</em> a small first term, so UCB stops wasting rounds on it, which is exactly what ε-greedy's uniform exploration failed to do. Meanwhile \(\ln t\) creeps upward as the game goes on, so a long-neglected arm's index slowly rises (its \(n_{t-1,a}\) is frozen while \(\ln t\) grows) until it earns a re-check — no arm is ever permanently written off on a small sample, which is precisely the mistake that doomed Greedy. And note what's <em>missing</em>: there is no \(T_0\), no \(\epsilon\). UCB is <strong>parameter-free</strong>, and it enjoys <em>optimal regret</em>.</p>
+
+<p>One honest caveat: we state that regret claim without deriving it — no regret bound is proven here, and the proof (a concentration argument applied carefully across all arms and rounds, building on the earlier fact that "\(\hat{\mu}_{t,a}\) is close to \(\mu_a\) when \(n_{t,a}\) is large") is beyond our scope here. What we can pin down is the fact that gives the algorithm its name: one can prove that <strong>with high probability, \(\mu_a \le \text{UCB}_{t,a}\)</strong> — the index really is an upper confidence bound on the true mean. Take the optimality on faith for now; see Going deeper if you want the full theory.</p>
+
+<div class="box intuition"><div class="box-title">Intuition</div>
+<p>The design principle has a name: <strong>"optimism in the face of uncertainty."</strong> The true environment — which arm is best — is unknown because of randomness (the <em>uncertainty</em>). So maintain an upper bound, an optimistic guess, on the expected reward of each arm, and act as if your optimistic guess were true: pick the arm whose upper bound is highest (the <em>optimism</em>). If the optimism was justified, you earn well. If it wasn't, the pull you spent shrinks that arm's confidence interval, and the illusion deflates on its own. Either you win or you learn. This principle powers many other bandit problems beyond this simple setting.</p>
+</div>
+
+<figure>
+<svg viewBox="0 0 560 270" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="arr2" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<line x1="60" y1="225" x2="530" y2="225" stroke="#555" stroke-width="1.5" marker-end="url(#arr2)"/>
+<line x1="60" y1="225" x2="60" y2="25" stroke="#555" stroke-width="1.5" marker-end="url(#arr2)"/>
+<text x="16" y="60" font-size="13" fill="#333" transform="rotate(-90 24 120)">estimated reward</text>
+<line x1="52" y1="40" x2="60" y2="40" stroke="#555" stroke-width="1.5"/>
+<text x="34" y="44" font-size="12" fill="#666">1.0</text>
+<line x1="52" y1="210" x2="60" y2="210" stroke="#555" stroke-width="1.5"/>
+<text x="34" y="214" font-size="12" fill="#666">0.0</text>
+<line x1="160" y1="108" x2="160" y2="88" stroke="#888" stroke-width="2"/>
+<line x1="150" y1="88" x2="170" y2="88" stroke="#888" stroke-width="2"/>
+<circle cx="160" cy="108" r="5" fill="#f4f1ea" stroke="#888" stroke-width="2"/>
+<text x="160" y="245" font-size="13" text-anchor="middle" fill="#333">Arm 1 · many pulls</text>
+<text x="160" y="262" font-size="12" text-anchor="middle" fill="#777">high mean, small bonus</text>
+<line x1="330" y1="125" x2="330" y2="54" stroke="#0f766e" stroke-width="2.5"/>
+<line x1="318" y1="54" x2="342" y2="54" stroke="#0f766e" stroke-width="2.5"/>
+<circle cx="330" cy="125" r="5" fill="#d9f2ee" stroke="#0f766e" stroke-width="2"/>
+<text x="330" y="245" font-size="13" text-anchor="middle" fill="#0f766e">Arm 2 · few pulls</text>
+<text x="330" y="262" font-size="12" text-anchor="middle" fill="#0f766e">lower mean, big bonus → pulled</text>
+<text x="330" y="40" font-size="13" text-anchor="middle" fill="#0f766e">highest UCB</text>
+<line x1="470" y1="150" x2="470" y2="108" stroke="#888" stroke-width="2"/>
+<line x1="460" y1="108" x2="480" y2="108" stroke="#888" stroke-width="2"/>
+<circle cx="470" cy="150" r="5" fill="#f4f1ea" stroke="#888" stroke-width="2"/>
+<text x="470" y="245" font-size="13" text-anchor="middle" fill="#333">Arm 3 · some pulls</text>
+<text x="470" y="262" font-size="12" text-anchor="middle" fill="#777">low mean, modest bonus</text>
+</svg>
+<figcaption>Figure 2 — Optimism in the face of uncertainty. Dots are empirical means \(\hat\mu\); the whisker above each dot is the exploration bonus, large for rarely pulled arms. UCB pulls the arm whose <em>upper end</em> is highest — here arm 2, despite arm 1's better empirical mean — because arm 2's small sample leaves the most room for it to secretly be the best.</figcaption>
+</figure>
+
+<div class="box example"><div class="box-title">Worked example — a UCB computation</div>
+<p>This is exam2-practice §1 Q12 — and since it ships with no answer key, treat this as your reference solution. Arm 1 has been pulled 6 times with 3 rewards; arm 2 has been pulled 3 times with 2 rewards. Which arm does UCB pull in the next round?</p>
+<p>Nine pulls have happened, so the next round is \(t = 10\). Empirical means: \(\hat{\mu}_1 = 3/6 = 0.5\) and \(\hat{\mu}_2 = 2/3 \approx 0.667\). With \(\ln 10 \approx 2.303\):</p>
+$$
+\text{UCB}_{10,1} = 0.5 + 2\sqrt{\tfrac{2.303}{6}} \approx 0.5 + 2(0.619) \approx 1.74,
+\qquad
+\text{UCB}_{10,2} = 0.667 + 2\sqrt{\tfrac{2.303}{3}} \approx 0.667 + 2(0.876) \approx 2.42.
+$$
+<p>\(\text{UCB}_{10,2} \gt \text{UCB}_{10,1}\): <strong>pull arm 2</strong>. Notice the comparison is robust — arm 2 wins on <em>both</em> terms (higher empirical mean <em>and</em> bigger bonus, since \(n_2 = 3 \lt 6 = n_1\)), so the conclusion doesn't depend on the exact round-counting convention. On a multiple-choice question, spotting "both terms favor the same arm" saves you the square roots.</p>
+<p>To see the two terms genuinely fight, change the numbers: arm 1 pulled 100 times with 60 rewards (\(\hat\mu_1 = 0.6\)), arm 2 pulled 10 times with 5 rewards (\(\hat\mu_2 = 0.5\)), next round \(t = 111\), \(\ln 111 \approx 4.71\). Then \(\text{UCB}_1 = 0.6 + 2\sqrt{4.71/100} \approx 0.6 + 0.43 = 1.03\) but \(\text{UCB}_2 = 0.5 + 2\sqrt{4.71/10} \approx 0.5 + 1.37 = 1.87\). UCB pulls the arm with the <em>worse</em> empirical mean, because ten pulls of evidence is not enough to rule out that arm 2 is secretly better. That is optimism doing its job.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>In the UCB formula, which term drives exploration, and what makes it grow or shrink?</summary><p>The bonus \(2\sqrt{\ln t / n_{t-1,a}}\). It shrinks as the arm accumulates pulls (\(n_{t-1,a}\) in the denominator: more data ⇒ tighter confidence) and grows slowly over time through \(\ln t\) (a neglected arm's count is frozen while \(\ln t\) rises, so it eventually demands a re-check). The empirical-mean term is the exploitation half.</p></details>
+<details><summary>Why is UCB's exploration called "adaptive," in contrast to ε-greedy's?</summary><p>ε-greedy explores uniformly at random — a hopeless arm and a near-best arm get equal exploration. UCB's exploration is steered by the data: an arm with many pulls and a low mean has both a small bonus and a small mean, so its index sinks and it stops being chosen, while exploration concentrates on arms whose intervals still overlap the leader's. And UCB needs no tuned parameter at all — it is parameter-free, with (asserted) optimal regret.</p></details>
+<details><summary>What can we actually prove about UCB, and what do we merely assert?</summary><p>We can establish that with high probability \(\mu_a \le \text{UCB}_{t,a}\) — the index is a genuine upper bound on the true mean, which justifies the name and the optimism principle. The claim that UCB "enjoys optimal regret" is asserted here without derivation; the full regret bound is left to Going deeper.</p></details>
+<p>Practice: exam2-practice §1 Q12.</p>
+</div>
+
+<h2>7. What bandits leave out: state</h2>
+
+<p>We close the bandit unit by being honest about the model's limits: MAB is among the <em>simplest</em> decision-making problems with limited feedback, and what it fails to capture is the <strong>state</strong> of the learning agent. In the bandit world, every round is a fresh casino: the arms' reward distributions don't care what you did before. But in an Atari game — a canonical example — after one move the agent is in a <em>different state</em>, where each action may have completely different rewards. Your actions change the world you act in next.</p>
+
+<figure>
+<svg viewBox="0 0 620 250" xmlns="http://www.w3.org/2000/svg">
+<defs><marker id="arr3" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<text x="150" y="24" font-size="14" text-anchor="middle" fill="#333">Multi-armed bandit</text>
+<rect x="80" y="42" width="140" height="40" fill="#d9f2ee" stroke="#0f766e" rx="6"/>
+<text x="150" y="67" font-size="13" text-anchor="middle" fill="#0f766e">Agent</text>
+<rect x="80" y="172" width="140" height="40" fill="#f4f1ea" stroke="#999" rx="6"/>
+<text x="150" y="197" font-size="13" text-anchor="middle" fill="#333">Environment</text>
+<line x1="232" y1="82" x2="232" y2="168" stroke="#555" stroke-width="1.5" marker-end="url(#arr3)"/>
+<text x="242" y="130" font-size="13" fill="#333">action</text>
+<line x1="68" y1="172" x2="68" y2="86" stroke="#555" stroke-width="1.5" marker-end="url(#arr3)"/>
+<text x="14" y="130" font-size="13" fill="#333">reward</text>
+<text x="460" y="24" font-size="14" text-anchor="middle" fill="#333">Full reinforcement learning</text>
+<rect x="390" y="42" width="140" height="40" fill="#d9f2ee" stroke="#0f766e" rx="6"/>
+<text x="460" y="67" font-size="13" text-anchor="middle" fill="#0f766e">Agent</text>
+<rect x="390" y="172" width="140" height="40" fill="#f4f1ea" stroke="#999" rx="6"/>
+<text x="460" y="197" font-size="13" text-anchor="middle" fill="#333">Environment</text>
+<line x1="542" y1="82" x2="542" y2="168" stroke="#555" stroke-width="1.5" marker-end="url(#arr3)"/>
+<text x="552" y="130" font-size="13" fill="#333">action</text>
+<line x1="378" y1="172" x2="378" y2="86" stroke="#555" stroke-width="1.5" marker-end="url(#arr3)"/>
+<text x="324" y="130" font-size="13" fill="#333">reward</text>
+<line x1="352" y1="172" x2="352" y2="86" stroke="#b91c1c" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arr3)"/>
+<text x="296" y="110" font-size="13" fill="#b91c1c">state</text>
+</svg>
+<figcaption>Figure 3 — Two agent–environment loops. Left: the bandit loop — the agent acts, the environment returns only a reward. Right: full reinforcement learning adds the red arrow — the environment also reports a <em>state</em>, and the agent's actions move it between states with different reward structures.</figcaption>
+</figure>
+
+<p>Once state enters, you need machinery this chapter doesn't build: a way to value not just the immediate reward of an action but the future states it leads to. We stop exactly here — there are no Markov decision processes, no value functions, and no Q-learning in this chapter; we simply note that many other RL techniques and models handle this and move on (the trustworthy-ML thread is picked up in <a href="22-risks-safety.html">Chapter 22</a>). If you want the stateful story, the free Stanford CS229 lecture notes in Going deeper cover reinforcement learning properly. Two ideas transfer directly when you get there: the explore/exploit dilemma never goes away, and optimism in the face of uncertainty remains a workhorse design principle — recall that AlphaGo, a deeply stateful system, contains a bandit algorithm as one of its components.</p>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p><strong>Bandits run much of the modern web.</strong> The headline examples are concrete: Netflix employs a bandit-algorithm variant for recommendations, and AlphaGo contains one as a component. Every "which thumbnail / headline / ad / ranking do I show this user?" system is arms plus click feedback, and the A/B-testing infrastructure at any large tech company is this chapter in production. <strong>For practice:</strong> exam2-practice §1 Q12 is the UCB computation worked above, and quiz2 Q6.2(b) is a system-design question whose intended answer is "use bandits / online learning" — be ready to justify it with regret and bandit feedback, not just name-drop. <strong>For the LLM era:</strong> the deepest idea here — learning from feedback on the action you actually took, with no label for the actions you didn't — is the conceptual ancestor of RLHF, where a model is tuned on reward signals attached to the responses it actually generated. When <a href="16-transformers-pretraining.html">Chapter 16</a> reaches post-training, you'll recognize this chapter's feedback loop wearing a much larger model.</p>
+</div>
+
+<h2>Summary</h2>
+
+<ul>
+<li><strong>Online decision making</strong> replaces the fixed-dataset pipeline with a loop — decide, receive feedback, repeat — covering recommendations, ad serving, A/B testing, games, and robotics.</li>
+<li>The <strong>multi-armed bandit</strong>: \(K\) arms; each round the environment sets rewards \(r_{t,1},\dots,r_{t,K}\), the learner picks \(a_t\), and observes <strong>only</strong> \(r_{t,a_t}\) — <strong>bandit feedback</strong>. Counterfactual rewards are never revealed.</li>
+<li><strong>Regret</strong> \(= \max_{a} \sum_t r_{t,a} - \sum_t r_{t,a_t}\): the gap to the best <em>fixed</em> arm in hindsight (not the per-round oracle). In plain English: "how much do I regret not sticking with the best fixed arm in hindsight?"</li>
+<li>The environment: each arm pays i.i.d. \(\text{Ber}(\mu_a)\); empirical means \(\hat\mu_{t,a}\) concentrate around \(\mu_a\) as the pull count \(n_{t,a}\) grows — but only you can grow it. The task: find \(\operatorname*{argmax}_a \mu_a\) quickly.</li>
+<li><strong>Greedy fails</strong>: with \(\mu_1 = 0.6, \mu_2 = 0.5\), the sequence "arm 1 pays 0, arm 2 pays 1" has probability \(0.4 \times 0.5 = 0.2\), after which arm 1 is never pulled again and regret grows linearly in \(T\).</li>
+<li><strong>Explore-then-Exploit</strong> (explore \(T_0\) rounds, commit) suffers from untunable \(T_0\), wasted pulls on clearly-bad arms, and total failure in changing environments. <strong>ε-greedy</strong> (explore with probability \(\epsilon\), else exploit) is the usual first thing to try but explores uniformly forever.</li>
+<li><strong>UCB</strong> picks \(\operatorname*{argmax}_a \hat\mu_{t-1,a} + 2\sqrt{\ln t / n_{t-1,a}}\): exploitation term plus an exploration bonus that is large for under-sampled arms. It is parameter-free, satisfies \(\mu_a \le \text{UCB}_{t,a}\) with high probability, and achieves optimal regret (asserted here without proof). Principle: <strong>optimism in the face of uncertainty</strong>.</li>
+<li>Bandits have no <strong>state</strong>: full RL adds it (the agent's actions change the environment it faces next), and this chapter stops before MDPs and Q-learning — see Going deeper for the continuation.</li>
+</ul>
+
+<div class="checkpoint"><div class="box-title">Check your understanding — chapter capstone</div>
+<details><summary>A friend says: "Exploration is overrated — pull each arm once, then go greedy; over enough rounds it'll sort itself out." Refute this with the numbers.</summary><p>With \(\mu_1 = 0.6, \mu_2 = 0.5\), the event "arm 1 pays 0, then arm 2 pays 1" has probability \(0.4 \times 0.5 = 0.2\). After it, \(\hat\mu_1 = 0\) is frozen forever (arm 1 gets no more pulls) while \(\hat\mu_2 \ge 1/n \gt 0\) always, so greedy never revisits arm 1. More rounds make it <em>worse</em>, not better: the per-round expected loss of 0.1 accumulates linearly, giving expected regret on the order of \(0.02\,T\) from this event alone. Time cannot fix a policy that has stopped collecting the relevant evidence.</p></details>
+<details><summary>Rank Greedy, Explore-then-Exploit, ε-greedy, and UCB by how adaptively they explore, and say what mechanism makes the most adaptive one work.</summary><p>Greedy: no exploration at all. Explore-then-Exploit: exploration is uniform and confined to a fixed window, blind to evidence. ε-greedy: exploration happens forever but remains uniform across arms. UCB: exploration is targeted by the data itself — the bonus \(2\sqrt{\ln t / n_{t-1,a}}\) channels pulls toward arms with few samples, while well-sampled bad arms (low mean, small bonus) drop out of contention; \(\ln t\) ensures no arm is abandoned permanently on thin evidence. Bonus: UCB is also the only one with no hyperparameter to tune.</p></details>
+<details><summary>Classify these two problems as "bandit is a reasonable model" vs. "needs full RL," and justify: (a) choosing which news story to feature for each arriving user; (b) playing an Atari game.</summary><p>(a) is bandit-shaped: each round (user arrival) is roughly independent, each story is an arm, the click is the reward, and your choice now doesn't reshape the next round's problem — this is the canonical recommendation-system framing. (b) needs full RL, and it's the canonical example of why: after a move, the agent is in a different game state where the rewards of each action differ — the missing red "state" arrow in Figure 3. A bandit model would wrongly treat every frame as the same casino.</p></details>
+<p>Practice: exam2-practice §1 Q12 (UCB computation — worked in Section 6); quiz2 Q6.2(b) (recommend bandits/online learning for the self-improving retail-placement system). Neither comes with an answer key, so check yourself against this chapter's worked examples.</p>
+</div>
+
+<h2>Going deeper</h2>
+
+<ul>
+<li><strong><a href="https://cs229.stanford.edu/main_notes.pdf">Stanford CS229 lecture notes</a></strong> (Ng &amp; Ma) — a free 200+ page PDF with rigorous-but-readable derivations of nearly everything in Part I, and its coverage extends to reinforcement learning — the natural next read where this chapter stops, picking up the stateful story this chapter's last section could only sketch.</li>
+<li><strong><a href="https://probml.github.io/pml-book/">Murphy, <em>Probabilistic Machine Learning</em> (2 vols., free drafts)</a></strong> — the encyclopedic modern reference; volume 2 targets research-level topics. Use it as a lookup when you want the full probabilistic machinery behind decision-making methods rather than a cover-to-cover read.</li>
+<li><strong><a href="https://mml-book.github.io/">Deisenroth, Faisal &amp; Ong, <em>Mathematics for Machine Learning</em></a></strong> — if the probability in this chapter (expectations of Bernoulli variables, why averages concentrate, the \(\sqrt{0.25/n}\) standard-deviation arithmetic) felt shaky, its probability chapter is the targeted fix.</li>
+</ul>
+
+<p>This closes Part I. You now own the classical ML toolkit — models, optimization, generalization, ensembles, unsupervised structure, and decisions under uncertainty. Part II turns all of it loose on language: <a href="11-nlp-text-classification.html">Chapter 11</a> begins Part II's material with NLP and text classification, where the very first models will be old friends from <a href="03-linear-classification.html">Chapter 3</a> wearing word-count features.</p>
+
+</div>
+</main>
+<script>window.ROOT='../';</script>
+<script src="../assets/nav.js"></script>
+</body>
+</html>

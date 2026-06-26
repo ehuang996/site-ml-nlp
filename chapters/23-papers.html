@@ -1,0 +1,713 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>23 · Annotated Papers &amp; Resources — Zero to Hero: ML &amp; NLP</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+  onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'\\(',right:'\\)',display:false}]});"></script>
+</head>
+<body>
+<main>
+<div class="content">
+
+<h1>Annotated Papers &amp; Resources</h1>
+<p class="chapter-meta">Reference · a shelf, not a read — budget ~20 min for the front matter, then return as needed · What this chapter assumes: nothing — this is the bibliography behind every other chapter, so you can land here from anywhere · What you'll be able to do after: find the primary source for any claim made on this site, know which of ~170 verified papers to actually read (and in what order), and own a complete, genuinely free textbook shelf for ML and NLP.</p>
+
+<p>Every chapter on this site cites papers in passing. This chapter collects all of them — every paper whose title, authors, and link were verified against the original source — into one annotated bibliography, organized to mirror the site itself. Three warnings before you dive in. First, <strong>nobody reads all of these</strong>; the point of a bibliography is to make the right paper findable at the moment you need it, which is why each entry says not just what the paper showed but why it matters. Second, the links are deliberately boring: arXiv abstract pages, ACL Anthology entries, publisher DOIs, and a couple of canonical PDFs (GPT-1 and GPT-2 famously never got arXiv IDs — they live as OpenAI PDFs). Third, the chapters of this site are the better entry point for most of these ideas: each one digests the core papers into teachable form and walks the math (the relevant chapter is linked from every section header below). Come here when you want the primary source.</p>
+
+<h2>1. How to read a paper</h2>
+
+<p>A research paper is not a textbook chapter, and reading it like one — front to back, every equation — is the single most common way new grad students waste a week. The classic advice is the <strong>three-pass method</strong>, and it is worth internalizing before you touch anything below. <strong>Pass one (5–10 minutes):</strong> read the title, abstract, introduction, section headings, and conclusion; look at the figures; decide what category of paper this is and whether you need passes two and three at all. After pass one you should be able to answer: what problem, what claim, what evidence. <strong>Pass two (about an hour):</strong> read the whole paper but skip proofs and implementation minutiae; study every figure and table carefully (in empirical ML, the tables <em>are</em> the paper); note every reference you didn't recognize — those are your reading list. <strong>Pass three (several hours, rare):</strong> virtually re-implement the paper — re-derive the math, question every assumption, imagine how you would have run the experiments. You do pass three only for papers that are load-bearing for your own work or your exam.</p>
+
+<div class="box intuition"><div class="box-title">Intuition</div>
+<p>For the papers below, pass one is almost always enough — that's what the annotations are for. A useful heuristic for this bibliography: read at pass-two depth anything in the twelve-paper list of Section 2, anything your current chapter of this site marks as a Key paper, and anything you are about to build on in a project. Everything else, skim and shelve. Old papers (the perceptron, Viterbi, Pearson's PCA) are usually better learned from a modern textbook treatment — several entries below say exactly that and point you to the right one.</p>
+</div>
+
+<h2>2. If you only read 12 papers</h2>
+
+<p>Ordered for a student building general ML/NLP fluency from the ground up — each one permanently upgrades a mental model, and together they trace the arc of this entire site, from <a href="01-learning-problem.html">Chapter 1</a> to <a href="22-risks-safety.html">Chapter 22</a>:</p>
+
+<ol>
+<li><strong>Random Forests</strong> (Breiman, 2001) — <a href="https://link.springer.com/article/10.1023/A:1010933404324">Springer</a>. The most readable of the great classical papers: variance reduction, decorrelation, out-of-bag error, and feature importance in one shot (<a href="06-trees-ensembles.html">Chapter 6</a>).</li>
+<li><strong>Reconciling Modern Machine-Learning Practice and the Classical Bias–Variance Trade-off</strong> (Belkin et al., 2018) — <a href="https://arxiv.org/abs/1812.11118">arXiv</a>. Short, readable, and it rewrites the generalization story you learned in <a href="04-generalization.html">Chapter 4</a>: test error can descend <em>twice</em>.</li>
+<li><strong>Adam: A Method for Stochastic Optimization</strong> (Kingma &amp; Ba, 2014) — <a href="https://arxiv.org/abs/1412.6980">arXiv</a>. You will use this optimizer every working day; moment estimates and bias correction are required literacy (<a href="08-training-in-practice.html">Chapter 8</a>).</li>
+<li><strong>Deep Residual Learning for Image Recognition</strong> (He et al., 2015) — <a href="https://arxiv.org/abs/1512.03385">arXiv</a>. The skip connection — arguably the most influential architectural idea ever, and it is inside every transformer block.</li>
+<li><strong>Distributed Representations of Words and Phrases and their Compositionality</strong> (Mikolov et al., 2013) — <a href="https://arxiv.org/abs/1310.4546">arXiv</a>. The word2vec everyone actually uses; meaning becomes geometry (<a href="12-word-vectors.html">Chapter 12</a>).</li>
+<li><strong>Neural Machine Translation by Jointly Learning to Align and Translate</strong> (Bahdanau et al., 2014) — <a href="https://arxiv.org/abs/1409.0473">arXiv</a>. Attention itself. Read it before the transformer paper so you understand <em>why</em> attention exists (<a href="15-seq2seq-attention.html">Chapter 15</a>).</li>
+<li><strong>Attention Is All You Need</strong> (Vaswani et al., 2017) — <a href="https://arxiv.org/abs/1706.03762">arXiv</a>. Drop the recurrence, keep the attention; the architecture under everything in Part III (<a href="16-transformers-pretraining.html">Chapter 16</a>).</li>
+<li><strong>BERT</strong> (Devlin et al., 2018) — <a href="https://arxiv.org/abs/1810.04805">arXiv</a>. Pretrain-then-fine-tune at full force; the most cited NLP paper of its era and still the mental model for encoder LMs.</li>
+<li><strong>Language Models are Few-Shot Learners</strong> (Brown et al., 2020) — <a href="https://arxiv.org/abs/2005.14165">arXiv</a>. GPT-3: scale plus in-context learning — the bridge to the present.</li>
+<li><strong>Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks</strong> (Lewis et al., 2020) — <a href="https://arxiv.org/abs/2005.11401">arXiv</a>. Named the dominant deployment pattern for LLM knowledge (<a href="18-retrieval-rag.html">Chapter 18</a>).</li>
+<li><strong>Judging LLM-as-a-Judge with MT-Bench and Chatbot Arena</strong> (Zheng et al., 2023) — <a href="https://arxiv.org/abs/2306.05685">arXiv</a>. The most load-bearing paper in modern evaluation: judge validation plus the bias taxonomy (<a href="17-evaluation.html">Chapter 17</a>).</li>
+<li><strong>On the Dangers of Stochastic Parrots</strong> (Bender, Gebru et al., 2021) — <a href="https://doi.org/10.1145/3442188.3445922">ACM FAccT</a>. The field-defining risks paper: data, scale, environment, and meaning-versus-form in one read (<a href="22-risks-safety.html">Chapter 22</a>).</li>
+</ol>
+
+<h2>3. Textbooks &amp; courses: the verified-free canon</h2>
+
+<p>This is the section to bookmark. Everything below is <strong>legitimately free</strong> — full PDFs released by the authors or publishers, not pirated copies — and every link was verified live when this bibliography was compiled (June 2026). Together they cover the entire site several times over, at every level of mathematical demand. The table tells you what each one teaches and, more importantly, <em>when to reach for it</em>.</p>
+
+<h3>3.1 Math and machine learning</h3>
+
+<table>
+<thead><tr><th>Resource</th><th>What it teaches</th><th>When to reach for it</th></tr></thead>
+<tbody>
+<tr><td><a href="https://www.3blue1brown.com/">3Blue1Brown</a> (Grant Sanderson)</td><td>Geometric intuition for linear algebra ("Essence of Linear Algebra"), calculus, and an animated neural-network/backprop series.</td><td><em>Before</em> formal study, or whenever PCA/SVD/eigen-anything feels like symbol-pushing. Builds the visual model everything else hangs on.</td></tr>
+<tr><td><a href="https://mml-book.github.io/">Mathematics for Machine Learning</a> (Deisenroth, Faisal &amp; Ong — free PDF, Cambridge UP 2020)</td><td>Exactly the prerequisite math: linear algebra, matrix decompositions, vector calculus, probability, optimization — each then applied to regression, PCA, GMMs, SVMs.</td><td>Before or alongside <a href="01-learning-problem.html">Chapter 1</a> if matrix calculus or eigendecompositions feel shaky; its four application chapters double as worked classical-ML case studies.</td></tr>
+<tr><td><a href="https://statquest.org/">StatQuest</a> (Josh Starmer)</td><td>Short, zero-prerequisite visual explanations: bias–variance, regularization, PCA, random forests, boosting (a famously good XGBoost series), neural nets.</td><td>First exposure and unstucking tool. Fifteen minutes here before the textbook treatment saves hours — but it is not a substitute for doing the math.</td></tr>
+<tr><td><a href="https://www.statlearning.com/">An Introduction to Statistical Learning</a> (James, Witten, Hastie, Tibshirani; + Taylor for Python — free PDFs, R and Python editions)</td><td>Gentle, intuition-first statistical learning: regression, classification, cross-validation, regularization, trees/forests/boosting, SVMs, unsupervised learning, with labs.</td><td>The best first <em>book</em> if CS229's math feels heavy. Use the Python edition's labs to learn the scikit-learn workflow at the same time.</td></tr>
+<tr><td><a href="https://cs229.stanford.edu/main_notes.pdf">Stanford CS229 lecture notes</a> (Ng &amp; Ma — free 200+ page PDF)</td><td>Rigorous-but-readable derivations of every classical algorithm: normal equations, GLMs, SVM duality, EM as ELBO ascent, deep learning, and a modern chapter on bias–variance <em>and double descent</em>.</td><td>Your primary spine for a serious pass through Part I. It is the closest free analogue to Part I's material, with the proofs written out.</td></tr>
+<tr><td><a href="https://hastie.su.domains/ElemStatLearn/">The Elements of Statistical Learning</a> (Hastie, Tibshirani &amp; Friedman — free PDF, 2nd ed., 12th printing 2017)</td><td>The graduate reference: linear methods in full, basis expansions, kernels, model assessment, boosting (by its inventors' colleagues), random forests, graphical models.</td><td>A reference, not a first read. Go here when ISLR leaves you wanting proofs — the boosting and bias–variance chapters are definitive companions to <a href="06-trees-ensembles.html">Chapter 6</a> and <a href="04-generalization.html">Chapter 4</a>.</td></tr>
+<tr><td><a href="https://www.microsoft.com/en-us/research/publication/pattern-recognition-machine-learning/">Bishop, Pattern Recognition and Machine Learning</a> (full 2006 PDF free from Microsoft, 738 pp., 431 exercises)</td><td>The Bayesian/probabilistic view: graphical models, EM derived properly, variational inference, kernel methods, mixture models.</td><td>After or alongside CS229 when you want the probabilistic unification — especially for the EM and GMM material of <a href="09-unsupervised.html">Chapter 9</a>. Heavier notation; rewards patience.</td></tr>
+<tr><td><a href="https://probml.github.io/pml-book/">Murphy, Probabilistic Machine Learning</a> (two volumes — free CC-licensed draft PDFs: <em>An Introduction</em> 2022, draft updated 2025; <em>Advanced Topics</em> 2023, draft updated 2025)</td><td>Encyclopedic modern coverage: everything PRML has plus deep learning, transformers, and diffusion, with JAX notebook code.</td><td>The modern reference that extends PRML. Volume 1 for foundational study, volume 2 for research-level topics. Use as a lookup, not cover-to-cover.</td></tr>
+<tr><td><a href="https://d2l.ai/">Dive into Deep Learning</a> (Zhang, Lipton, Li &amp; Smola — free executable notebooks in PyTorch/JAX/TensorFlow; adopted at ~500 universities)</td><td>Deep learning from linear regression up through CNNs, RNNs, attention and transformers, optimization (including Adam), batch norm, ResNets — every concept paired with runnable code.</td><td>The hands-on bridge from Part I to Parts II–III, once you can implement logistic regression yourself. It makes the "bridge papers" of Section 5 concrete.</td></tr>
+</tbody>
+</table>
+
+<p>A sensible path through the shelf, matching <a href="24-study-plan.html">Chapter 24</a>'s study plan: 3Blue1Brown + MML for the math → StatQuest + ISLR for intuition and a first formal pass → CS229 notes for derivations → ESL/PRML/Murphy as depth references → d2l.ai for the deep-learning bridge → the original papers below.</p>
+
+<h3>3.2 NLP</h3>
+
+<p>One book towers over this list. <a href="https://web.stanford.edu/~jurafsky/slp3/"><strong>Jurafsky &amp; Martin, <em>Speech and Language Processing</em>, 3rd edition draft</strong></a> is the single most important NLP textbook, free online, and actively maintained — the current release is January 6, 2026, with updated transformer figures. The January 2026 draft reorganized the book into two volumes, and the new structure is itself a map of the field (and of Parts II–III of this site):</p>
+
+<ul>
+<li><strong>Volume I: Large Language Models</strong> — Ch. 1 Introduction; 2 Words and Tokens; 3 N-gram LMs; 4 Logistic Regression and Text Classification; 5 Embeddings; 6 Neural Networks; 7 Large Language Models; 8 Transformers; 9 Post-training: Instruction Tuning, Alignment, and Test-Time Compute; 10 Masked Language Models; 11 IR and RAG; 12 Machine Translation; 13 RNNs and LSTMs; 14 Phonetics; 15 ASR; 16 TTS.</li>
+<li><strong>Volume II: Annotating Linguistic Structure</strong> — Ch. 17 Sequence Labeling for POS and NER; 18 CFGs and Constituency Parsing; 19 Dependency Parsing; 20 Information Extraction; 21 Semantic Role Labeling; 22 Sentiment/Affect Lexicons; 23 Coreference; 24 Discourse Coherence; 25 Conversation — plus appendices A–K (HMMs through dialogue systems).</li>
+</ul>
+
+<p>Note where things moved: HMMs and Viterbi (our <a href="13-sequence-labeling.html">Chapter 13</a>) now live in <strong>Appendix A</strong>, and beam search in <strong>Chapter 12</strong> (Machine Translation). When this site compresses a topic into a few paragraphs, SLP3 is almost always where the full treatment lives.</p>
+
+<table>
+<thead><tr><th>Resource</th><th>What it teaches</th><th>When to reach for it</th></tr></thead>
+<tbody>
+<tr><td><a href="https://github.com/jacobeisenstein/gt-nlp-class/blob/master/notes/eisenstein-nlp-notes.pdf">Eisenstein, <em>Introduction to Natural Language Processing</em></a> (free notes PDF; published version MIT Press 2019)</td><td>The more mathematical complement to SLP3: learning-theoretic treatment of classification, structured prediction, parsing, semantics.</td><td>When SLP3's explanation feels too gentle and you want the linear-algebra-forward derivation — especially for the CRF/structured-prediction material of <a href="13-sequence-labeling.html">Chapter 13</a>.</td></tr>
+<tr><td><a href="https://web.stanford.edu/class/cs224n/">Stanford CS224N: NLP with Deep Learning</a> (current offering Winter 2026; slides and notes public; full 2024 lecture videos free on YouTube)</td><td>Word vectors → RNNs → transformers → pretraining → post-training (RLHF, SFT, DPO) — the lecture-course version of Parts II–III.</td><td>When you want a second voice on anything in Chapters <a href="12-word-vectors.html">12</a>–<a href="16-transformers-pretraining.html">16</a>; it is the closest public mirror of this site's NLP arc.</td></tr>
+<tr><td><a href="https://huggingface.co/learn/nlp-course/chapter1/1">Hugging Face NLP/LLM Course</a> (free, 12 chapters)</td><td>Transformers-library basics (ch. 1–4), datasets/tokenizers and classic tasks (5–8), demos (9), advanced LLM topics including fine-tuning and reasoning models (10–12).</td><td>The best hands-on entry point: when you need working code for anything in Part III by tonight.</td></tr>
+</tbody>
+</table>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>This shelf is the difference between a skim and an education. The chapters here give you the exam-shaped skeleton; these books are where you go when a homework problem needs the full derivation (CS229 for the SVM dual of <a href="05-kernels-svm.html">Chapter 5</a>, Bishop ch. 9 for the EM of <a href="09-unsupervised.html">Chapter 9</a>), when research needs a precise definition (SLP3 for anything NLP), or when an interview asks you to explain gradient boosting from scratch (ESL ch. 10, then StatQuest to sanity-check your story). Every one of them is free, so the only scarce resource is your reading time — which is exactly what the rest of this chapter is designed to allocate.</p>
+</div>
+
+<h2>4. Classical machine learning</h2>
+
+<p>The papers behind Part I — the material of Chapters <a href="01-learning-problem.html">1</a>–<a href="10-bandits.html">10</a>. The arc: linear classifiers and their geometry, the theory of why generalization is possible at all (and its modern double-descent complication), ensembles, and unsupervised structure.</p>
+
+<div class="box paper"><div class="box-title">1958 · The perceptron</div>
+<p><strong>The Perceptron: A Probabilistic Model for Information Storage and Organization in the Brain</strong> (Rosenblatt, 1958) — <a href="https://doi.org/10.1037/h0042519">Psychological Review</a>. The founding document of learned classifiers: a linear threshold unit whose weights are adjusted by an error-correction rule, framed as a brain model. Its lasting contributions are the perceptron learning algorithm and the convergence theorem — the first generalization-adjacent guarantee in ML, and the starting point of <a href="03-linear-classification.html">Chapter 3</a>. Of historical interest; learn the algorithm from <a href="03-linear-classification.html">Chapter 3</a> or CS229 rather than the original.</p></div>
+
+<div class="box paper"><div class="box-title">1971 · VC theory</div>
+<p><strong>On the Uniform Convergence of Relative Frequencies of Events to Their Probabilities</strong> (Vapnik &amp; Chervonenkis, 1971) — <em>Theory of Probability and Its Applications</em> 16(2):264–280 (English translation; no free canonical link). The mathematical foundation of statistical learning theory: a uniform law of large numbers controlled by the growth function — hence VC dimension — which is what makes "train error ≈ test error" provable for finite-capacity classes (<a href="04-generalization.html">Chapter 4</a>). Read it via a modern learning-theory textbook treatment rather than the original translation.</p></div>
+
+<div class="box paper"><div class="box-title">1992 · Bias–variance</div>
+<p><strong>Neural Networks and the Bias/Variance Dilemma</strong> (Geman et al., 1992) — <a href="https://direct.mit.edu/neco/article/4/1/1/5624/Neural-Networks-and-the-Bias-Variance-Dilemma">Neural Computation</a>. The canonical ML statement of the decomposition expected error = bias² + variance + noise, analyzed for nonparametric estimators including neural nets. It framed two decades of "limit your model complexity" intuition — and its pessimism about large neural networks is exactly what double descent later complicated. Skim §1–3 for the decomposition, then jump to Belkin et al.</p></div>
+
+<div class="box paper"><div class="box-title">1995 · SVMs</div>
+<p><strong>Support-Vector Networks</strong> (Cortes &amp; Vapnik, 1995) — <a href="https://link.springer.com/article/10.1007/BF00994018">Machine Learning</a>. Introduces the soft-margin SVM: map inputs implicitly via kernels to a high-dimensional space and find the maximum-margin hyperplane, with slack variables for non-separable data. Margin maximization gives capacity control independent of input dimension — VC theory's practical payoff, and the cleanest single artifact of statistical learning theory in action (<a href="05-kernels-svm.html">Chapter 5</a>).</p></div>
+
+<div class="box paper"><div class="box-title">2018 · Double descent</div>
+<p><strong>Reconciling Modern Machine-Learning Practice and the Classical Bias–Variance Trade-off</strong> (Belkin et al., 2018; PNAS 2019) — <a href="https://arxiv.org/abs/1812.11118">arXiv:1812.11118</a>. As capacity grows past the interpolation threshold, test error — after rising as classical theory predicts — <em>descends again</em>, often below the classical sweet spot, demonstrated on random Fourier features, forests, and neural nets. Reconciles classical regularization wisdom with the success of massively overparameterized networks; the single most important update to <a href="04-generalization.html">Chapter 4</a>'s picture.</p></div>
+
+<div class="box paper"><div class="box-title">2019 · Deep double descent</div>
+<p><strong>Deep Double Descent: Where Bigger Models and More Data Hurt</strong> (Nakkiran et al., 2019; ICLR 2020) — <a href="https://arxiv.org/abs/1912.02292">arXiv:1912.02292</a>. Shows double descent occurs robustly in modern deep networks (CNNs, ResNets, transformers) as a function of model size, training time, and dataset size, unified by an "effective model complexity" measure — including regimes where <em>more data hurts</em>. The empirical companion to Belkin et al.</p></div>
+
+<div class="box paper"><div class="box-title">1997 · AdaBoost</div>
+<p><strong>A Decision-Theoretic Generalization of On-Line Learning and an Application to Boosting</strong> (Freund &amp; Schapire, 1997) — <a href="https://doi.org/10.1006/jcss.1997.1504">JCSS</a>. AdaBoost: reweight the training distribution toward examples the current weak learner gets wrong, and output a weighted vote of weak hypotheses; training error falls exponentially fast with no prior knowledge of weak-learner accuracy. Won the 2003 Gödel Prize; its margin-based analysis presaged the modern interest in implicit regularization. Read ESL ch. 10 first, then the paper (<a href="06-trees-ensembles.html">Chapter 6</a>).</p></div>
+
+<div class="box paper"><div class="box-title">2001 · Gradient boosting</div>
+<p><strong>Greedy Function Approximation: A Gradient Boosting Machine</strong> (Friedman, 2001) — <a href="https://doi.org/10.1214/aos/1013203451">Annals of Statistics</a>. Reframes boosting as <strong>gradient descent in function space</strong>: each stage fits a small tree to the negative gradient of the loss at the current ensemble's predictions. The generality (any differentiable loss) made boosting a universal engine and is the direct ancestor of XGBoost/LightGBM/CatBoost. Demanding but foundational — once you see it, XGBoost is a corollary.</p></div>
+
+<div class="box paper"><div class="box-title">2001 · Random forests</div>
+<p><strong>Random Forests</strong> (Breiman, 2001) — <a href="https://link.springer.com/article/10.1023/A:1010933404324">Machine Learning</a>. Bagging plus random feature-subset selection at each split produces decorrelated trees whose averaged vote has low variance; Breiman proves error converges as trees are added and bounds it via tree strength and inter-tree correlation. Also introduced out-of-bag error and permutation importance. The most readable of the great ensemble papers — start your primary-source reading here.</p></div>
+
+<div class="box paper"><div class="box-title">2016 · XGBoost</div>
+<p><strong>XGBoost: A Scalable Tree Boosting System</strong> (Chen &amp; Guestrin, 2016; KDD) — <a href="https://arxiv.org/abs/1603.02754">arXiv:1603.02754</a>. The systems paper that made gradient boosting industrial: second-order loss approximation, explicit regularization on tree complexity, sparsity-aware splits, and out-of-core computation scaling to billions of examples. For years the most common ingredient in Kaggle winners on tabular data, and still the baseline deep learning must beat there.</p></div>
+
+<div class="box paper"><div class="box-title">1957/1967 · k-means</div>
+<p><strong>Least Squares Quantization in PCM</strong> (Lloyd, 1982; written 1957) — <a href="https://doi.org/10.1109/TIT.1982.1056489">IEEE Trans. Inf. Theory</a>, with <strong>Some Methods for Classification and Analysis of Multivariate Observations</strong> (MacQueen, 1967) — <a href="https://digicoll.lib.berkeley.edu/record/113015/files/math_s5_v1_article-17.pdf">Berkeley Symposium</a>, which coined "k-means." Lloyd's alternation — assign points to nearest centroids, recompute centroids as means — monotonically decreases within-cluster squared distance and <em>is</em> k-means as practiced today (<a href="09-unsupervised.html">Chapter 9</a>). Originally a signal-quantization method.</p></div>
+
+<div class="box paper"><div class="box-title">1977 · EM</div>
+<p><strong>Maximum Likelihood from Incomplete Data via the EM Algorithm</strong> (Dempster et al., 1977) — <a href="https://academic.oup.com/jrsssb/article/39/1/1/7027539">JRSS-B</a>. The Expectation–Maximization meta-algorithm: alternate expected sufficient statistics of latent variables (E) with maximization of the expected complete-data log-likelihood (M), with a proof the observed-data likelihood never decreases. Unifies mixtures, missing data, and factor analysis; k-means is its hard-assignment special case, and the same lower bound (the ELBO) reappears in variational autoencoders. Read §1–2; Bishop PRML ch. 9 is the gentler companion.</p></div>
+
+<div class="box paper"><div class="box-title">1901 · PCA</div>
+<p><strong>On Lines and Planes of Closest Fit to Systems of Points in Space</strong> (Pearson, 1901) — <a href="https://pca.narod.ru/pearson1901.pdf">scanned PDF</a>. Poses PCA geometrically: find the subspace minimizing summed squared <em>orthogonal</em> distances to the data — equivalently the directions of maximal variance, the top eigenvectors of the covariance matrix. Hotelling (1933) coined "principal components" and gave the statistical treatment. Charming and optional; the modern derivation is in <a href="09-unsupervised.html">Chapter 9</a>.</p></div>
+
+<h2>5. Deep learning &amp; training practice</h2>
+
+<p>The papers behind <a href="07-neural-networks.html">Chapter 7</a> and especially <a href="08-training-in-practice.html">Chapter 8</a>: how to follow the gradient, keep it healthy through depth, regularize, and afford the computation. A useful mental model: <em>optimizer + schedule decide where you go; init + norm + residuals decide whether gradients can flow; regularization decides how well it transfers; the systems stack decides whether you can afford to run it.</em></p>
+
+<h3>5.1 Optimization</h3>
+
+<div class="box paper"><div class="box-title">2013 · Momentum</div>
+<p><strong>On the importance of initialization and momentum in deep learning</strong> (Sutskever et al., 2013; ICML) — <a href="https://proceedings.mlr.press/v28/sutskever13.html">PMLR</a>. SGD with (Nesterov) momentum, combined with well-designed random initialization and a momentum schedule, trains deep and recurrent networks previously thought to need second-order methods. Established momentum + good init as the baseline first-order recipe.</p></div>
+
+<div class="box paper"><div class="box-title">2014 · Adam</div>
+<p><strong>Adam: A Method for Stochastic Optimization</strong> (Kingma &amp; Ba, 2014; ICLR 2015) — <a href="https://arxiv.org/abs/1412.6980">arXiv:1412.6980</a>. Exponential moving averages of the gradient and squared gradient, bias-corrected, yield per-parameter adaptive step sizes robust to sparse and noisy gradients. Its near-insensitive defaults made it the de facto deep-learning optimizer; in AdamW form it trains essentially every modern transformer.</p></div>
+
+<div class="box paper"><div class="box-title">2017 · AdamW</div>
+<p><strong>Decoupled Weight Decay Regularization</strong> (Loshchilov &amp; Hutter, 2017) — <a href="https://arxiv.org/abs/1711.05101">arXiv:1711.05101</a>. Shows L2 regularization and weight decay are <em>not</em> equivalent under adaptive optimizers — L2-in-the-loss gets divided by Adam's adaptive denominator, so heavily-updated weights are under-decayed. Decoupling the decay restores generalization and decouples the optimal decay value from the learning rate; this is why every modern LLM recipe says "AdamW."</p></div>
+
+<div class="box paper"><div class="box-title">2016 · Cosine schedules</div>
+<p><strong>SGDR: Stochastic Gradient Descent with Warm Restarts</strong> (Loshchilov &amp; Hutter, 2016) — <a href="https://arxiv.org/abs/1608.03983">arXiv:1608.03983</a>. Cosine annealing of the learning rate with periodic warm restarts improves anytime and final accuracy on CIFAR. The cosine-decay component — usually without the restarts — became the default schedule for large-model pretraining.</p></div>
+
+<div class="box paper"><div class="box-title">2017 · Warmup &amp; large batches</div>
+<p><strong>Accurate, Large Minibatch SGD: Training ImageNet in 1 Hour</strong> (Goyal et al., 2017) — <a href="https://arxiv.org/abs/1706.02677">arXiv:1706.02677</a>. ResNet-50 at batch size 8192 on 256 GPUs with no accuracy loss, via the <strong>linear scaling rule</strong> (LR proportional to batch size) and <strong>gradual warmup</strong> to tame early-training instability. The canonical reference for warmup and the bridge from single-GPU to distributed thinking.</p></div>
+
+<div class="box paper"><div class="box-title">2017 · One-cycle LR</div>
+<p><strong>Super-Convergence: Very Fast Training of Neural Networks Using Large Learning Rates</strong> (Smith &amp; Topin, 2017) — <a href="https://arxiv.org/abs/1708.07120">arXiv:1708.07120</a>. One triangular cycle up to a very large maximum learning rate acts as a regularizer and can dramatically shorten training; the companion LR range test is a common way to pick the maximum. Popularized by fast.ai.</p></div>
+
+<div class="box paper"><div class="box-title">2017 · Adaptive-methods critique</div>
+<p><strong>The Marginal Value of Adaptive Gradient Methods in Machine Learning</strong> (Wilson et al., 2017) — <a href="https://arxiv.org/abs/1705.08292">arXiv:1705.08292</a>. AdaGrad/RMSProp/Adam can converge to solutions that generalize worse than tuned SGD on overparameterized vision problems. Influential — but the conclusion inverted for transformers, where AdamW decisively beats SGD. The lesson: optimizer rankings are architecture- and task-dependent.</p></div>
+
+<div class="box paper"><div class="box-title">2018 · Adam's convergence flaw</div>
+<p><strong>On the Convergence of Adam and Beyond</strong> (Reddi et al., ICLR 2018) — <a href="https://arxiv.org/abs/1904.09237">arXiv:1904.09237</a>. Exhibits convex problems where Adam provably fails to converge because its exponential moving average forgets large rare gradients, and identifies a flaw in the original proof; proposes AMSGrad. Available in PyTorch, rarely changes outcomes in practice — but a model example of how to critique an algorithm.</p></div>
+
+<h3>5.2 Initialization, normalization, architecture</h3>
+
+<div class="box paper"><div class="box-title">2010 · Xavier init</div>
+<p><strong>Understanding the difficulty of training deep feedforward neural networks</strong> (Glorot &amp; Bengio, 2010; AISTATS) — <a href="https://proceedings.mlr.press/v9/glorot10a.html">PMLR</a>. Diagnoses why deep sigmoid/tanh nets were untrainable — saturation and shrinking gradient variance through depth — and proposes the Xavier initialization that keeps activation and gradient variance roughly constant layer to layer. The starting point of the trainability story in <a href="08-training-in-practice.html">Chapter 8</a>.</p></div>
+
+<div class="box paper"><div class="box-title">2015 · He init</div>
+<p><strong>Delving Deep into Rectifiers</strong> (He et al., 2015) — <a href="https://arxiv.org/abs/1502.01852">arXiv:1502.01852</a>. Derives the correct initialization variance for ReLU networks (2/fan-in, compensating for ReLU zeroing half its inputs) plus the PReLU activation; first reported super-human top-5 error on ImageNet. Together with Glorot &amp; Bengio, the initialization math you actually use.</p></div>
+
+<div class="box paper"><div class="box-title">2015 · Batch normalization</div>
+<p><strong>Batch Normalization: Accelerating Deep Network Training by Reducing Internal Covariate Shift</strong> (Ioffe &amp; Szegedy, 2015; ICML) — <a href="https://arxiv.org/abs/1502.03167">arXiv:1502.03167</a>. Normalize each layer's pre-activations per mini-batch, then rescale with learned parameters: much higher learning rates, less initialization sensitivity, mild regularization — 14× fewer steps to match ImageNet accuracy at the time. The stated mechanism ("internal covariate shift") was later disputed (Santurkar et al., below), making this pair a classic case study of a method working for reasons other than its paper's story.</p></div>
+
+<div class="box paper"><div class="box-title">2018 · Why BN really helps</div>
+<p><strong>How Does Batch Normalization Help Optimization?</strong> (Santurkar et al., 2018) — <a href="https://arxiv.org/abs/1805.11604">arXiv:1805.11604</a>. Empirically and theoretically challenges the covariate-shift story: BN can even <em>increase</em> covariate shift while still helping, and the real benefit is a significantly <strong>smoother loss landscape</strong>. The standard citation for "BN works, but not for the originally claimed reason."</p></div>
+
+<div class="box paper"><div class="box-title">2016 · Layer normalization</div>
+<p><strong>Layer Normalization</strong> (Ba, Kiros &amp; Hinton, 2016) — <a href="https://arxiv.org/abs/1607.06450">arXiv:1607.06450</a>. Compute normalization statistics across the features of a <em>single</em> example rather than the batch: identical train/test behavior, batch-size independence, no running statistics. Designed for RNNs; now the standard normalizer in transformers, where BatchNorm fails on variable-length sequences and small per-device batches.</p></div>
+
+<div class="box paper"><div class="box-title">2015 · ResNet</div>
+<p><strong>Deep Residual Learning for Image Recognition</strong> (He et al., 2015; CVPR 2016) — <a href="https://arxiv.org/abs/1512.03385">arXiv:1512.03385</a>. Layers learn residual functions added to an identity skip connection (output = F(x) + x), curing the degradation problem where deeper plain nets train <em>worse</em>. Enabled 152-layer networks, won ILSVRC 2015, and the skip connection became a universal primitive — every attention and MLP sublayer in a transformer is wrapped in one.</p></div>
+
+<h3>5.3 Regularization</h3>
+
+<div class="box paper"><div class="box-title">2014 · Dropout</div>
+<p><strong>Dropout: A Simple Way to Prevent Neural Networks from Overfitting</strong> (Srivastava et al., 2014) — <a href="https://jmlr.org/papers/v15/srivastava14a.html">JMLR 15(56)</a>. Randomly zero units during training so no unit can rely on co-adapted partners; at test time, the full network with scaled weights approximates averaging exponentially many thinned subnetworks. Crucial to AlexNet-era nets; the ensemble interpretation is worth internalizing even though dropout fades in single-epoch web-scale pretraining.</p></div>
+
+<div class="box paper"><div class="box-title">2015 · Label smoothing</div>
+<p><strong>Rethinking the Inception Architecture for Computer Vision</strong> (Szegedy et al., 2015) — <a href="https://arxiv.org/abs/1512.00567">arXiv:1512.00567</a>. The Inception-v3 paper, cited here as the origin of <strong>label-smoothing regularization</strong>: replace one-hot targets with a mixture of the hard label and a uniform distribution, so the model is never pushed toward infinite logits. Used in the original transformer.</p></div>
+
+<div class="box paper"><div class="box-title">2019 · What smoothing does</div>
+<p><strong>When Does Label Smoothing Help?</strong> (Müller, Kornblith &amp; Hinton, 2019) — <a href="https://arxiv.org/abs/1906.02629">arXiv:1906.02629</a>. Label smoothing improves generalization and calibration by pulling same-class representations into tight clusters — but <em>hurts</em> knowledge distillation, because it erases the inter-class similarity structure in the logits. The standard reference on what the trick actually does.</p></div>
+
+<div class="box paper"><div class="box-title">2012 · Gradient clipping</div>
+<p><strong>On the difficulty of training Recurrent Neural Networks</strong> (Pascanu, Mikolov &amp; Bengio, 2012) — <a href="https://arxiv.org/abs/1211.5063">arXiv:1211.5063</a>. The analytical, geometric, and dynamical-systems account of exploding and vanishing gradients, and the proposal of <strong>gradient norm clipping</strong> as the fix for explosions. Norm clipping at 1.0 remains a default in transformer training; the vanishing-gradient analysis motivates the LSTM story of <a href="14-language-models-rnns.html">Chapter 14</a>.</p></div>
+
+<h3>5.4 Efficiency, memory, and distributed training</h3>
+
+<div class="box paper"><div class="box-title">2017 · Mixed precision</div>
+<p><strong>Mixed Precision Training</strong> (Micikevicius et al., 2017) — <a href="https://arxiv.org/abs/1710.03740">arXiv:1710.03740</a>. Run the math in FP16 while keeping an FP32 master copy of weights, with <strong>loss scaling</strong> to keep small gradients from flushing to zero: roughly half the memory and large tensor-core speedups with no accuracy loss. The basis of <code>torch.amp</code>; BF16 later removed the need for loss scaling. Prerequisite to understanding any modern training memory budget.</p></div>
+
+<div class="box paper"><div class="box-title">2016 · Gradient checkpointing</div>
+<p><strong>Training Deep Nets with Sublinear Memory Cost</strong> (Chen et al., 2016) — <a href="https://arxiv.org/abs/1604.06174">arXiv:1604.06174</a>. Drop intermediate activations in the forward pass and recompute them during backward, reducing activation memory to \(O(\sqrt{n})\) for roughly one extra forward pass — a 1,000-layer ResNet from 48&nbsp;GB to 7&nbsp;GB. Implemented as <code>torch.utils.checkpoint</code>; near-universal in LLM training.</p></div>
+
+<div class="box paper"><div class="box-title">2020 · DDP</div>
+<p><strong>PyTorch Distributed: Experiences on Accelerating Data Parallel Training</strong> (Li et al., 2020) — <a href="https://arxiv.org/abs/2006.15704">arXiv:2006.15704</a>. The engineering reference for plain data parallelism: model replicas per GPU, gradient bucketing, and overlapping all-reduce communication with backward computation, scaling near-linearly to 256 GPUs.</p></div>
+
+<div class="box paper"><div class="box-title">2019 · ZeRO</div>
+<p><strong>ZeRO: Memory Optimizations Toward Training Trillion Parameter Models</strong> (Rajbhandari et al., 2019) — <a href="https://arxiv.org/abs/1910.02054">arXiv:1910.02054</a>. Vanilla data parallelism redundantly stores optimizer state, gradients, and parameters on every GPU (~16 bytes per parameter with Adam and mixed precision); ZeRO shards them across ranks in three cumulative stages, cutting per-GPU memory up to linearly in the number of devices. Powers DeepSpeed and enabled the 100B+ era.</p></div>
+
+<div class="box paper"><div class="box-title">2023 · FSDP</div>
+<p><strong>PyTorch FSDP: Experiences on Scaling Fully Sharded Data Parallel</strong> (Zhao et al., 2023) — <a href="https://arxiv.org/abs/2304.11277">arXiv:2304.11277</a>. PyTorch's native ZeRO-3-style implementation: parameter shards are all-gathered just-in-time per layer and freed after use, with gradients reduce-scattered back to their owning shard. Documents the wrapping, prefetching, and rate-limiting decisions — the implementation reality behind ZeRO's arithmetic.</p></div>
+
+<div class="box paper"><div class="box-title">2019 · Tensor parallelism</div>
+<p><strong>Megatron-LM: Training Multi-Billion Parameter Language Models Using Model Parallelism</strong> (Shoeybi et al., 2019) — <a href="https://arxiv.org/abs/1909.08053">arXiv:1909.08053</a>. Intra-layer (tensor) parallelism for transformers with a few all-reduces in native PyTorch: split the MLP's first weight matrix column-wise and the second row-wise so each pair of linear layers needs one all-reduce per pass; attention splits naturally by heads. Trained an 8.3B GPT-2-style model on 512 GPUs; one axis of "3D parallelism."</p></div>
+
+<div class="box paper"><div class="box-title">2018 · Pipeline parallelism</div>
+<p><strong>GPipe: Efficient Training of Giant Neural Networks using Pipeline Parallelism</strong> (Huang et al., 2018) — <a href="https://arxiv.org/abs/1811.06965">arXiv:1811.06965</a>. Partition the network into sequential stages on different accelerators and stream <strong>micro-batches</strong> through them, with synchronous gradient accumulation (mathematically identical to no pipelining) and re-materialization to cut memory. The third parallelism axis; the idle "bubble" fraction shrinks as micro-batch count grows.</p></div>
+
+<h3>5.5 Parameter-efficient finetuning and quantization</h3>
+
+<div class="box paper"><div class="box-title">2021 · LoRA</div>
+<p><strong>LoRA: Low-Rank Adaptation of Large Language Models</strong> (Hu et al., 2021) — <a href="https://arxiv.org/abs/2106.09685">arXiv:2106.09685</a>. Freeze the pretrained weights and learn a low-rank update ΔW = BA: up to 10,000× fewer trainable parameters (GPT-3 175B) with quality matching full finetuning and <strong>zero added inference latency</strong>, since BA merges into W. The dominant PEFT method — the finetuning you will actually run as a student.</p></div>
+
+<div class="box paper"><div class="box-title">2023 · QLoRA</div>
+<p><strong>QLoRA: Efficient Finetuning of Quantized LLMs</strong> (Dettmers et al., 2023) — <a href="https://arxiv.org/abs/2305.14314">arXiv:2305.14314</a>. Backpropagate through a frozen base model quantized to 4-bit NormalFloat into LoRA adapters, with double quantization and paged optimizers: a 65B model finetuned on a single 48&nbsp;GB GPU. Its Guanaco models approached ChatGPT-level scores on the Vicuna benchmark after 24 hours of single-GPU training.</p></div>
+
+<div class="box paper"><div class="box-title">2022 · Outlier features</div>
+<p><strong>LLM.int8(): 8-bit Matrix Multiplication for Transformers at Scale</strong> (Dettmers et al., 2022) — <a href="https://arxiv.org/abs/2208.07339">arXiv:2208.07339</a>. Beyond ~6.7B parameters, transformer activations develop large-magnitude <strong>outlier feature dimensions</strong> that break naive int8 quantization; vector-wise quantization plus a mixed-precision decomposition keeps the outliers in FP16 and enables 175B inference at half memory with no degradation. The conceptual background for QLoRA's quantization choices.</p></div>
+
+<h2>6. NLP classics: embeddings, sequence models, MT</h2>
+
+<p>The papers behind Chapters <a href="11-nlp-text-classification.html">11</a>–<a href="15-seq2seq-attention.html">15</a> — the pre-transformer canon these chapters compress into a few sections. The thread: replace atomic word symbols with learned vectors, replace hand-built structure with learned alignment, and evaluate it all with BLEU.</p>
+
+<div class="box paper"><div class="box-title">2013 · word2vec</div>
+<p><strong>Efficient Estimation of Word Representations in Vector Space</strong> (Mikolov et al., 2013) — <a href="https://arxiv.org/abs/1301.3781">arXiv:1301.3781</a>, and the negative-sampling companion <strong>Distributed Representations of Words and Phrases and their Compositionality</strong> (Mikolov et al., 2013; NeurIPS) — <a href="https://arxiv.org/abs/1310.4546">arXiv:1310.4546</a>. The first introduces CBOW and Skip-gram as stripped-down log-linear models — removing the hidden layer made billions of training words feasible and produced linear analogies (king − man + woman ≈ queen). The second replaces the full softmax with negative sampling plus subsampling and phrase detection: the version of word2vec everyone actually uses (<a href="12-word-vectors.html">Chapter 12</a>).</p></div>
+
+<div class="box paper"><div class="box-title">2014 · GloVe</div>
+<p><strong>GloVe: Global Vectors for Word Representation</strong> (Pennington et al., 2014; EMNLP) — <a href="https://aclanthology.org/D14-1162/">ACL D14-1162</a> · <a href="https://nlp.stanford.edu/projects/glove/">project page</a>. Learns embeddings by weighted least squares on the <em>log of global co-occurrence counts</em> rather than streaming prediction, arguing that ratios of co-occurrence probabilities encode meaning. The count-based counterpoint to word2vec; the project page still hosts pretrained vectors, including new 2024 Dolma-trained sets.</p></div>
+
+<div class="box paper"><div class="box-title">2016 · fastText</div>
+<p><strong>Enriching Word Vectors with Subword Information</strong> (Bojanowski et al., 2016; TACL 2017) — <a href="https://arxiv.org/abs/1607.04606">arXiv:1607.04606</a>, with sister paper <strong>Bag of Tricks for Efficient Text Classification</strong> (Joulin et al., 2016) — <a href="https://arxiv.org/abs/1607.01759">arXiv:1607.01759</a>. The first represents each word as a bag of character n-grams, handling morphology and out-of-vocabulary words — you can build a vector for a word never seen in training. The second is the fastText <em>classifier</em>: averaged n-gram features plus a linear layer, a brutally fast baseline that often matches deep models (<a href="11-nlp-text-classification.html">Chapter 11</a>).</p></div>
+
+<div class="box paper"><div class="box-title">1967 · Viterbi</div>
+<p><strong>Error Bounds for Convolutional Codes and an Asymptotically Optimum Decoding Algorithm</strong> (Viterbi, 1967) — <a href="https://www.itsoc.org/publications/papers/error-bounds-for-convolutional-codes-and-an-asymptotically-optimum-decoding-algorithm">IEEE Trans. Inf. Theory</a>. The origin of the Viterbi algorithm — written for decoding convolutional codes, not language; its use for max-probability state sequences in HMMs came later. Nobody reads this for NLP: cite it, then learn the trellis from Rabiner or SLP3 Appendix A (<a href="13-sequence-labeling.html">Chapter 13</a>).</p></div>
+
+<div class="box paper"><div class="box-title">1989 · HMMs</div>
+<p><strong>A Tutorial on Hidden Markov Models and Selected Applications in Speech Recognition</strong> (Rabiner, 1989) — <a href="https://www.cs.cmu.edu/~cga/behavior/rabiner1.pdf">Proceedings of the IEEE</a>. THE canonical HMM treatment: the three problems (likelihood → forward algorithm; decoding → Viterbi; learning → Baum-Welch/EM) with worked exposition. Pairs naturally with the EM paper in Section 4 — Baum-Welch is EM on an HMM.</p></div>
+
+<div class="box paper"><div class="box-title">2001 · CRFs</div>
+<p><strong>Conditional Random Fields: Probabilistic Models for Segmenting and Labeling Sequence Data</strong> (Lafferty et al., 2001; ICML) — <a href="https://repository.upenn.edu/entities/publication/c9aea099-b5c8-4fdd-901c-15b6f889e4a7">UPenn repository</a> · <a href="https://dl.acm.org/doi/10.5555/645530.655813">ACM DL</a>. A <em>globally normalized</em> discriminative model over label sequences, fixing both HMMs' independence assumptions and MEMMs' label-bias problem. Dominant for NER/POS tagging for over a decade and surviving today as the output layer of BiLSTM-CRF and BERT-CRF taggers; the best single paper for structured-prediction thinking.</p></div>
+
+<div class="box paper"><div class="box-title">2002 · BLEU</div>
+<p><strong>Bleu: a Method for Automatic Evaluation of Machine Translation</strong> (Papineni et al., 2002; ACL) — <a href="https://aclanthology.org/P02-1040/">ACL P02-1040</a>. Modified clipped n-gram precision against references plus a brevity penalty: the metric that made large-scale MT research feasible, the NAACL 2018 Test-of-Time awardee, and still the default MT number despite well-documented flaws. Learn its mechanics exactly — every later metric in Section 8 is a reaction to them (<a href="15-seq2seq-attention.html">Chapter 15</a>, <a href="17-evaluation.html">Chapter 17</a>).</p></div>
+
+<div class="box paper"><div class="box-title">2014 · Seq2seq</div>
+<p><strong>Sequence to Sequence Learning with Neural Networks</strong> (Sutskever et al., 2014; NeurIPS) — <a href="https://arxiv.org/abs/1409.3215">arXiv:1409.3215</a>. Stacked 4-layer LSTMs: an encoder consumes the source sentence into a fixed vector, a decoder generates the target autoregressively — 34.8 BLEU on WMT'14 En→Fr, with the famous source-reversal hack that attention soon made unnecessary. The template every generation model still follows.</p></div>
+
+<div class="box paper"><div class="box-title">2014 · Attention</div>
+<p><strong>Neural Machine Translation by Jointly Learning to Align and Translate</strong> (Bahdanau et al., 2014; ICLR 2015) — <a href="https://arxiv.org/abs/1409.0473">arXiv:1409.0473</a>. Introduces (additive) attention: the decoder computes a softmax-weighted sum over <em>all</em> encoder states at every step, learning a soft alignment jointly with translation. Removed the fixed-vector bottleneck, fixed long-sentence degradation, and is arguably the single most consequential architectural idea between LSTMs and transformers.</p></div>
+
+<div class="box paper"><div class="box-title">2015 · Attention, systematized</div>
+<p><strong>Effective Approaches to Attention-based Neural Machine Translation</strong> (Luong et al., 2015; EMNLP) — <a href="https://arxiv.org/abs/1508.04025">arXiv:1508.04025</a>. Systematizes attention into global vs. local variants and compares scoring functions (dot, bilinear, concat). Luong's multiplicative dot scoring is the direct ancestor of the transformer's scaled dot-product attention — the bridge between <a href="15-seq2seq-attention.html">Chapter 15</a> and <a href="16-transformers-pretraining.html">Chapter 16</a>.</p></div>
+
+<h2>7. Pretraining &amp; LLMs</h2>
+
+<p>The papers behind <a href="16-transformers-pretraining.html">Chapter 16</a>: the architecture, the contextual-representation hinge, the pretrain-then-fine-tune paradigm, and the pivot to prompting and instructions.</p>
+
+<div class="box paper"><div class="box-title">2017 · The transformer</div>
+<p><strong>Attention Is All You Need</strong> (Vaswani et al., 2017) — <a href="https://arxiv.org/abs/1706.03762">arXiv:1706.03762</a>. Drops recurrence entirely and builds the whole model from scaled dot-product self-attention, residual connections, layer norm, and position-wise MLPs — plus training details that became folklore, like the warmup-then-inverse-square-root LR schedule (§5.3) and label smoothing. The architecture under everything in Part III of this site.</p></div>
+
+<div class="box paper"><div class="box-title">2018 · ELMo</div>
+<p><strong>Deep contextualized word representations</strong> (Peters et al., 2018; NAACL best paper) — <a href="https://arxiv.org/abs/1802.05365">arXiv:1802.05365</a>. Word vectors become <em>functions of the whole sentence</em>: pretrain a bidirectional LSTM language model, let each task learn a weighted combination of its layers. Improved SOTA on six tasks, showed lower layers capture syntax and higher layers semantics, and fixed static embeddings' polysemy problem — the conceptual hinge from <a href="12-word-vectors.html">Chapter 12</a> to <a href="16-transformers-pretraining.html">Chapter 16</a>.</p></div>
+
+<div class="box paper"><div class="box-title">2018 · GPT-1</div>
+<p><strong>Improving Language Understanding by Generative Pre-Training</strong> (Radford et al., 2018) — no arXiv ID; <a href="https://cdn.openai.com/research-covers/language-unsupervised/language_understanding_paper.pdf">canonical OpenAI PDF</a>. Pretrain a 12-layer transformer <em>decoder</em> as a left-to-right LM on BooksCorpus, then fine-tune with task-aware input transformations: beat task-specific architectures on 9 of 12 benchmarks. Generative pretraining plus fine-tuning, proven before BERT.</p></div>
+
+<div class="box paper"><div class="box-title">2018 · BERT</div>
+<p><strong>BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding</strong> (Devlin et al., 2018; NAACL 2019) — <a href="https://arxiv.org/abs/1810.04805">arXiv:1810.04805</a>. Masked language modeling (mask 15% of tokens, predict from both directions) plus next-sentence prediction over a transformer encoder, fine-tuned whole per task. Smashed GLUE, MultiNLI, and SQuAD records and made pretrain-then-fine-tune the default NLP methodology for years — still the mental model for encoder LMs.</p></div>
+
+<div class="box paper"><div class="box-title">2019 · GPT-2</div>
+<p><strong>Language Models are Unsupervised Multitask Learners</strong> (Radford et al., 2019) — no arXiv ID; <a href="https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf">canonical OpenAI PDF</a>. A 1.5B-parameter LM trained on WebText performs translation, QA, and summarization <em>zero-shot</em> — tasks emerge from language modeling at scale. The conceptual pivot from fine-tuning to prompting.</p></div>
+
+<div class="box paper"><div class="box-title">2019 · RoBERTa</div>
+<p><strong>RoBERTa: A Robustly Optimized BERT Pretraining Approach</strong> (Liu et al., 2019) — <a href="https://arxiv.org/abs/1907.11692">arXiv:1907.11692</a>. A replication study showing BERT was "significantly undertrained": train longer on 10× data, drop next-sentence prediction, use dynamic masking and bigger batches, and the same architecture beats every BERT successor of its day. A landmark lesson that training recipe can matter more than architecture.</p></div>
+
+<div class="box paper"><div class="box-title">2019 · T5</div>
+<p><strong>Exploring the Limits of Transfer Learning with a Unified Text-to-Text Transformer</strong> (Raffel et al., 2019; JMLR 2020) — <a href="https://arxiv.org/abs/1910.10683">arXiv:1910.10683</a>. Casts <em>every</em> task as text-in/text-out with a task prefix, then runs a massive controlled ablation of objectives, architectures, and corpora (introducing C4). Read it as a survey: the most informative ablation study in NLP.</p></div>
+
+<div class="box paper"><div class="box-title">2019 · Sentence-BERT</div>
+<p><strong>Sentence-BERT: Sentence Embeddings using Siamese BERT-Networks</strong> (Reimers &amp; Gurevych, 2019; EMNLP) — <a href="https://arxiv.org/abs/1908.10084">arXiv:1908.10084</a>. BERT needs both sentences in one forward pass to compare them — O(n²) passes for similarity search; SBERT fine-tunes BERT in a siamese configuration with mean pooling so each sentence gets a standalone vector, cutting a 65-hour clustering job to ~5 seconds. Seeded the <code>sentence-transformers</code> ecosystem behind the embedding models of <a href="18-retrieval-rag.html">Chapter 18</a>.</p></div>
+
+<div class="box paper"><div class="box-title">2020 · GPT-3</div>
+<p><strong>Language Models are Few-Shot Learners</strong> (Brown et al., 2020; NeurIPS) — <a href="https://arxiv.org/abs/2005.14165">arXiv:2005.14165</a>. Scales the GPT-2 recipe to 175B parameters and demonstrates <strong>in-context learning</strong>: performance improves with a handful of examples placed in the prompt, no gradient updates. Defined the zero-/one-/few-shot evaluation framing and made scaling the field's central bet.</p></div>
+
+<div class="box paper"><div class="box-title">2021 · Instruction tuning</div>
+<p><strong>Finetuned Language Models Are Zero-Shot Learners</strong> (FLAN; Wei et al., 2021; ICLR 2022) — <a href="https://arxiv.org/abs/2109.01652">arXiv:2109.01652</a>. Fine-tune a 137B LM on 60+ NLP datasets rephrased as natural-language instructions; it then beats zero-shot GPT-3 (175B) on 20 of 25 <em>unseen</em> tasks, with benefits emerging only above a model-scale threshold. The published blueprint for chat-style assistants, alongside RLHF/InstructGPT (<a href="https://arxiv.org/abs/2203.02155">arXiv:2203.02155</a>).</p></div>
+
+<h2>8. Evaluation</h2>
+
+<p>The papers behind <a href="17-evaluation.html">Chapter 17</a> — the largest section here, because evaluation opens onto the deepest literature on this site: metrics, the benchmark lineage, LLM judges and their biases, the human-evaluation critique, contamination, and statistics. The organizing thread is Goodhart's law: every metric is a proxy, and every proxy gets gamed.</p>
+
+<h3>8.1 Overlap and learned metrics</h3>
+
+<div class="box paper"><div class="box-title">2004 · ROUGE</div>
+<p><strong>ROUGE: A Package for Automatic Evaluation of Summaries</strong> (Lin, 2004) — <a href="https://aclanthology.org/W04-1013/">ACL W04-1013</a>. A family of <em>recall-oriented</em> overlap metrics for summarization (n-gram recall, longest common subsequence, skip-bigrams) — "did you cover the content?" Still the default summarization metric despite rewarding extractive copying and staying blind to factual errors.</p></div>
+
+<div class="box paper"><div class="box-title">2005 · METEOR</div>
+<p><strong>METEOR: An Automatic Metric for MT Evaluation with Improved Correlation with Human Judgments</strong> (Banerjee &amp; Lavie, 2005) — <a href="https://aclanthology.org/W05-0909/">ACL W05-0909</a>. Aligns unigrams in stages (exact → stem → WordNet synonym), combines precision and recall weighted toward recall, and adds a fragmentation penalty for scrambled word order. Built to fix BLEU's recall blindness and sentence-level unreliability; tied to English-centric resources.</p></div>
+
+<div class="box paper"><div class="box-title">2015 · chrF</div>
+<p><strong>chrF: character n-gram F-score for automatic MT evaluation</strong> (Popović, 2015; WMT) — <a href="https://aclanthology.org/W15-3049/">ACL W15-3049</a>. Character-level F-score: partial credit for morphological variants, tokenization-free, robust for morphologically rich languages. Modern WMT meta-evaluations consistently find it correlates with humans better than BLEU; the recommended lexical baseline today.</p></div>
+
+<div class="box paper"><div class="box-title">2006 · BLEU vs. humans</div>
+<p><strong>Re-evaluating the Role of Bleu in Machine Translation Research</strong> (Callison-Burch et al., 2006; EACL) — <a href="https://aclanthology.org/E06-1032/">ACL E06-1032</a>. The first major demonstration that BLEU can systematically disagree with human judgment (rule-based vs. statistical systems): you can raise BLEU without improving translation. The opening shot of the metric-validity literature.</p></div>
+
+<div class="box paper"><div class="box-title">2018 · sacreBLEU</div>
+<p><strong>A Call for Clarity in Reporting BLEU Scores</strong> (Post, 2018) — <a href="https://arxiv.org/abs/1804.08771">arXiv:1804.08771</a>. Unreported tokenization, casing, and smoothing choices make cross-paper BLEU comparisons meaningless; sacreBLEU standardizes the computation with versioned signature strings. Read before you ever report a BLEU score.</p></div>
+
+<div class="box paper"><div class="box-title">2018 · BLEU's validity</div>
+<p><strong>A Structured Review of the Validity of BLEU</strong> (Reiter, 2018) — <a href="https://aclanthology.org/J18-3002/">Computational Linguistics J18-3002</a>. A structured review of 284 correlation results concluding BLEU is acceptable as a system-level <em>diagnostic</em> for MT only — the evidence "does not support using BLEU outside of MT." Quote it when someone evaluates summarization or dialogue with BLEU.</p></div>
+
+<div class="box paper"><div class="box-title">2020 · Tangled up in BLEU</div>
+<p><strong>Tangled up in BLEU: Reevaluating the Evaluation of Automatic Machine Translation Evaluation Metrics</strong> (Mathur et al., 2020) — <a href="https://arxiv.org/abs/2006.06264">arXiv:2006.06264</a>. Metric meta-evaluation is outlier-sensitive, and among <em>high-quality</em> systems BLEU differences of a few points often do not reflect real quality differences. Proposes pairwise-ranking meta-evaluation with false-positive accounting.</p></div>
+
+<div class="box paper"><div class="box-title">2019 · BERTScore</div>
+<p><strong>BERTScore: Evaluating Text Generation with BERT</strong> (Zhang et al., 2019) — <a href="https://arxiv.org/abs/1904.09675">arXiv:1904.09675</a>. Greedy cosine matching of contextual token embeddings between candidate and reference, yielding precision/recall/F1 in embedding space — paraphrases finally get credit. Better human correlation than n-gram metrics and the cleanest bridge from overlap metrics to learned ones; scores depend on the encoder checkpoint, so report it.</p></div>
+
+<div class="box paper"><div class="box-title">2020 · BLEURT</div>
+<p><strong>BLEURT: Learning Robust Metrics for Text Generation</strong> (Sellam et al., 2020) — <a href="https://arxiv.org/abs/2004.04696">arXiv:2004.04696</a>. A fully learned metric: pre-train BERT on millions of synthetic perturbed sentence pairs with auxiliary signals, then fine-tune on human quality ratings. The synthetic warm-up makes it robust to scarce, skewed human data; the cost is regression toward its training distribution of systems.</p></div>
+
+<div class="box paper"><div class="box-title">2020 · COMET</div>
+<p><strong>COMET: A Neural Framework for MT Evaluation</strong> (Rei et al., 2020) — <a href="https://arxiv.org/abs/2009.09025">arXiv:2009.09025</a>. Encodes the <em>source</em>, hypothesis, and reference jointly with a cross-lingual encoder (XLM-R) and regresses onto human judgments — n-gram metrics ignore the source entirely. State-of-the-art human correlation at WMT 2019; with chrF as a lexical sanity check, the de facto standard for serious MT evaluation.</p></div>
+
+<h3>8.2 The benchmark lineage</h3>
+
+<div class="box paper"><div class="box-title">2016/2018 · SQuAD</div>
+<p><strong>SQuAD: 100,000+ Questions for Machine Comprehension of Text</strong> (Rajpurkar et al., 2016) — <a href="https://arxiv.org/abs/1606.05250">arXiv:1606.05250</a>, and <strong>SQuAD 2.0</strong> (Rajpurkar et al., 2018) — <a href="https://arxiv.org/abs/1806.03822">arXiv:1806.03822</a>. Extractive-span QA scored by exact match and token-F1; human "performance" of 86.8 F1 was surpassed by BERT-era systems, exposing annotation artifacts. 2.0 added 50k+ adversarial <em>unanswerable</em> questions so systems must learn to abstain. The benchmark that launched the leaderboard era.</p></div>
+
+<div class="box paper"><div class="box-title">2018 · GLUE</div>
+<p><strong>GLUE: A Multi-Task Benchmark and Analysis Platform for Natural Language Understanding</strong> (Wang et al., 2018) — <a href="https://arxiv.org/abs/1804.07461">arXiv:1804.07461</a>. Nine sentence-level NLU tasks under one aggregate leaderboard, designed to reward task-general models. BERT-style transfer learning blew past the human baseline within roughly a year — the canonical example of benchmark saturation.</p></div>
+
+<div class="box paper"><div class="box-title">2019 · SuperGLUE</div>
+<p><strong>SuperGLUE: A Stickier Benchmark for General-Purpose Language Understanding Systems</strong> (Wang et al., 2019) — <a href="https://arxiv.org/abs/1905.00537">arXiv:1905.00537</a>. The explicit response to GLUE's saturation: harder tasks, retained human baselines, a toolkit and leaderboard. Itself effectively saturated by T5/PaLM-era models — demonstrating that static benchmark lifespans were shrinking.</p></div>
+
+<div class="box paper"><div class="box-title">2020 · MMLU</div>
+<p><strong>Measuring Massive Multitask Language Understanding</strong> (Hendrycks et al., 2020) — <a href="https://arxiv.org/abs/2009.03300">arXiv:2009.03300</a>. 57 multiple-choice subjects from elementary to professional level, evaluated few-shot — testing knowledge acquired in <em>pretraining</em>. GPT-3 was barely above chance in 2020; frontier models exceeded ~86–90% by 2023–24 amid answer-key errors and contamination disputes. The most-quoted capability number of the LLM era, and a case study in benchmark lifecycle.</p></div>
+
+<div class="box paper"><div class="box-title">2021 · GSM8K</div>
+<p><strong>Training Verifiers to Solve Math Word Problems</strong> (Cobbe et al., 2021) — <a href="https://arxiv.org/abs/2110.14168">arXiv:2110.14168</a>. 8.5k grade-school multi-step word problems with rationales, plus the method contribution: train <strong>verifiers</strong> to rank many sampled solutions — an early best-of-N/test-time-compute result that scaled better than fine-tuning. Later the central exhibit in contamination studies (GSM1k, below).</p></div>
+
+<div class="box paper"><div class="box-title">2021 · HumanEval &amp; pass@k</div>
+<p><strong>Evaluating Large Language Models Trained on Code</strong> (Chen et al., 2021) — <a href="https://arxiv.org/abs/2107.03374">arXiv:2107.03374</a>. The Codex paper: 164 hand-written Python problems judged by <strong>functional correctness against unit tests</strong>, explicitly rejecting BLEU for code, with the now-universal unbiased pass@k estimator. The template for execution-based evaluation everywhere — code, agents, tools.</p></div>
+
+<div class="box paper"><div class="box-title">2022 · BIG-bench</div>
+<p><strong>Beyond the Imitation Game</strong> (Srivastava et al., 2022) — <a href="https://arxiv.org/abs/2206.04615">arXiv:2206.04615</a>. 204 crowd-sourced tasks from 450 authors designed to probe and extrapolate capabilities: some improve smoothly with scale, some jump abruptly, and social bias often <em>increased</em> with scale. Source of the distilled BBH hard subset — which then itself saturated.</p></div>
+
+<div class="box paper"><div class="box-title">2022 · HELM</div>
+<p><strong>Holistic Evaluation of Language Models</strong> (Liang et al., 2022) — <a href="https://arxiv.org/abs/2211.09110">arXiv:2211.09110</a>. A framework, not a dataset: a scenarios × metrics taxonomy evaluating 30 models on 42 scenarios with <strong>multi-metric</strong> reporting — accuracy plus calibration, robustness, fairness, bias, toxicity, efficiency — to expose trade-offs single numbers hide. The best conceptual map of what to measure and why.</p></div>
+
+<div class="box paper"><div class="box-title">2023 · Perplexity across domains</div>
+<p><strong>Paloma: A Benchmark for Evaluating Language Model Fit</strong> (Magnusson et al., 2023) — <a href="https://arxiv.org/abs/2312.10523">arXiv:2312.10523</a>. Measures LM perplexity across 546 English and code domains, showing that fit on one corpus does not generalize — the formal version of "your C4 validation loss says little about your domain." Essential caveat to the perplexity numbers of <a href="14-language-models-rnns.html">Chapter 14</a>.</p></div>
+
+<h3>8.3 LLM-as-judge</h3>
+
+<div class="box paper"><div class="box-title">2023 · MT-Bench &amp; Chatbot Arena</div>
+<p><strong>Judging LLM-as-a-Judge with MT-Bench and Chatbot Arena</strong> (Zheng et al., 2023) — <a href="https://arxiv.org/abs/2306.05685">arXiv:2306.05685</a>. Open-ended chat broke reference-based metrics; this paper validates strong LLMs as judges — GPT-4 agrees with human preferences over 80% of the time, about the human–human rate — while cataloguing position, verbosity, and self-enhancement biases. Introduces both MT-Bench and the Arena's Elo/Bradley–Terry machinery.</p></div>
+
+<div class="box paper"><div class="box-title">2023 · Position bias</div>
+<p><strong>Large Language Models are not Fair Evaluators</strong> (Wang et al., 2023) — <a href="https://arxiv.org/abs/2305.17926">arXiv:2305.17926</a>. Ordering manipulation alone could make Vicuna-13B "beat" ChatGPT on 66 of 80 queries — judges favor an answer by its position in the prompt. Fixes: swap orders and aggregate, calibrate with multiple evidence, escalate disagreements to humans.</p></div>
+
+<div class="box paper"><div class="box-title">2023/2024 · Verbosity bias and its fix</div>
+<p><strong>Verbosity Bias in Preference Labeling by Large Language Models</strong> (Saito et al., 2023) — <a href="https://arxiv.org/abs/2310.10076">arXiv:2310.10076</a>, and <strong>Length-Controlled AlpacaEval</strong> (Dubois et al., 2024) — <a href="https://arxiv.org/abs/2404.04475">arXiv:2404.04475</a>. The first quantifies GPT-4's preference for longer answers at equal quality; the second regresses length effects out of judge win rates (raising Arena correlation from 0.94 to 0.98) — now standard practice for any judged leaderboard.</p></div>
+
+<div class="box paper"><div class="box-title">2024 · Self-preference</div>
+<p><strong>LLM Evaluators Recognize and Favor Their Own Generations</strong> (Panickssery et al., 2024) — <a href="https://arxiv.org/abs/2404.13076">arXiv:2404.13076</a>. GPT-4 and Llama-2 can <em>recognize</em> their own outputs, and self-recognition ability correlates linearly with self-preference strength — evidence the bias is causal, not incidental. The reason you never judge a model with itself.</p></div>
+
+<div class="box paper"><div class="box-title">2023 · G-Eval</div>
+<p><strong>G-Eval: NLG Evaluation using GPT-4 with Better Human Alignment</strong> (Liu et al., 2023) — <a href="https://arxiv.org/abs/2303.16634">arXiv:2303.16634</a>. Form-filling evaluation: GPT-4 receives criteria, auto-generates chain-of-thought evaluation steps, and emits a probability-weighted score over score tokens for finer granularity. SOTA human correlation on summarization at the time — and an early warning that LLM judges may prefer LLM-written text.</p></div>
+
+<h3>8.4 Human evaluation and statistics</h3>
+
+<div class="box paper"><div class="box-title">2021 · Crowd eval fails</div>
+<p><strong>All That's 'Human' Is Not Gold</strong> (Clark et al., 2021) — <a href="https://arxiv.org/abs/2107.00061">arXiv:2107.00061</a>, and <strong>The Perils of Using Mechanical Turk to Evaluate Open-Ended Text Generation</strong> (Karpinska et al., 2021) — <a href="https://arxiv.org/abs/2109.06835">arXiv:2109.06835</a>. Untrained crowd raters distinguished GPT-3 text from human text at <em>chance level</em>, and training interventions barely helped; AMT workers failed where expert raters and side-by-side designs worked. Together: human evaluation of fluent generation without careful design measures nothing.</p></div>
+
+<div class="box paper"><div class="box-title">2021 · Expert MQM</div>
+<p><strong>Experts, Errors, and Context</strong> (Freitag et al., 2021) — <a href="https://arxiv.org/abs/2104.14478">arXiv:2104.14478</a>. Professional translators annotate typed, severity-weighted error <em>spans</em> (MQM); their rankings disagreed substantially with WMT crowd ratings, and several automatic metrics tracked the experts better than crowdworkers did. The sharpest statement that bad human eval is worse than good automatic eval.</p></div>
+
+<div class="box paper"><div class="box-title">2004/2018 · Significance testing</div>
+<p><strong>Statistical Significance Tests for Machine Translation Evaluation</strong> (Koehn, 2004; EMNLP) — <a href="https://aclanthology.org/W04-3250/">ACL W04-3250</a>, and <strong>The Hitchhiker's Guide to Testing Statistical Significance in Natural Language Processing</strong> (Dror et al., 2018; ACL) — <a href="https://aclanthology.org/P18-1128/">ACL P18-1128</a>. Koehn's paired bootstrap resampling is still the default test for corpus-level metrics; Dror et al. give the decision protocol for choosing tests (sign/McNemar for paired classification, permutation/bootstrap for arbitrary metrics) and find significance testing "often ignored or misused" in ACL papers.</p></div>
+
+<div class="box paper"><div class="box-title">2020 · Statistical power</div>
+<p><strong>With Little Power Comes Great Responsibility</strong> (Card et al., 2020) — <a href="https://arxiv.org/abs/2010.06595">arXiv:2010.06595</a>. Typical NLP test sets and human studies are <strong>underpowered</strong> to detect the half-point differences papers celebrate — many GLUE tasks can't reliably detect small effects, and most human evals are severely underpowered. Will permanently change how you read "+0.8 over SOTA."</p></div>
+
+<div class="box paper"><div class="box-title">2024 · Reproducible evals</div>
+<p><strong>Lessons from the Trenches on Reproducible Evaluation of Language Models</strong> (Biderman et al., 2024) — <a href="https://arxiv.org/abs/2405.14782">arXiv:2405.14782</a>. Three years of running the LM Evaluation Harness: prompt formatting, few-shot example choice, answer extraction, and likelihood normalization swing reported scores by points. Standardize and version your eval code, report exact configs, and report variance across prompts and seeds — the practitioner's manual for why your MMLU number differs from the paper's.</p></div>
+
+<h3>8.5 Contamination and leaderboard critique</h3>
+
+<div class="box paper"><div class="box-title">2023 · Contamination over time</div>
+<p><strong>Data Contamination Through the Lens of Time</strong> (Roberts et al., 2023) — <a href="https://arxiv.org/abs/2310.10628">arXiv:2310.10628</a>. A natural experiment using training cutoffs: GPT models perform significantly better on Codeforces/Project Euler problems released <em>before</em> their cutoff, with performance correlated to problem popularity on GitHub. Direct longitudinal evidence that contamination inflates benchmark scores.</p></div>
+
+<div class="box paper"><div class="box-title">2023 · Proving contamination</div>
+<p><strong>Proving Test Set Contamination in Black Box Language Models</strong> (Oren et al., 2023) — <a href="https://arxiv.org/abs/2310.17623">arXiv:2310.17623</a>. An exchangeability-based hypothesis test: if a model assigns higher likelihood to a benchmark in canonical order than to shuffled orderings, it memorized the file — provable guarantees with no training-data access. Their audit of five open models found little widespread contamination; the method matters more than the verdict.</p></div>
+
+<div class="box paper"><div class="box-title">2024 · GSM1k</div>
+<p><strong>A Careful Examination of Large Language Model Performance on Grade School Arithmetic</strong> (Zhang et al., 2024) — <a href="https://arxiv.org/abs/2405.00332">arXiv:2405.00332</a>. Commissioned GSM1k, a from-scratch clone of GSM8K matched on difficulty: several model families dropped up to 8%, with the gap correlated to each model's probability of generating GSM8K verbatim. Frontier models showed minimal overfitting — capability and contamination are distinguishable.</p></div>
+
+<div class="box paper"><div class="box-title">2021 · Construct validity</div>
+<p><strong>AI and the Everything in the Whole Wide World Benchmark</strong> (Raji et al., 2021) — <a href="https://arxiv.org/abs/2111.15366">arXiv:2111.15366</a>. The field valorizes a small set of influential benchmarks and treats them as measures of <em>general</em> capability — but GLUE and ImageNet measure specific dataset performance, not "understanding." The construct-validity critique that frames everything else in this subsection.</p></div>
+
+<div class="box paper"><div class="box-title">2021 · Dynabench</div>
+<p><strong>Dynabench: Rethinking Benchmarking in NLP</strong> (Kiela et al., 2021) — <a href="https://arxiv.org/abs/2104.14337">arXiv:2104.14337</a>. Human-and-model-in-the-loop adversarial data collection: annotators write examples that fool current models, yielding a moving-target benchmark that cannot be memorized. The trade-off: the data distribution drifts toward adversarial weirdness.</p></div>
+
+<div class="box paper"><div class="box-title">2025 · The Leaderboard Illusion</div>
+<p><strong>The Leaderboard Illusion</strong> (Singh et al., 2025) — <a href="https://arxiv.org/abs/2504.20879">arXiv:2504.20879</a>. An audit of Chatbot Arena: undisclosed private testing with selective best-of-N disclosure, asymmetric battle sampling favoring large labs, and silent deprecations distort rankings — overfitting to Arena dynamics rather than quality. Even "uncontaminatable" live leaderboards get Goodharted.</p></div>
+
+<h2>9. Retrieval, RAG, agents &amp; multimodal</h2>
+
+<p>The papers behind Chapters <a href="18-retrieval-rag.html">18</a>, <a href="19-agents.html">19</a>, and <a href="20-multimodal.html">20</a> — the three ways the field opened up the closed book of a bare language model: external knowledge, actions, and perception beyond text.</p>
+
+<h3>9.1 Retrieval and RAG</h3>
+
+<div class="box paper"><div class="box-title">1972 · IDF</div>
+<p><strong>A Statistical Interpretation of Term Specificity and Its Application in Retrieval</strong> (Spärck Jones, 1972) — <a href="https://www.emerald.com/insight/content/doi/10.1108/eb026526/full/html">Journal of Documentation</a>. The origin of inverse document frequency: term specificity should be interpreted statistically, as a function of how a term is used across the collection, so matches on rarer terms count for more. Fifty years on, IDF is still inside every BM25 score.</p></div>
+
+<div class="box paper"><div class="box-title">2009 · BM25</div>
+<p><strong>The Probabilistic Relevance Framework: BM25 and Beyond</strong> (Robertson &amp; Zaragoza, 2009) — <a href="https://www.nowpublishers.com/article/Details/INR-019">Foundations and Trends in IR</a>. The definitive retrospective on BM25, derived from the probabilistic relevance framework: term-frequency saturation and document-length normalization on top of IDF. Trains nothing, runs on an inverted index, handles rare strings perfectly — and remains the baseline dense retrievers still fail to beat on some out-of-domain benchmarks. The best-written theory in IR.</p></div>
+
+<div class="box paper"><div class="box-title">2020 · DPR</div>
+<p><strong>Dense Passage Retrieval for Open-Domain Question Answering</strong> (Karpukhin et al., 2020) — <a href="https://arxiv.org/abs/2004.04906">arXiv:2004.04906</a>. Two BERT encoders — one for questions, one for passages — trained contrastively with <strong>in-batch negatives</strong> and BM25-mined <strong>hard negatives</strong>; relevance is a dot product, so all passage vectors precompute offline. Beat BM25 by 9–19 points top-20 accuracy and kicked off the dense-retrieval era; the training recipe under every embedding model you'll use.</p></div>
+
+<div class="box paper"><div class="box-title">2017 · FAISS</div>
+<p><strong>Billion-scale similarity search with GPUs</strong> (Johnson, Douze &amp; Jégou, 2017) — <a href="https://arxiv.org/abs/1702.08734">arXiv:1702.08734</a>. Exact k-NN over billions of vectors is too slow; FAISS combines inverted-file clustering, product quantization (distances via table lookups in compressed space), and a redesigned GPU k-selection kernel — one billion vectors indexed in under 12 hours. The de facto workhorse behind most RAG vector stores.</p></div>
+
+<div class="box paper"><div class="box-title">2016 · HNSW</div>
+<p><strong>Efficient and robust approximate nearest neighbor search using Hierarchical Navigable Small World graphs</strong> (Malkov &amp; Yashunin, 2016) — <a href="https://arxiv.org/abs/1603.09320">arXiv:1603.09320</a>. A multi-layer proximity graph — sparse long-range links on top, dense local links at the bottom — searched by greedy descent like a skip list, giving roughly logarithmic search with excellent recall/speed trade-offs. The default index in most production vector databases.</p></div>
+
+<div class="box paper"><div class="box-title">2019 · Re-ranking</div>
+<p><strong>Passage Re-ranking with BERT</strong> (Nogueira &amp; Cho, 2019) — <a href="https://arxiv.org/abs/1901.04085">arXiv:1901.04085</a>. The monoBERT cross-encoder: concatenate query and passage, let them attend to each other token-by-token, classify relevance — far more accurate than any bi-encoder, but one full forward pass per candidate, so feasible only as a second stage over the top-k. Improved MS MARCO MRR@10 by 27% relative and established the universal retrieve-then-rerank pattern.</p></div>
+
+<div class="box paper"><div class="box-title">2020 · ColBERT</div>
+<p><strong>ColBERT: Efficient and Effective Passage Search via Contextualized Late Interaction over BERT</strong> (Khattab &amp; Zaharia, 2020) — <a href="https://arxiv.org/abs/2004.12832">arXiv:2004.12832</a>. The middle ground: encode query and document into per-token embeddings independently (precomputable), then score with <strong>late interaction</strong> — each query token finds its best-matching document token (MaxSim) and the maxima are summed. Near cross-encoder quality at a fraction of the query cost, for the price of storing many vectors per document.</p></div>
+
+<div class="box paper"><div class="box-title">2020 · RAG</div>
+<p><strong>Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks</strong> (Lewis et al., 2020) — <a href="https://arxiv.org/abs/2005.11401">arXiv:2005.11401</a>. The paper that named the field: a DPR retriever over Wikipedia plus a BART generator, trained end-to-end by treating the retrieved document as a latent variable and marginalizing over the top-k. Note the irony: what industry calls "RAG" today is the much simpler frozen pipeline — retrieve, paste into the prompt, generate — the name stuck, the training recipe largely didn't.</p></div>
+
+<div class="box paper"><div class="box-title">2020 · REALM</div>
+<p><strong>REALM: Retrieval-Augmented Language Model Pre-Training</strong> (Guu et al., 2020) — <a href="https://arxiv.org/abs/2002.08909">arXiv:2002.08909</a>. Predates RAG and is more radical: a latent knowledge retriever <em>inside masked-LM pretraining</em>, learned end-to-end because retrieving a helpful document raises the MLM likelihood — with the document index asynchronously re-embedded as the encoder trains. Gained 4–16 points absolute on open-domain QA and gives interpretability for free.</p></div>
+
+<div class="box paper"><div class="box-title">2021 · RETRO</div>
+<p><strong>Improving language models by retrieving from trillions of tokens</strong> (Borgeaud et al., 2021) — <a href="https://arxiv.org/abs/2112.04426">arXiv:2112.04426</a>. Retrieval scaled to a 2-trillion-token database: nearest-neighbor chunks fetched with a frozen BERT retriever feed chunked cross-attention layers in the decoder. A 7.5B RETRO approached GPT-3-class models 25× its size on language modeling — evidence you can trade parameters for an external datastore, even if frontier models ultimately favored plain in-context RAG.</p></div>
+
+<div class="box paper"><div class="box-title">2022 · HyDE</div>
+<p><strong>Precise Zero-Shot Dense Retrieval without Relevance Labels</strong> (Gao et al., 2022) — <a href="https://arxiv.org/abs/2212.10496">arXiv:2212.10496</a>. Hypothetical Document Embeddings: ask an LLM to write a <em>fake answer document</em> for the query (hallucinated details and all), embed that, and search for real documents near it — the generation translates queries into document space, and the encoder's bottleneck filters the hallucinations. The general pattern (LLM rewrites queries before retrieval) became standard RAG practice.</p></div>
+
+<div class="box paper"><div class="box-title">2023 · RAGAS</div>
+<p><strong>RAGAS: Automated Evaluation of Retrieval Augmented Generation</strong> (Es et al., 2023) — <a href="https://arxiv.org/abs/2309.15217">arXiv:2309.15217</a>. Reference-free, LLM-judged RAG evaluation decomposed into faithfulness (is each claim supported by the retrieved context?), answer relevance, and context relevance. The decomposition is the point: it separates retriever failures from generator failures — connect it to the judge-bias caveats of Section 8.3.</p></div>
+
+<div class="box paper"><div class="box-title">2023 · Lost in the middle</div>
+<p><strong>Lost in the Middle: How Language Models Use Long Contexts</strong> (Liu et al., 2023) — <a href="https://arxiv.org/abs/2307.03172">arXiv:2307.03172</a>. In multi-document QA, accuracy follows a U-shaped curve in the position of the relevant document — strong at the beginning or end of the context, substantially degraded in the middle. Practical consequences: retrieval ordering matters, and "just stuff more chunks into the long context" is not a free lunch.</p></div>
+
+<h3>9.2 Agents</h3>
+
+<div class="box paper"><div class="box-title">2022 · ReAct</div>
+<p><strong>ReAct: Synergizing Reasoning and Acting in Language Models</strong> (Yao et al., 2022) — <a href="https://arxiv.org/abs/2210.03629">arXiv:2210.03629</a>. The foundational agent loop: interleave Thought → Action → Observation, with free-form reasoning guiding tool calls and tool results feeding back into reasoning. Mechanistically it is just prompting plus a while-loop — and virtually every modern agent framework is this paper with plumbing (<a href="19-agents.html">Chapter 19</a>).</p></div>
+
+<div class="box paper"><div class="box-title">2023 · Toolformer</div>
+<p><strong>Toolformer: Language Models Can Teach Themselves to Use Tools</strong> (Schick et al., 2023) — <a href="https://arxiv.org/abs/2302.04761">arXiv:2302.04761</a>. Tool use learned self-supervised into the weights: have the LM annotate a corpus with candidate API calls, execute them, keep only the calls whose results <em>reduce perplexity on the following tokens</em>, and fine-tune on the result. A 6.7B Toolformer beat much larger GPT-3 on arithmetic and factual tasks — the "learned" pole of tool use, though industry converged on instruction-tuned function calling.</p></div>
+
+<div class="box paper"><div class="box-title">2023 · Gorilla</div>
+<p><strong>Gorilla: Large Language Model Connected with Massive APIs</strong> (Patil et al., 2023) — <a href="https://arxiv.org/abs/2305.15334">arXiv:2305.15334</a>. Fine-tunes LLaMA to generate correct API calls over large, shifting API surfaces, showing that retrieval over API documentation reduces call hallucination and tracks documentation changes. The motivating study for hallucinated-tool-call failure modes.</p></div>
+
+<div class="box paper"><div class="box-title">2023 · Reflexion</div>
+<p><strong>Reflexion: Language Agents with Verbal Reinforcement Learning</strong> (Shinn et al., 2023) — <a href="https://arxiv.org/abs/2303.11366">arXiv:2303.11366</a>. Instead of updating weights from a scalar reward, convert failure feedback into natural-language self-reflections, store them in episodic memory, and include them in the next attempt's prompt: 91% pass@1 on HumanEval. The honest caveat: it needs a reliable success signal (easy for code with tests, hard for open-ended tasks), and gains partly reflect extra attempts.</p></div>
+
+<div class="box paper"><div class="box-title">2023 · SWE-bench</div>
+<p><strong>SWE-bench: Can Language Models Resolve Real-World GitHub Issues?</strong> (Jimenez et al., 2023) — <a href="https://arxiv.org/abs/2310.06770">arXiv:2310.06770</a>. 2,294 real GitHub issues: the model gets the issue plus the full repository and must produce a patch that makes held-out failing tests pass. The best system at publication resolved ~2% — a sobering gap with demo hype — and it became <em>the</em> coding-agent benchmark, with executable tests that resist gaming.</p></div>
+
+<div class="box paper"><div class="box-title">2023 · WebArena</div>
+<p><strong>WebArena: A Realistic Web Environment for Building Autonomous Agents</strong> (Zhou et al., 2023) — <a href="https://arxiv.org/abs/2307.13854">arXiv:2307.13854</a>. Self-hosted replica websites (e-commerce, forum, GitLab, CMS) with 812 long-horizon tasks and outcome-based evaluation. Best GPT-4 agent at publication: 14.41% end-to-end success vs. 78.24% for humans — the canonical demonstration that web agents fail at realistic multi-step tasks.</p></div>
+
+<div class="box paper"><div class="box-title">2023 · AgentBench</div>
+<p><strong>AgentBench: Evaluating LLMs as Agents</strong> (Liu et al., 2023) — <a href="https://arxiv.org/abs/2308.03688">arXiv:2308.03688</a>. Eight interactive environments (shell, database, knowledge graph, games, web) across 27 models: a large gap between top commercial and open models, with failures concentrated in long-term reasoning, decision-making, and instruction-following rather than knowledge. A breadth benchmark; individual environments run shallower than SWE-bench or WebArena.</p></div>
+
+<div class="box paper"><div class="box-title">2025 · Why multi-agent systems fail</div>
+<p><strong>Why Do Multi-Agent LLM Systems Fail?</strong> (Cemri et al., 2025) — <a href="https://arxiv.org/abs/2503.13657">arXiv:2503.13657</a>. The MAST taxonomy from 1,600+ annotated execution traces: 14 failure modes in three categories — specification/design failures, inter-agent misalignment, and task-verification failures. Blunt headline: multi-agent systems often show minimal gains over single agents, and many failures are organizational rather than model-capability limits.</p></div>
+
+<div class="box paper"><div class="box-title">2024 · MCP (current practice)</div>
+<p><strong>Introducing the Model Context Protocol</strong> (Anthropic, Nov 25, 2024) — <a href="https://www.anthropic.com/news/model-context-protocol">announcement</a> · <a href="https://modelcontextprotocol.io">spec</a>. Not a paper but the current-practice document for agent plumbing: an open JSON-RPC standard ("a USB-C port for AI") where clients connect to servers exposing tools, resources, and prompts — solving the N×M integration problem. Read alongside the security caveats in <a href="19-agents.html">Chapter 19</a>: tool-description prompt injection and over-broad permissions are live problems.</p></div>
+
+<h3>9.3 Multimodal</h3>
+
+<div class="box paper"><div class="box-title">2020 · ViT</div>
+<p><strong>An Image is Worth 16x16 Words: Transformers for Image Recognition at Scale</strong> (Dosovitskiy et al., 2020) — <a href="https://arxiv.org/abs/2010.11929">arXiv:2010.11929</a>. Cut the image into 16×16 patches, linearly project each to a "patch token," and run a completely standard transformer encoder — no convolutions. With modest data it loses to CNNs (no locality bias); pretrained at scale it wins with less compute. The enabling result for all of <a href="20-multimodal.html">Chapter 20</a>, and a clean lesson on inductive bias vs. data scale.</p></div>
+
+<div class="box paper"><div class="box-title">2021 · CLIP</div>
+<p><strong>Learning Transferable Visual Models From Natural Language Supervision</strong> (Radford et al., 2021) — <a href="https://arxiv.org/abs/2103.00020">arXiv:2103.00020</a>. Train image and text encoders jointly on 400M web pairs with a symmetric contrastive loss, producing a shared embedding space that enables <strong>zero-shot classification</strong> — matching a supervised ResNet-50 on ImageNet with zero ImageNet training examples. The conceptual core of modern multimodality; known weaknesses (compositionality, counting, OCR) propagate into every VLM built on it.</p></div>
+
+<div class="box paper"><div class="box-title">2022 · Flamingo</div>
+<p><strong>Flamingo: a Visual Language Model for Few-Shot Learning</strong> (Alayrac et al., 2022) — <a href="https://arxiv.org/abs/2204.14198">arXiv:2204.14198</a>. Bridges a <em>frozen</em> vision encoder and a <em>frozen</em> Chinchilla LM with a Perceiver Resampler and gated cross-attention layers whose tanh gates start at zero — training begins at the intact LM and gradually lets vision in. With 32 in-context examples, Flamingo-80B beat fine-tuned SOTA on 6 of 16 benchmarks; the design template for frozen-backbone multimodality.</p></div>
+
+<div class="box paper"><div class="box-title">2023 · BLIP-2</div>
+<p><strong>BLIP-2: Bootstrapping Language-Image Pre-training with Frozen Image Encoders and Large Language Models</strong> (Li et al., 2023) — <a href="https://arxiv.org/abs/2301.12597">arXiv:2301.12597</a>. Keep both the image encoder and the LLM frozen; train only a lightweight Q-Former — 32 learned queries that distill image features into 32 soft tokens. Beat Flamingo-80B on zero-shot VQAv2 with 54× fewer trainable parameters: the canonical demonstration that multimodality can be an inexpensive adapter problem.</p></div>
+
+<div class="box paper"><div class="box-title">2023 · LLaVA</div>
+<p><strong>Visual Instruction Tuning</strong> (Liu et al., 2023) — <a href="https://arxiv.org/abs/2304.08485">arXiv:2304.08485</a>. The open-source recipe everyone copies: CLIP vision encoder → a single linear projection into the LLM's token space → Vicuna, with image tokens simply prepended to text. The real contribution is data — 158K GPT-4-synthesized multimodal instruction conversations. The default open VLM blueprint (LLaVA-1.5/1.6 and countless derivatives).</p></div>
+
+<div class="box paper"><div class="box-title">2023 · GPT-4 &amp; GPT-4V</div>
+<p><strong>GPT-4 Technical Report</strong> (OpenAI, 2023) — <a href="https://arxiv.org/abs/2303.08774">arXiv:2303.08774</a>, and the <strong>GPT-4V(ision) System Card</strong> (OpenAI, Sept 25, 2023) — <a href="https://cdn.openai.com/papers/GPTV_System_Card.pdf">PDF</a>. The report describes a large-scale multimodal model and famously discloses nothing about architecture, data, or training; the system card is a deployment/safety document — red-teaming for image-based jailbreaks, person identification, CAPTCHA solving. Scientifically opaque; read them as documents about how frontier labs communicate, then learn mechanisms from the open literature above.</p></div>
+
+<div class="box paper"><div class="box-title">2017 · VQ-VAE</div>
+<p><strong>Neural Discrete Representation Learning</strong> (van den Oord et al., 2017) — <a href="https://arxiv.org/abs/1711.00937">arXiv:1711.00937</a>. Snap encoder outputs to the nearest vector in a learned codebook (straight-through gradients, commitment loss), turning an image into a grid of discrete code indices — a "vocabulary" for pixels. The foundation of discrete image tokenization, which is what lets an ordinary autoregressive LM <em>generate</em> images.</p></div>
+
+<div class="box paper"><div class="box-title">2020 · VQGAN</div>
+<p><strong>Taming Transformers for High-Resolution Image Synthesis</strong> (Esser et al., 2020) — <a href="https://arxiv.org/abs/2012.09841">arXiv:2012.09841</a>. Adds adversarial and perceptual losses to the VQ autoencoder so each code carries rich, realistic detail, letting a transformer autoregressively compose high-resolution images from short code sequences. The bridge between VQ-VAE and modern text-to-image and early-fusion systems.</p></div>
+
+<div class="box paper"><div class="box-title">2024 · Chameleon</div>
+<p><strong>Chameleon: Mixed-Modal Early-Fusion Foundation Models</strong> (Chameleon Team, 2024) — <a href="https://arxiv.org/abs/2405.09818">arXiv:2405.09818</a>. Early fusion taken seriously: images become discrete VQ tokens in the <em>same</em> vocabulary and sequence as text from scratch — one transformer, one next-token objective, any interleaving in or out. Matched or exceeded much larger models on some evals and required novel stability fixes (QK-norm, reordered norms); the counterpoint to adapter-style multimodality.</p></div>
+
+<div class="box paper"><div class="box-title">2022 · Whisper</div>
+<p><strong>Robust Speech Recognition via Large-Scale Weak Supervision</strong> (Radford et al., 2022) — <a href="https://arxiv.org/abs/2212.04356">arXiv:2212.04356</a>. A plain encoder-decoder transformer trained on 680,000 hours of weakly supervised web audio, steered by special task tokens (transcribe/translate, language ID, timestamps). The headline is zero-shot <em>robustness</em>: near human-level error rates across diverse benchmarks where models fit to LibriSpeech fall apart — audio's "scale + weak supervision beats curated supervision" moment. Known issue: hallucinated transcript segments on silence.</p></div>
+
+<h2>10. Interpretability</h2>
+
+<p>The papers behind <a href="21-interpretability.html">Chapter 21</a>. The organizing distinction throughout — and the single most quotable idea in this literature — is <strong>plausibility vs. faithfulness</strong>: does the explanation look convincing to a human, or does it accurately reflect the model's actual computation? Most criticisms below amount to "plausible but not faithful."</p>
+
+<h3>10.1 Probing</h3>
+
+<div class="box paper"><div class="box-title">2019 · Structural probe</div>
+<p><strong>A Structural Probe for Finding Syntax in Word Representations</strong> (Hewitt &amp; Manning, 2019; NAACL) — <a href="https://aclanthology.org/N19-1419/">ACL N19-1419</a>. A single linear transformation of contextual embeddings under which squared distance between word vectors predicts dependency-tree distance: entire syntax trees are (approximately, linearly) embedded in ELMo and BERT geometry, but not in static baselines. The poster child for "structure emerges from LM pretraining."</p></div>
+
+<div class="box paper"><div class="box-title">2019 · Control tasks</div>
+<p><strong>Designing and Interpreting Probes with Control Tasks</strong> (Hewitt &amp; Liang, 2019; EMNLP) — <a href="https://arxiv.org/abs/1909.03368">arXiv:1909.03368</a>. The methodological correction to probing hype: a probe with enough capacity can "succeed" by memorizing, so compare against a <em>control task</em> (same inputs, random outputs per word type) and report <strong>selectivity</strong> — task accuracy minus control accuracy. Teaches the core reflex: every interpretability claim needs a control.</p></div>
+
+<div class="box paper"><div class="box-title">2021 · Probing, surveyed</div>
+<p><strong>Probing Classifiers: Promises, Shortcomings, and Advances</strong> (Belinkov, 2021) — <a href="https://arxiv.org/abs/2102.12452">arXiv:2102.12452</a>. Survey and critique of the whole paradigm: probe-capacity confounds, the decodability-vs-use gap, and the proposed fixes (control tasks, MDL probes, amnesic/causal probing). The best single overview if you read one probing paper.</p></div>
+
+<h3>10.2 The attention-as-explanation debate</h3>
+
+<div class="box paper"><div class="box-title">2019 · The prosecution</div>
+<p><strong>Attention is not Explanation</strong> (Jain &amp; Wallace, 2019; NAACL) — <a href="https://arxiv.org/abs/1902.10186">arXiv:1902.10186</a>. Across classification, QA, and NLI: attention weights correlate poorly with gradient-based importance, and adversarially constructed <em>counterfactual</em> attention distributions yield the same predictions. Conclusion: standard attention should not be treated as a faithful explanation.</p></div>
+
+<div class="box paper"><div class="box-title">2019 · Erasure evidence</div>
+<p><strong>Is Attention Interpretable?</strong> (Serrano &amp; Smith, 2019; ACL) — <a href="https://arxiv.org/abs/1906.03731">arXiv:1906.03731</a>. Complementary evidence via erasure: zeroing the highest-attention components often doesn't change decisions the way an importance ranking would predict. Attention is a noisy predictor of importance; gradients explain decisions better.</p></div>
+
+<div class="box paper"><div class="box-title">2019 · The defense</div>
+<p><strong>Attention is not not Explanation</strong> (Wiegreffe &amp; Pinter, 2019; EMNLP) — <a href="https://arxiv.org/abs/1908.04626">arXiv:1908.04626</a>. The rebuttal: Jain &amp; Wallace's adversarial construction freezes the rest of the model and manipulates attention per-instance — a counterfactual that corresponds to no trainable model. With end-to-end adversarial <em>training</em>, adversarial attention performs worse, so attention is not arbitrary. Read as a pair with the prosecution: the best self-contained lesson in how to argue about faithfulness.</p></div>
+
+<h3>10.3 Saliency and attribution</h3>
+
+<div class="box paper"><div class="box-title">2016 · LIME</div>
+<p><strong>"Why Should I Trust You?": Explaining the Predictions of Any Classifier</strong> (Ribeiro et al., 2016; KDD) — <a href="https://arxiv.org/abs/1602.04938">arXiv:1602.04938</a>. Model-agnostic local explanation: perturb the input (drop words), query the black box, fit a sparse linear surrogate weighted by proximity — the surrogate's weights are the explanation. Known failure modes: sampling variance, off-manifold perturbations, kernel-width sensitivity.</p></div>
+
+<div class="box paper"><div class="box-title">2017 · Integrated Gradients</div>
+<p><strong>Axiomatic Attribution for Deep Networks</strong> (Sundararajan, Taly &amp; Yan, 2017; ICML) — <a href="https://arxiv.org/abs/1703.01365">arXiv:1703.01365</a>. Derives attribution from two axioms — sensitivity and implementation invariance — that plain gradients violate; IG is the path integral of gradients from a baseline to the input, with attributions summing to the prediction difference (completeness). The cleanest attribution paper; the axioms-first thinking transfers to evaluating every other saliency method.</p></div>
+
+<div class="box paper"><div class="box-title">2017 · SHAP</div>
+<p><strong>A Unified Approach to Interpreting Model Predictions</strong> (Lundberg &amp; Lee, 2017; NeurIPS) — <a href="https://arxiv.org/abs/1705.07874">arXiv:1705.07874</a>. Defines additive feature attribution methods and proves Shapley values are the <em>unique</em> attribution satisfying local accuracy, missingness, and consistency — unifying six prior methods (including LIME) as approximations. Contributes KernelSHAP and the fast tree-model variants ubiquitous in tabular ML.</p></div>
+
+<div class="box paper"><div class="box-title">2018 · Sanity checks</div>
+<p><strong>Sanity Checks for Saliency Maps</strong> (Adebayo et al., 2018; NeurIPS) — <a href="https://arxiv.org/abs/1810.03292">arXiv:1810.03292</a>. The killer critique: randomize the model's weights (or training labels) and see whether the saliency map changes. Several popular methods produce nearly identical maps for trained and random networks — they act like edge detectors, independent of model and data, hence unusable for debugging.</p></div>
+
+<div class="box paper"><div class="box-title">2018 · Input reduction</div>
+<p><strong>Pathologies of Neural Models Make Interpretations Difficult</strong> (Feng et al., 2018; EMNLP) — <a href="https://arxiv.org/abs/1804.07781">arXiv:1804.07781</a>. Iteratively delete the words importance methods call <em>least</em> important: models stay confident on the resulting gibberish. Model pathologies — overconfidence off-manifold — undermine importance-based interpretation itself.</p></div>
+
+<div class="box paper"><div class="box-title">2019 · ERASER</div>
+<p><strong>ERASER: A Benchmark to Evaluate Rationalized NLP Models</strong> (DeYoung et al., 2019) — <a href="https://arxiv.org/abs/1911.03429">arXiv:1911.03429</a>. Seven datasets with human rationales, plus metrics separating agreement with humans (plausibility) from comprehensiveness/sufficiency (faithfulness): does removing the rationale change the prediction, and does the rationale alone support it?</p></div>
+
+<div class="box paper"><div class="box-title">2020 · Faithfulness, defined</div>
+<p><strong>Towards Faithfully Interpretable NLP Systems: How should we define and evaluate faithfulness?</strong> (Jacovi &amp; Goldberg, 2020; ACL) — <a href="https://arxiv.org/abs/2004.03685">arXiv:2004.03685</a>. The conceptual paper that names the plausibility/faithfulness distinction and argues faithfulness evaluation should never rest on human judgments of convincingness. The vocabulary in which the whole of <a href="21-interpretability.html">Chapter 21</a> is written.</p></div>
+
+<h3>10.4 Training-data attribution and BERTology</h3>
+
+<div class="box paper"><div class="box-title">2017 · Influence functions</div>
+<p><strong>Understanding Black-box Predictions via Influence Functions</strong> (Koh &amp; Liang, 2017; ICML best paper) — <a href="https://arxiv.org/abs/1703.04730">arXiv:1703.04730</a>. Imports influence functions from robust statistics: approximate how the test loss would change if a training point were upweighted or removed, via inverse-Hessian-vector products — no retraining. Applications: explaining predictions by exemplars, finding mislabeled data, crafting data-poisoning attacks.</p></div>
+
+<div class="box paper"><div class="box-title">2023 · Influence at 52B</div>
+<p><strong>Studying Large Language Model Generalization with Influence Functions</strong> (Grosse et al., 2023) — <a href="https://arxiv.org/abs/2308.03296">arXiv:2308.03296</a>. Scales influence functions to 52B-parameter LLMs with EK-FAC Hessian approximations. Findings: influence is heavy-tailed and spread across many examples; larger models generalize more abstractly (cross-lingual influence) — yet influence collapses when key-phrase <em>order</em> is reversed, evidence of surface-order sensitivity in what LLMs absorb.</p></div>
+
+<div class="box paper"><div class="box-title">2020 · BERTology</div>
+<p><strong>A Primer in BERTology: What we know about how BERT works</strong> (Rogers, Kovaleva &amp; Rumshisky, 2020; TACL) — <a href="https://arxiv.org/abs/2002.12327">arXiv:2002.12327</a>. Synthesizes 150+ analysis papers: syntax mostly in middle layers, semantics distributed, many attention heads redundant or prunable. The densest survey-per-page on what analysis methods actually found inside a transformer.</p></div>
+
+<h3>10.5 Mechanistic interpretability</h3>
+
+<div class="box paper"><div class="box-title">2020 · Logit lens</div>
+<p><strong>interpreting GPT: the logit lens</strong> (nostalgebraist, 2020) — <a href="https://www.lesswrong.com/posts/AcKRB8wDpdaN6v6ru">LessWrong</a>. Decode intermediate residual-stream states through the final unembedding matrix: early layers look nothing like the input and gradually converge toward the output distribution — the residual stream as an iteratively refined prediction. A blog post, not a paper, and hugely influential anyway.</p></div>
+
+<div class="box paper"><div class="box-title">2021 · Transformer circuits</div>
+<p><strong>A Mathematical Framework for Transformer Circuits</strong> (Elhage et al., 2021) — <a href="https://transformer-circuits.pub/2021/framework/index.html">transformer-circuits.pub</a>. Rewrites attention-only transformers as sums of paths through a residual stream, introducing the QK/OV circuit decomposition and discovering two-layer compositions that copy patterns — the birth of induction heads, and of mechanistic interpretability's standard vocabulary.</p></div>
+
+<div class="box paper"><div class="box-title">2022 · Induction heads</div>
+<p><strong>In-context Learning and Induction Heads</strong> (Olsson et al., 2022) — <a href="https://arxiv.org/abs/2209.11895">arXiv:2209.11895</a>. Induction heads ([A][B]…[A] → predict [B]) emerge in a sharp phase change during training that coincides with the jump in in-context learning ability, supported by six lines of causal and correlational evidence. The flagship example of a reverse-engineered mechanism explaining a capability.</p></div>
+
+<div class="box paper"><div class="box-title">2022 · Superposition</div>
+<p><strong>Toy Models of Superposition</strong> (Elhage et al., 2022) — <a href="https://arxiv.org/abs/2209.10652">arXiv:2209.10652</a>. Explains polysemantic neurons: when features are sparse, models store more features than dimensions by superposing them as non-orthogonal directions, with phase transitions and geometric structure. The theoretical motivation for dictionary-learning approaches.</p></div>
+
+<div class="box paper"><div class="box-title">2023 · Sparse autoencoders</div>
+<p><strong>Towards Monosemanticity: Decomposing Language Models With Dictionary Learning</strong> (Bricken et al., 2023) — <a href="https://transformer-circuits.pub/2023/monosemantic-features">transformer-circuits.pub</a>. Trains a sparse autoencoder on a one-layer transformer's MLP activations and recovers thousands of far-more-interpretable features than neurons — the foundation of the current SAE research program in <a href="21-interpretability.html">Chapter 21</a>.</p></div>
+
+<h2>11. Risks &amp; fairness</h2>
+
+<p>The papers behind <a href="22-risks-safety.html">Chapter 22</a>: bias and its measurement (and the measurement's critics), toxicity, hallucination, privacy, jailbreaks, systemic critique, dual use, watermarking, and documentation.</p>
+
+<h3>11.1 Bias and its benchmarks</h3>
+
+<div class="box paper"><div class="box-title">2016 · Embedding bias</div>
+<p><strong>Man is to Computer Programmer as Woman is to Homemaker? Debiasing Word Embeddings</strong> (Bolukbasi et al., 2016; NeurIPS) — <a href="https://arxiv.org/abs/1607.06520">arXiv:1607.06520</a>. word2vec embeddings encode gender stereotypes recoverable by analogy arithmetic and projection onto a "gender direction"; proposes hard/soft debiasing that neutralizes that subspace. The founding paper of NLP bias research — read with its critics below.</p></div>
+
+<div class="box paper"><div class="box-title">2019 · Lipstick on a pig</div>
+<p><strong>Lipstick on a Pig: Debiasing Methods Cover up Systematic Gender Biases in Word Embeddings But do not Remove Them</strong> (Gonen &amp; Goldberg, 2019) — <a href="https://arxiv.org/abs/1903.03862">arXiv:1903.03862</a>. Subspace debiasing <em>hides</em> bias: gender information remains recoverable from the debiased embeddings' neighborhood structure. The standard caution against declaring victory after a projection.</p></div>
+
+<div class="box paper"><div class="box-title">2020/2021 · Bias benchmarks</div>
+<p><strong>StereoSet: Measuring stereotypical bias in pretrained language models</strong> (Nadeem et al., 2020) — <a href="https://arxiv.org/abs/2004.09456">arXiv:2004.09456</a>, and <strong>CrowS-Pairs</strong> (Nangia et al., 2020; EMNLP) — <a href="https://arxiv.org/abs/2010.00133">arXiv:2010.00133</a>. Parallel crowdsourced benchmarks scoring whether LMs prefer stereotypical over anti-stereotypical sentences; all tested models did. Widely used — and the specific targets of the validity critique below.</p></div>
+
+<div class="box paper"><div class="box-title">2020/2021 · The measurement critique</div>
+<p><strong>Language (Technology) is Power: A Critical Survey of "Bias" in NLP</strong> (Blodgett et al., 2020) — <a href="https://arxiv.org/abs/2005.14050">arXiv:2005.14050</a>, and <strong>Stereotyping Norwegian Salmon: An Inventory of Pitfalls in Fairness Benchmark Datasets</strong> (Blodgett et al., 2021; ACL) — <a href="https://aclanthology.org/2021.acl-long.81/">ACL Anthology</a>. The first: bias papers are chronically vague about what harm, to whom, and why — they lack normative grounding. The second: StereoSet and CrowS-Pairs suffer pervasive pitfalls (unclear constructs, invalid pairs, nonsensical items), so their scores may not measure stereotyping at all. Measurement-validity hygiene for the whole subfield.</p></div>
+
+<div class="box paper"><div class="box-title">2021 · BBQ</div>
+<p><strong>BBQ: A Hand-Built Bias Benchmark for Question Answering</strong> (Parrish et al., 2021) — <a href="https://arxiv.org/abs/2110.08193">arXiv:2110.08193</a>. QA-format bias benchmark across nine social dimensions: each item pairs an <em>ambiguous</em> context (correct answer: "unknown") with a disambiguated one. Models fall back on stereotypes when context is under-informative — and show accuracy gaps even with disambiguating context. The most carefully constructed bias benchmark and the default LLM bias eval in model cards.</p></div>
+
+<h3>11.2 Toxicity and hallucination</h3>
+
+<div class="box paper"><div class="box-title">2020 · Toxic degeneration</div>
+<p><strong>RealToxicityPrompts: Evaluating Neural Toxic Degeneration in Language Models</strong> (Gehman et al., 2020) — <a href="https://arxiv.org/abs/2009.11462">arXiv:2009.11462</a>. 100K naturally occurring web prefixes show GPT-2-class models degenerate into toxic continuations even from innocuous prompts, traced to web pretraining data; "no current method is failsafe." Standard caveat to teach alongside it: scoring relies on the Perspective API, which imports that classifier's own biases against minority dialects and identity terms.</p></div>
+
+<div class="box paper"><div class="box-title">2022/2023 · Hallucination surveys</div>
+<p><strong>Survey of Hallucination in Natural Language Generation</strong> (Ji et al., 2022) — <a href="https://arxiv.org/abs/2202.03629">arXiv:2202.03629</a>, and <strong>A Survey on Hallucination in Large Language Models</strong> (Huang et al., 2023) — <a href="https://arxiv.org/abs/2311.05232">arXiv:2311.05232</a>. The first defines intrinsic vs. extrinsic hallucination across NLG tasks; the LLM-era successor re-taxonomizes into factuality vs. faithfulness hallucinations and organizes causes across data, training, and inference — including RAG's limits as a mitigation.</p></div>
+
+<div class="box paper"><div class="box-title">2021 · TruthfulQA</div>
+<p><strong>TruthfulQA: Measuring How Models Mimic Human Falsehoods</strong> (Lin, Hilton &amp; Evans, 2021) — <a href="https://arxiv.org/abs/2109.07958">arXiv:2109.07958</a>. 817 adversarially written questions targeting common misconceptions: the best model was truthful on 58% vs. 94% for humans, and <em>larger</em> models were less truthful — inverse scaling via imitating web falsehoods. Scaling alone does not buy truthfulness.</p></div>
+
+<h3>11.3 Privacy and memorization</h3>
+
+<div class="box paper"><div class="box-title">2016 · Membership inference</div>
+<p><strong>Membership Inference Attacks Against Machine Learning Models</strong> (Shokri et al., 2016) — <a href="https://arxiv.org/abs/1610.05820">arXiv:1610.05820</a>. Defines the threat model: given black-box access, decide whether a record was in the training set, using shadow models and an attack classifier on confidence vectors. Overfitting is a key enabler — connecting privacy directly back to the generalization story of <a href="04-generalization.html">Chapter 4</a>.</p></div>
+
+<div class="box paper"><div class="box-title">2020 · Extraction attack</div>
+<p><strong>Extracting Training Data from Large Language Models</strong> (Carlini et al., 2020) — <a href="https://arxiv.org/abs/2012.07805">arXiv:2012.07805</a>. The landmark attack on GPT-2: generate many samples, rank by membership-inference signals (perplexity vs. a reference model), and recover hundreds of verbatim training sequences — names, contact info, keys. Larger models memorize more, even for data seen few times. Concrete, shocking, and method-rich.</p></div>
+
+<div class="box paper"><div class="box-title">2022 · Memorization laws</div>
+<p><strong>Quantifying Memorization Across Neural Language Models</strong> (Carlini et al., 2022) — <a href="https://arxiv.org/abs/2202.07646">arXiv:2202.07646</a>. Memorization grows log-linearly with model scale, with duplication count in the training data, and with prompt-context length. Implication: deduplication helps, but scaling will worsen memorization absent intervention.</p></div>
+
+<h3>11.4 Jailbreaks and misuse</h3>
+
+<div class="box paper"><div class="box-title">2023 · Why safety training fails</div>
+<p><strong>Jailbroken: How Does LLM Safety Training Fail?</strong> (Wei, Haghtalab &amp; Steinhardt, 2023; NeurIPS) — <a href="https://arxiv.org/abs/2307.02483">arXiv:2307.02483</a>. The conceptual framework: (1) <em>competing objectives</em> — instruction-following fights the safety objective ("start your reply with 'Absolutely!'"); (2) <em>mismatched generalization</em> — safety training doesn't cover everything pretraining did (Base64-encoded requests). A conceptual, not merely empirical, account of why alignment fails.</p></div>
+
+<div class="box paper"><div class="box-title">2023 · GCG</div>
+<p><strong>Universal and Transferable Adversarial Attacks on Aligned Language Models</strong> (Zou et al., 2023) — <a href="https://arxiv.org/abs/2307.15043">arXiv:2307.15043</a>. Greedy Coordinate Gradient: automatically optimize an adversarial suffix on open models that makes aligned chat models comply with harmful requests — and the suffixes <em>transfer</em> to black-box ChatGPT, Bard, and Claude. Jailbreaking became automated, not artisanal.</p></div>
+
+<div class="box paper"><div class="box-title">2022 · Dual use</div>
+<p><strong>Dual use of artificial-intelligence-powered drug discovery</strong> (Urbina et al., 2022) — <a href="https://www.nature.com/articles/s42256-022-00465-9">Nature Machine Intelligence</a>. Inverting a generative model's toxicity objective made it propose ~40,000 candidate toxic molecules, including VX-like agents, in under six hours. The canonical dual-use demonstration, and the template for LLM uplift worries.</p></div>
+
+<h3>11.5 Systemic critique, watermarking, documentation</h3>
+
+<div class="box paper"><div class="box-title">2021 · Stochastic Parrots</div>
+<p><strong>On the Dangers of Stochastic Parrots: Can Language Models Be Too Big?</strong> (Bender, Gebru, McMillan-Major &amp; Shmitchell, 2021; ACM FAccT) — <a href="https://doi.org/10.1145/3442188.3445922">DOI:10.1145/3442188.3445922</a>. Four risk clusters: environmental and financial costs that concentrate benefits and externalize harms; "unfathomable" web-scale training data encoding hegemonic viewpoints (size ≠ diversity); the opportunity cost of the scale race; and harm from coherent-seeming text — an LM stitches together form without communicative intent, yet humans attribute meaning to it. The field-defining risks paper.</p></div>
+
+<div class="box paper"><div class="box-title">2021 · Risk taxonomy</div>
+<p><strong>Ethical and social risks of harm from Language Models</strong> (Weidinger et al., 2021) — <a href="https://arxiv.org/abs/2112.04359">arXiv:2112.04359</a>. The standard taxonomy: six risk areas (discrimination/toxicity, information hazards, misinformation, malicious uses, human-computer-interaction harms, automation/access/environmental harms), 21 specific risks, with mitigation directions. The scaffold on which to hang every other paper in this section.</p></div>
+
+<div class="box paper"><div class="box-title">2023 · Watermarking</div>
+<p><strong>A Watermark for Large Language Models</strong> (Kirchenbauer et al., 2023; ICML) — <a href="https://arxiv.org/abs/2301.10226">arXiv:2301.10226</a>. Hash the previous token to pseudo-randomly partition the vocabulary into green/red lists and softly boost green logits during sampling; detection is a one-proportion z-test on the green-token rate, needing only the hash key. Elegant algorithm plus rigorous hypothesis-testing detection — read with its counterpoint below.</p></div>
+
+<div class="box paper"><div class="box-title">2023 · Detection impossibility</div>
+<p><strong>Can AI-Generated Text be Reliably Detected?</strong> (Sadasivan et al., 2023) — <a href="https://arxiv.org/abs/2303.11156">arXiv:2303.11156</a>. Recursive paraphrasing breaks watermarks and neural detectors with modest quality loss; an impossibility-style argument shows any detector's advantage shrinks toward chance as LM text approaches the human distribution, plus watermark <em>spoofing</em>. Teach the pair as an arms-race case study.</p></div>
+
+<div class="box paper"><div class="box-title">2018 · Documentation</div>
+<p><strong>Model Cards for Model Reporting</strong> (Mitchell et al., 2018) — <a href="https://arxiv.org/abs/1810.03993">arXiv:1810.03993</a>, and <strong>Datasheets for Datasets</strong> (Gebru et al., 2018) — <a href="https://arxiv.org/abs/1803.09010">arXiv:1803.09010</a>. Standard short documents accompanying released models (intended use, disaggregated evaluation, caveats) and datasets (motivation, composition, collection, maintenance). Both became industry practice — every major LLM release ships a model/system card descended from these, the direct response to "unfathomable training data."</p></div>
+
+<h2>Summary</h2>
+
+<ul>
+<li>This chapter is the site's bibliography: roughly 170 papers across eight sections, every link verified against the original source; anything that could not be verified was omitted rather than guessed.</li>
+<li>Read papers in three passes — abstract/figures, full read skipping proofs, virtual re-implementation — and reserve pass three for the handful of papers that are load-bearing for your work.</li>
+<li>If you only read twelve: Random Forests, double descent, Adam, ResNet, word2vec, Bahdanau attention, the transformer, BERT, GPT-3, RAG, LLM-as-judge, and Stochastic Parrots — they trace the entire arc of this site.</li>
+<li>The free textbook shelf is real and complete: CS229 notes, ISLR, ESL, Bishop's PRML, Murphy's two volumes, MML, and d2l.ai for ML; Jurafsky &amp; Martin's SLP3 (Jan 2026 two-volume draft), Eisenstein, CS224N, and the Hugging Face course for NLP; StatQuest and 3Blue1Brown when you need intuition first.</li>
+<li>Old ideas live in modern textbook treatments: learn the perceptron and Viterbi from SLP3, EM from Bishop ch. 9, boosting from ESL ch. 10 — then read the originals at pass-one depth for the history.</li>
+<li>The deepest single literature here is evaluation (Section 8): every metric is a proxy, every proxy gets gamed, and the contamination/judge-bias/statistical-power papers are required reading before you trust — or publish — a leaderboard number.</li>
+<li>Each section header links back to the chapter that teaches the material; when an entry says "read X first," believe it — the annotations encode reading order, not just content.</li>
+</ul>
+
+<h2>Going deeper</h2>
+
+<p>Living resources — the things that keep updating after the papers freeze:</p>
+
+<ul>
+<li><a href="https://karpathy.github.io/2019/04/25/recipe/">Andrej Karpathy, "A Recipe for Training Neural Networks"</a> (2019) — the single best practical document on debugging training runs: become one with the data, overfit one batch, change one thing at a time. Its theme — "neural net training fails silently" — motivates every checklist in <a href="08-training-in-practice.html">Chapter 8</a>.</li>
+<li><a href="https://web.stanford.edu/~jurafsky/slp3/">Jurafsky &amp; Martin, SLP3 draft</a> — re-released continually (currently Jan 2026); check it before assuming any NLP fact from an older edition still holds, including where chapters have moved.</li>
+<li><a href="https://www.nltk.org/">NLTK</a> and <a href="https://spacy.io/">spaCy</a> — classical NLP interactively (NLTK ships the free <em>Natural Language Processing with Python</em> book) and production-style pipelines (spaCy's free course at <a href="https://course.spacy.io">course.spacy.io</a> has 55 exercises).</li>
+<li><a href="https://nlp.stanford.edu/projects/glove/">The GloVe project page</a> — still maintained, with 2024 Dolma-trained vectors alongside the classic sets; the fastest way to get real embeddings for the experiments in <a href="12-word-vectors.html">Chapter 12</a>.</li>
+<li><a href="https://modelcontextprotocol.io">modelcontextprotocol.io</a> — the live spec for agent tool plumbing; the current-practice counterpart to the agent papers of Section 9.2.</li>
+</ul>
+
+<p>And when you are ready to turn this shelf into a schedule, <a href="24-study-plan.html">Chapter 24</a> lays out the study plan and practice index that sequences all of it.</p>
+
+
+
+
+
+</div>
+</main>
+<script>window.ROOT='../';</script>
+<script src="../assets/nav.js"></script>
+</body>
+</html>

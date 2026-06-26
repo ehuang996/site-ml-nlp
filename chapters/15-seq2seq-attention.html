@@ -1,0 +1,572 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>15 · Seq2seq, Attention & MT — Zero to Hero: ML & NLP</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+  onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'\\(',right:'\\)',display:false}]});"></script>
+</head>
+<body>
+<main>
+<div class="content">
+
+<h1>Seq2seq, Attention &amp; Machine Translation</h1>
+<p class="chapter-meta">Part II · ~60 min read · What this chapter assumes: RNN/LSTM language models, teacher forcing, and cross-entropy training from <a href="14-language-models-rnns.html">Chapter 14</a>; the softmax from <a href="03-linear-classification.html">Chapter 3</a>; word embeddings from <a href="12-word-vectors.html">Chapter 12</a>; and the sequence-labeling setup of <a href="13-sequence-labeling.html">Chapter 13</a> for contrast · What you'll be able to do after: write the autoregressive factorization and explain why per-position independence fails for translation, trace an encoder–decoder forward pass including <code>&lt;BOS&gt;</code>/<code>&lt;EOS&gt;</code> and teacher forcing, compute attention weights and context vectors by hand, run beam search on a scored tree and apply length normalization, compute BLEU with clipping and the brevity penalty, and write the three-step self-attention recipe that Chapter 16 builds into a Transformer.</p>
+
+<p><a href="14-language-models-rnns.html">Chapter 14</a> ended with a model that can continue any text: an RNN that reads a prefix and predicts the next word. This chapter asks for something harder — produce a <em>new</em> sequence that depends on an <em>input</em> sequence. Translate Chinese into English. Compress a document into a summary. Answer an utterance with a response. Machine translation is where this problem was cracked, and it is the proving ground on which almost all of modern NLP's machinery was invented: the encoder–decoder architecture, attention, beam search, BLEU — and, at the very end of the road, the Transformer. We build up the architecture and decoding story first, then work the attention arithmetic in detail and reach the punchline that opens Chapter 16.</p>
+
+<h2>1. Machine translation: the proving ground</h2>
+
+<h3>1.1 Seq2seq generation, and why it's not sequence labeling</h3>
+
+<p>Define the task cleanly. The input is a sequence \(X = \{x_1, x_2, \dots, x_L\}\) with each token \(x_i \in \mathcal{X}\) (the source vocabulary); the output is a sequence \(Y = \{y_1, y_2, \dots, y_T\}\) with each \(y_i \in \mathcal{Y}\) (the target vocabulary); and the model is a conditional distribution \(p_\theta(Y \mid X)\). The pressing question is <strong>"How?"</strong>, because answering it is the whole point of this chapter. The same template covers translation (English in, Japanese out), summarization (document in, short description out), response generation, image captioning, and speech recognition — change what \(X\) is, keep the machinery.</p>
+
+<p>Our running example, which we'll reuse throughout: the Chinese sentence 麦克斯 在 南加大 工作 (four tokens: Max / at / USC / work) translates to "Max is working at USC" (five tokens). Stare at that for a second, because it already kills the tools you have. In <a href="13-sequence-labeling.html">Chapter 13</a>, sequence labeling assigned each input token \(x_i\) its own label \(y_i\) — output length <em>equals</em> input length, and each label comes from a small tag set. Here two differences are worth flagging:</p>
+
+<ul>
+<li><strong>The length of \(Y\) can differ from the length of \(X\)</strong> — four Chinese tokens became five English ones. No fixed token-to-label correspondence exists.</li>
+<li><strong>The output space \(\mathcal{Y}\) is enormous</strong> — every position chooses from the whole target vocabulary (tens of thousands of words), not a few dozen POS tags.</li>
+</ul>
+
+<h3>1.2 The statistical era: word alignments and a 360-page manual</h3>
+
+<p>Before neural networks, the dominant approach was <strong>statistical machine translation (SMT)</strong>, and a brisk, pointed history is worth recalling. The foundational idea is the <strong>word alignment</strong>: a hidden correspondence between source and target words. The key intuition: <em>two words are more likely to be aligned when they occur more frequently in translation pairs.</em> An example: across the pairs 我 不 知道 ↔ "I don't know", 我 是 学生 ↔ "I am a student", and 我 爱 喝 茶 ↔ "I love drinking tea", the token 我 co-occurs with "I" every single time — so co-occurrence statistics alone can teach a model that 我 means "I".</p>
+
+<div class="box mathbox"><div class="box-title">The math — IBM alignment models</div>
+<p>Let \(e\) be an English sentence with \(l\) words and \(f\) a foreign sentence with \(m\) words. An <strong>alignment</strong> is a vector \(a = \{a_1, \dots, a_m\}\) where \(a_j \in \{0, \dots, l\}\): each foreign word position \(j\) points at one English position, with index \(0\) meaning a special NULL word (for foreign words that translate nothing in particular). There are \((l+1)^m\) possible alignments. <strong>IBM Model 1</strong> puts a uniform prior over them:</p>
+$$p(a \mid e, m) = \frac{1}{(l+1)^m},$$
+<p>while <strong>IBM Model 2</strong> learns a position-dependent distortion \(p(a \mid e, m) = \prod_{j=1}^{m} q(a_j \mid j, l, m)\) — alignments near the diagonal can be made more likely. Either way, the translation model marginalizes over all alignments:</p>
+$$p(f \mid e) = \sum_{a \in \mathcal{A}} p(a \mid e, m)\, p(f \mid a, e, m).$$
+<p>In words: the probability of the foreign sentence is a sum, over every possible word-correspondence, of (probability of that correspondence) × (probability of the foreign words given it). The alignments are never observed — they are latent variables, trained with the EM algorithm you met in <a href="09-unsupervised.html">Chapter 9</a> (EM is the training method here, though we won't derive it; Models 3–6 exist but we pass over them).</p>
+</div>
+
+<div class="box example"><div class="box-title">Worked example — counting alignments</div>
+<p>A concrete illustration: \(e = \) "And the program has been implemented" (\(l = 6\)) aligned to \(f = \) "Le programme a ete mis en application" (\(m = 7\)), with arrows like program→programme and implemented→mis/en/application, and "And" pointing at the NULL node. How many alignments are there? Each of the 7 French positions independently picks one of \(6 + 1 = 7\) targets (six English words plus NULL), so</p>
+$$(l+1)^m = 7^7 = 823{,}543.$$
+<p>Under IBM Model 1, every one of those 823,543 alignments has prior probability \(1/823{,}543\). The point to absorb: even toy sentences have a combinatorially huge hidden-alignment space, which is exactly why you marginalize with dynamic programming and EM rather than enumerate.</p>
+</div>
+
+<p>On top of word alignments came phrase-based models (align multi-word chunks, not single words), and on top of those came <strong>heavy engineering</strong>: the Moses SMT system and its <strong>"360 pages manual"</strong> — a running joke, and a serious point. SMT worked, but it was a pipeline of separately engineered, separately trained components: alignment models, phrase tables, reordering models, language models, tuned weights. Hold two things from this section in mind, because both return transformed: (1) the idea that translation has a hidden <em>alignment</em> structure, and (2) the pain of pipelines, which end-to-end training will erase.</p>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Why can't the Chapter 13 sequence-labeling machinery translate, even in principle?</summary><p>Two structural reasons: the output length can differ from the input length (no per-token correspondence to label), and the output space is the entire target vocabulary rather than a small tag set. A third, statistical reason arrives in Section 2.1: labeling-style factorizations predict positions independently given \(X\), which translation cannot tolerate.</p></details>
+<details><summary>In the alignment notation, why does each \(a_j\) range over \(\{0, \dots, l\}\) rather than \(\{1, \dots, l\}\)?</summary><p>Index 0 is the NULL alignment: a foreign word may correspond to no English word at all (in the example above, "And" aligns to the NULL node). That's why there are \((l+1)^m\) alignments, not \(l^m\).</p></details>
+<details><summary>What makes the alignments "latent", and what algorithm trains a model with latent variables?</summary><p>The training data contains sentence <em>pairs</em> but never the word-to-word correspondences; those are unobserved structure that the model posits. The IBM models are trained with EM — alternate between inferring a distribution over alignments given current parameters (E-step) and re-estimating translation probabilities given those soft alignments (M-step), exactly the pattern of <a href="09-unsupervised.html">Chapter 9</a>.</p></details>
+</div>
+
+<h2>2. Seq2seq: the encoder–decoder architecture</h2>
+
+<h3>2.1 The autoregressive factorization</h3>
+
+<p>Neural machine translation replaces the whole SMT pipeline with one network trained end-to-end. The first question is how to factorize \(p_\theta(Y \mid X)\). Sequence labeling (Chapter 13's neural version) used per-position conditional independence: \(p_\theta(Y \mid X) = \prod_{t=1}^{T} p_\theta(y_t \mid X)\), every label predicted independently given the input. So why not for seq2seq generation? Because it is <strong>not a good choice</strong> here — and the next paragraph shows why.</p>
+
+<p>The counterexample is the source 我 不 知道, which has at least three valid translations: "I don't know" (3 tokens), "I do not know" (4 tokens), and "I have no idea" (4 tokens). If each \(y_t\) is predicted independently given \(X\), position 2 might commit to "have" (from the third translation) while position 4 commits to "know" (from the second) — the model can emit chimeras like "I have not know", because no position knows which translation the others chose. Each output word depends on <em>what has already been generated</em>, not just on the source. The fix is to factorize by the chain rule:</p>
+
+<div class="box mathbox"><div class="box-title">The math — autoregressive factorization</div>
+$$p_\theta(Y \mid X) = \prod_{t=1}^{T} p_\theta(y_t \mid y_{\lt t},\, X)$$
+<p>Symbol by symbol: \(y_t\) is the next token to predict; \(y_{\lt t}\) is the <em>history</em> — all target tokens already generated before step \(t\); \(X\) is the entire source sentence; and \(\theta\) is the network's parameters. Three points are worth memorizing verbatim:</p>
+<ol>
+<li><strong>Autoregressive factorization is just chain-rule.</strong> It is an identity from probability, not a modeling choice.</li>
+<li><strong>It does NOT assume any independence.</strong> Unlike the labeling factorization, nothing is thrown away.</li>
+<li><strong>We now need to model each factor</strong> \(p_\theta(y_t \mid y_{\lt t}, X)\) — one next-token distribution per step, conditioned on history and source.</li>
+</ol>
+</div>
+
+<p>If that equation looks familiar, it should: it is <a href="14-language-models-rnns.html">Chapter 14</a>'s language-model chain rule with an extra conditioning variable \(X\) bolted on. A seq2seq model is a language model that reads something first.</p>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>This factorization is, unchanged, how every modern LLM generates text: one token at a time, each conditioned on everything before it (with the "source" nowadays being your prompt). Everything downstream of this equation in the chapter — teacher forcing, <code>&lt;EOS&gt;</code> stopping, greedy vs. beam decoding — applies verbatim to ChatGPT-era models. It's also quietly exam-relevant: quiz2 Q5.4 asks you to set up next-word prediction as supervised learning and name its loss; the answer (cross-entropy, \(-\log \hat{y}^{(t)}_{w_t}\)) is exactly the per-factor training loss below.</p>
+</div>
+
+<h3>2.2 Encoder and decoder</h3>
+
+<p>Now build a network with one module per job. The definitions: the <strong>encoder</strong> converts the input sequence into a sequence of vectors; the <strong>decoder</strong> converts those encoded vectors into a sequence in the output space. Concretely, the encoder is the bidirectional LSTM you already trust from Chapter 13/14 — it reads 麦克斯 在 南加大 工作 and produces one hidden vector per source token, each summarizing that token in the context of the whole sentence. The decoder is a <em>unidirectional</em> LSTM: it runs left to right only, because at generation time the future doesn't exist yet. The two are joined by a single connection — picture it as a red arrow — carrying the encoder's final state into the decoder's initial state. Remember that arrow; it is about to become the villain.</p>
+
+<p>Two special tokens make the bookkeeping work. <code>&lt;BOS&gt;</code> (begin of sentence, also written <code>&lt;S&gt;</code> in figures) is the decoder's input at step 1, so \(y_0 = \langle\text{BOS}\rangle\); <code>&lt;EOS&gt;</code> (end of sentence) is appended to the target, so for "Max is working at USC" the decoder's training targets run \(y_1, \dots, y_6 = \) Max, is, working, at, USC, <code>&lt;EOS&gt;</code>. The decoder's <em>input</em> at step \(t\) is the <em>previous</em> token \(y_{t-1}\), so its inputs run \(y_0, \dots, y_{T-1}\). This bookkeeping matters again in Section 4: <code>&lt;EOS&gt;</code> is the answer to "when should the decoder stop?"</p>
+
+<figure>
+<svg viewBox="0 0 880 240" xmlns="http://www.w3.org/2000/svg" font-family="sans-serif">
+<defs><marker id="arr1" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker>
+<marker id="arrR1" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#b91c1c"/></marker></defs>
+<text x="20" y="24" font-size="13" fill="#0f766e" font-weight="bold">Encoder (bidirectional LSTM)</text>
+<text x="430" y="24" font-size="13" fill="#555" font-weight="bold">Decoder (left-to-right LSTM)</text>
+<!-- encoder boxes -->
+<rect x="20" y="95" width="64" height="36" fill="#d9f2ee" stroke="#0f766e"/>
+<rect x="100" y="95" width="64" height="36" fill="#d9f2ee" stroke="#0f766e"/>
+<rect x="180" y="95" width="64" height="36" fill="#d9f2ee" stroke="#0f766e"/>
+<rect x="260" y="95" width="64" height="36" fill="#d9f2ee" stroke="#0f766e"/>
+<!-- bidirectional links -->
+<line x1="84" y1="106" x2="100" y2="106" stroke="#0f766e" marker-end="url(#arr1)"/>
+<line x1="100" y1="122" x2="84" y2="122" stroke="#0f766e" marker-end="url(#arr1)"/>
+<line x1="164" y1="106" x2="180" y2="106" stroke="#0f766e" marker-end="url(#arr1)"/>
+<line x1="180" y1="122" x2="164" y2="122" stroke="#0f766e" marker-end="url(#arr1)"/>
+<line x1="244" y1="106" x2="260" y2="106" stroke="#0f766e" marker-end="url(#arr1)"/>
+<line x1="260" y1="122" x2="244" y2="122" stroke="#0f766e" marker-end="url(#arr1)"/>
+<!-- encoder inputs -->
+<text x="52" y="185" font-size="14" text-anchor="middle">麦克斯</text>
+<text x="132" y="185" font-size="14" text-anchor="middle">在</text>
+<text x="212" y="185" font-size="14" text-anchor="middle">南加大</text>
+<text x="292" y="185" font-size="14" text-anchor="middle">工作</text>
+<line x1="52" y1="168" x2="52" y2="135" stroke="#555" marker-end="url(#arr1)"/>
+<line x1="132" y1="168" x2="132" y2="135" stroke="#555" marker-end="url(#arr1)"/>
+<line x1="212" y1="168" x2="212" y2="135" stroke="#555" marker-end="url(#arr1)"/>
+<line x1="292" y1="168" x2="292" y2="135" stroke="#555" marker-end="url(#arr1)"/>
+<!-- bottleneck arrow -->
+<line x1="324" y1="113" x2="416" y2="113" stroke="#b91c1c" stroke-width="3" marker-end="url(#arrR1)"/>
+<text x="370" y="98" font-size="12" fill="#b91c1c" text-anchor="middle">one fixed vector</text>
+<text x="370" y="148" font-size="12" fill="#b91c1c" text-anchor="middle" font-weight="bold">the bottleneck</text>
+<!-- decoder boxes -->
+<rect x="420" y="95" width="56" height="36" fill="#f4f1ea" stroke="#999"/>
+<rect x="492" y="95" width="56" height="36" fill="#f4f1ea" stroke="#999"/>
+<rect x="564" y="95" width="56" height="36" fill="#f4f1ea" stroke="#999"/>
+<rect x="636" y="95" width="56" height="36" fill="#f4f1ea" stroke="#999"/>
+<rect x="708" y="95" width="56" height="36" fill="#f4f1ea" stroke="#999"/>
+<rect x="780" y="95" width="56" height="36" fill="#f4f1ea" stroke="#999"/>
+<!-- decoder chain -->
+<line x1="476" y1="113" x2="492" y2="113" stroke="#555" marker-end="url(#arr1)"/>
+<line x1="548" y1="113" x2="564" y2="113" stroke="#555" marker-end="url(#arr1)"/>
+<line x1="620" y1="113" x2="636" y2="113" stroke="#555" marker-end="url(#arr1)"/>
+<line x1="692" y1="113" x2="708" y2="113" stroke="#555" marker-end="url(#arr1)"/>
+<line x1="764" y1="113" x2="780" y2="113" stroke="#555" marker-end="url(#arr1)"/>
+<!-- decoder inputs -->
+<text x="448" y="185" font-size="12" text-anchor="middle">&lt;BOS&gt;</text>
+<text x="520" y="185" font-size="12" text-anchor="middle">Max</text>
+<text x="592" y="185" font-size="12" text-anchor="middle">is</text>
+<text x="664" y="185" font-size="12" text-anchor="middle">working</text>
+<text x="736" y="185" font-size="12" text-anchor="middle">at</text>
+<text x="808" y="185" font-size="12" text-anchor="middle">USC</text>
+<line x1="448" y1="168" x2="448" y2="135" stroke="#555" marker-end="url(#arr1)"/>
+<line x1="520" y1="168" x2="520" y2="135" stroke="#555" marker-end="url(#arr1)"/>
+<line x1="592" y1="168" x2="592" y2="135" stroke="#555" marker-end="url(#arr1)"/>
+<line x1="664" y1="168" x2="664" y2="135" stroke="#555" marker-end="url(#arr1)"/>
+<line x1="736" y1="168" x2="736" y2="135" stroke="#555" marker-end="url(#arr1)"/>
+<line x1="808" y1="168" x2="808" y2="135" stroke="#555" marker-end="url(#arr1)"/>
+<!-- decoder outputs -->
+<text x="448" y="52" font-size="12" text-anchor="middle">Max</text>
+<text x="520" y="52" font-size="12" text-anchor="middle">is</text>
+<text x="592" y="52" font-size="12" text-anchor="middle">working</text>
+<text x="664" y="52" font-size="12" text-anchor="middle">at</text>
+<text x="736" y="52" font-size="12" text-anchor="middle">USC</text>
+<text x="808" y="52" font-size="12" text-anchor="middle">&lt;EOS&gt;</text>
+<line x1="448" y1="95" x2="448" y2="62" stroke="#555" marker-end="url(#arr1)"/>
+<line x1="520" y1="95" x2="520" y2="62" stroke="#555" marker-end="url(#arr1)"/>
+<line x1="592" y1="95" x2="592" y2="62" stroke="#555" marker-end="url(#arr1)"/>
+<line x1="664" y1="95" x2="664" y2="62" stroke="#555" marker-end="url(#arr1)"/>
+<line x1="736" y1="95" x2="736" y2="62" stroke="#555" marker-end="url(#arr1)"/>
+<line x1="808" y1="95" x2="808" y2="62" stroke="#555" marker-end="url(#arr1)"/>
+<text x="448" y="215" font-size="11" fill="#888" text-anchor="middle">y₀</text>
+<text x="808" y="215" font-size="11" fill="#888" text-anchor="middle">y₅</text>
+<text x="52" y="215" font-size="11" fill="#888" text-anchor="middle">x₁</text>
+<text x="292" y="215" font-size="11" fill="#888" text-anchor="middle">x₄</text>
+</svg>
+<figcaption>Figure 1 — The vanilla encoder–decoder on our running example. A bidirectional LSTM encodes the source; its final state (red arrow) initializes a left-to-right decoder whose input at each step is the previous target token. Everything the decoder will ever know about the source must squeeze through that single red arrow.</figcaption>
+</figure>
+
+<h3>2.3 Training: teacher forcing and maximum likelihood</h3>
+
+<p>Training is maximum likelihood on the autoregressive factorization:</p>
+
+$$
+\max_\theta\; p_\theta(Y \mid X) = \prod_{t=1}^{T} p_\theta(y_t \mid y_{\lt t},\, X),
+$$
+
+<p>implemented exactly as in Chapter 14: at each step the decoder's hidden state passes through a softmax classifier over the target vocabulary, the loss is the cross-entropy \(-\log p_\theta(y_t \mid y_{\lt t}, X)\) of the true next token, and — crucially — the decoder's input at step \(t\) is the <em>ground-truth</em> token \(y_{t-1}\), not whatever the model would have predicted. That is <strong>teacher forcing</strong>, and it works step by step on the running example: at \(t=1\) the decoder consumes <code>&lt;S&gt;</code> and is scored on producing "Max"; at \(t=2\) it consumes the gold token "Max" (even if it had wanted to say something else) and is scored on "is"; and so on, the per-step factors multiplying into the full likelihood. Gradients then <strong>back-propagate through both decoder and encoder</strong> — one loss, one network, end to end. Compare that single sentence with SMT's pipeline of separately engineered components, and you understand why the field switched.</p>
+
+<p>The catch, stated plainly: you need a really big training corpus. A representative example is the WMT Russian–English dataset — <strong>36 million sentence pairs</strong> (for instance, "Машинный перевод - это круто!" ↔ "Machine translation is cool!").</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Sequence to Sequence Learning with Neural Networks</strong> (Sutskever et al., 2014) — <a href="https://arxiv.org/abs/1409.3215">arXiv:1409.3215</a>. The vanilla seq2seq paper, and the first of two essential readings: stacked 4-layer LSTMs, encoder squeezing the source into a fixed vector, decoder generating autoregressively, 34.8 BLEU on WMT'14 English→French. Famously found that <em>reversing the source sentence</em> improves translation by shortening the distance between early source words and early target words — a hack whose very necessity advertises the architecture's weakness, and which attention is about to make obsolete.</p>
+</div>
+
+<div class="box warning"><div class="box-title">Common confusion</div>
+<p><em>"If the decoder is fed gold tokens during training, isn't that cheating?"</em> Two different regimes, two different inputs. During <strong>training</strong>, you feed gold history (teacher forcing) because you're estimating each conditional \(p_\theta(y_t \mid y_{\lt t}, X)\) at the true history — and because feeding the model's own early garbage would make learning unstable. During <strong>decoding</strong> (Section 4), no gold exists, so the model consumes its own previous outputs. The mismatch between the two regimes has a name — <em>exposure bias</em>: the model trains only on gold prefixes but at test time must keep going from its own mistakes, which it has never practiced recovering from. Know which regime a question is asking about before answering.</p>
+</div>
+
+<h3>2.4 The fixed-vector bottleneck</h3>
+
+<p>Now the villain. Look again at Figure 1's red arrow. Here is the crux: <strong>a single encoding vector needs to capture <em>all the information</em> about the source sentence.</strong> Whatever the encoder understood about a 40-word sentence — every entity, every clause, every nuance — must survive compression into one fixed-size vector, because that vector is the decoder's only window onto the source. The junction between the last encoder state and the first decoder state is the <strong>bottleneck</strong>.</p>
+
+<p>There is a second problem: <strong>longer sequences can lead to vanishing gradients</strong>. Trace the gradient path from the loss at the <em>final</em> decoder step backwards through every decoder state, across the bottleneck, and into an <em>early</em> encoder state — dozens of multiplications by recurrent weight matrices, each of which (as you saw quantitatively in <a href="14-language-models-rnns.html">Chapter 14</a>, and will see again with hard numbers in Section 6) can shrink the signal toward zero. Early source words barely feel the training signal from late output words.</p>
+
+<div class="box intuition"><div class="box-title">Intuition</div>
+<p>Translating with a vanilla encoder–decoder is like listening to an entire paragraph in Chinese, being allowed to write <em>one sticky note of fixed size</em>, handing the note to a colleague, and having them produce the English from the note alone. For "Max works at USC" the note suffices. For a 60-word legal clause it cannot — not because the listener or the writer is bad, but because the note has fixed capacity while sentences don't. Attention's fix will be embarrassingly direct: let the colleague look back at the original sentence, at every word they write.</p>
+</div>
+
+<p>What was at stake shows up clearly on the "MT Progress" chart (source: Rico Sennrich): on WMT-style benchmarks, phrase-based SMT sat flat around 20–21 BLEU from 2013 to 2017. Vanilla seq2seq arrived in 2015 at roughly 17 — <em>below</em> the system it hoped to replace. Hold that thought through the next section, where one mechanism adds about six BLEU points in two years.</p>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Why exactly does the labeling factorization \(\prod_t p_\theta(y_t \mid X)\) produce outputs like "I have not know"?</summary><p>Each position's distribution is computed independently given \(X\). Since 我 不 知道 has several valid translations, each position's marginal mixes them: position 2's distribution puts mass on "have" (from "I have no idea") and "do" (from "I do not know") simultaneously. Independent sampling/argmax can pick "have" at one position and "know" at another, splicing incompatible translations. The autoregressive factorization fixes this because each token conditions on the tokens already chosen.</p></details>
+<details><summary>The encoder is bidirectional but the decoder is not. Why the asymmetry?</summary><p>The encoder sees a complete, given input — reading it in both directions only improves each position's representation. The decoder models \(p_\theta(y_t \mid y_{\lt t}, X)\): at generation time, tokens after \(t\) don't exist yet, so a right-to-left pass over the output is undefined. The decoder must be causal.</p></details>
+<details><summary>For the target "Max is working at USC", list the decoder's input and target at every training step.</summary><p>Inputs \((y_0,\dots,y_5)\): <code>&lt;BOS&gt;</code>, Max, is, working, at, USC. Targets \((y_1,\dots,y_6)\): Max, is, working, at, USC, <code>&lt;EOS&gt;</code>. Each step's loss is the cross-entropy of the target token under the predicted distribution; teacher forcing means the inputs are gold tokens regardless of the model's predictions.</p></details>
+<p>Practice: quiz2 Q5.4 — the same convert-to-supervised-learning + name-the-loss drill, for an unconditional language model.</p>
+</div>
+
+<h2>3. Attention: let the decoder look back</h2>
+
+<h3>3.1 The mechanism in three equations</h3>
+
+<p>The fix, stated crisply: <strong>at each time step, use all parts of the source sentence.</strong> Instead of one handoff at the start, every decoder step gets to consult every encoder vector, weighting them by relevance — and the weights are computed fresh at every step, because the word you're about to produce determines which source words matter right now.</p>
+
+<p>Set up the notation. Rename the encoder's output vectors \(c_1, c_2, \dots, c_n\) — the <em>context</em> vectors, one per source token. Let \(h_t\) be the decoder's hidden state at the current step. Attention is a function \(\operatorname{attn}([c_1, \dots, c_n], h_t)\) of all of them, computed in three moves:</p>
+
+<div class="box mathbox"><div class="box-title">The math — the attention stack</div>
+<p><strong>Step 1: scores.</strong> Compare the decoder state against every source position with a similarity function:</p>
+$$e_j^t = \operatorname{sim}(c_j,\, h_t), \quad \forall j \in \{1, \dots, n\} \qquad \text{(attention scores)}$$
+<p>One scalar per source position \(j\): "how relevant is source word \(j\) to what I'm generating at step \(t\)?" Bigger means more relevant.</p>
+<p><strong>Step 2: normalize.</strong> Push the score vector \(e^t = [e_1^t, \dots, e_n^t]\) through the softmax from <a href="03-linear-classification.html">Chapter 3</a>:</p>
+$$a^t = \operatorname{softmax}(e^t) \in (0,1)^n, \qquad a_j^t = \frac{\exp(e_j^t)}{\sum_{j'=1}^{n} \exp(e_{j'}^t)} \qquad \text{(attention distribution)}$$
+<p>Now the scores are positive and sum to 1 — a probability distribution over source positions.</p>
+<p><strong>Step 3: average.</strong> The attention output is the weighted average of the context vectors:</p>
+$$\operatorname{attn}([c_1, \dots, c_n], h_t) = \sum_{j=1}^{n} a_j^t\, c_j \;\in \mathbb{R}^d \qquad \text{(attention output)}$$
+<p>A convex combination of encoder vectors — mostly made of whichever source words scored highest — which is combined with \(h_t\) to predict the next token (picture it as a green vector sitting above each decoder state, with dashed arrows fanning in from every encoder state).</p>
+</div>
+
+<p>Notice what is <em>not</em> here: no enumeration of alignments, no \((l+1)^m\), no EM. The "alignment" is just a softmax, differentiable end to end, so it trains by backprop along with everything else. Scores → softmax → weighted average. That pipeline is worth burning into memory now, because Section 6 reuses it with different inputs, and Chapter 16 reuses it a few hundred times per forward pass.</p>
+
+<h3>3.2 A worked example, by hand</h3>
+
+<div class="box example"><div class="box-title">Worked example — softmax-weighted averaging</div>
+<p>Here is this exact computation worked end to end — it's the cleanest attention arithmetic you'll find. Setup: five word vectors \(\boldsymbol{e}^{(1)}, \dots, \boldsymbol{e}^{(5)}\) for the sentence <em>"I loved their mango ice-cream"</em>, and a query vector \(\boldsymbol{q}\) for the word <em>pineapple</em> (playing the role the decoder state \(h_t\) plays in MT). The similarity scores:</p>
+$$q^\top e^{(1)} = -0.3, \quad q^\top e^{(2)} = 0.8, \quad q^\top e^{(3)} = 0.2, \quad q^\top e^{(4)} = 2, \quad q^\top e^{(5)} = 1.5.$$
+<p>The next move is the softmax: \(d_i = \exp(q^\top e^{(i)}) \big/ \sum_{j=1}^{5} \exp(q^\top e^{(j)})\). Do it in full. Exponentiate each score:</p>
+$$e^{-0.3} \approx 0.741, \quad e^{0.8} \approx 2.226, \quad e^{0.2} \approx 1.221, \quad e^{2} \approx 7.389, \quad e^{1.5} \approx 4.482.$$
+<p>Sum: \(0.741 + 2.226 + 1.221 + 7.389 + 4.482 \approx 16.059\). Divide each by the sum:</p>
+$$\frac{0.741}{16.059} \approx 0.046, \quad \frac{2.226}{16.059} \approx 0.139, \quad \frac{1.221}{16.059} \approx 0.076, \quad \frac{7.389}{16.059} \approx 0.460, \quad \frac{4.482}{16.059} \approx 0.279$$
+<p>— which round to the weights \(0.04,\ 0.14,\ 0.07,\ 0.46,\ 0.29\) (rounding in the second decimal place may vary slightly). The output is the weighted average</p>
+$$\boldsymbol{o} = 0.04\,\boldsymbol{e}^{(1)} + 0.14\,\boldsymbol{e}^{(2)} + 0.07\,\boldsymbol{e}^{(3)} + 0.46\,\boldsymbol{e}^{(4)} + 0.29\,\boldsymbol{e}^{(5)}.$$
+<p>Read the result: <em>pineapple</em> attends overwhelmingly to <em>mango</em> (0.46) and <em>ice-cream</em> (0.29) — the semantically similar food words — and nearly ignores <em>I</em> (0.04). Also note the softmax's signature behavior: the gap between scores 2 and 1.5 (raw ratio 1.3×) becomes a weight ratio of 1.6×, while the gap between 2 and −0.3 becomes a 10× weight ratio. Exponentiation sharpens.</p>
+</div>
+
+<figure>
+<svg viewBox="0 0 640 310" xmlns="http://www.w3.org/2000/svg" font-family="sans-serif">
+<defs><marker id="arr2" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker>
+<marker id="arrT2" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#0f766e"/></marker></defs>
+<!-- encoder context vectors -->
+<rect x="30" y="200" width="60" height="34" fill="#f4f1ea" stroke="#999"/>
+<rect x="125" y="200" width="60" height="34" fill="#f4f1ea" stroke="#999"/>
+<rect x="220" y="200" width="60" height="34" fill="#f4f1ea" stroke="#999"/>
+<rect x="315" y="200" width="60" height="34" fill="#f4f1ea" stroke="#999"/>
+<text x="60" y="222" font-size="13" text-anchor="middle">c₁</text>
+<text x="155" y="222" font-size="13" text-anchor="middle">c₂</text>
+<text x="250" y="222" font-size="13" text-anchor="middle">c₃</text>
+<text x="345" y="222" font-size="13" text-anchor="middle">c₄</text>
+<text x="60" y="262" font-size="13" text-anchor="middle">麦克斯</text>
+<text x="155" y="262" font-size="13" text-anchor="middle">在</text>
+<text x="250" y="262" font-size="13" text-anchor="middle">南加大</text>
+<text x="345" y="262" font-size="13" text-anchor="middle">工作</text>
+<!-- decoder state -->
+<rect x="490" y="200" width="70" height="34" fill="#f4f1ea" stroke="#999"/>
+<text x="525" y="222" font-size="13" text-anchor="middle">h_t</text>
+<text x="525" y="262" font-size="12" text-anchor="middle" fill="#555">decoder state</text>
+<!-- attention output -->
+<rect x="470" y="40" width="110" height="36" fill="#d9f2ee" stroke="#0f766e" stroke-width="2"/>
+<text x="525" y="63" font-size="13" text-anchor="middle" fill="#0f766e">attention output</text>
+<!-- dashed arrows from contexts to attention -->
+<line x1="60" y1="200" x2="468" y2="62" stroke="#0f766e" stroke-dasharray="5,4" marker-end="url(#arrT2)"/>
+<line x1="155" y1="200" x2="468" y2="70" stroke="#0f766e" stroke-dasharray="5,4" marker-end="url(#arrT2)"/>
+<line x1="250" y1="200" x2="470" y2="80" stroke="#0f766e" stroke-dasharray="5,4" marker-end="url(#arrT2)"/>
+<line x1="345" y1="200" x2="480" y2="79" stroke="#0f766e" stroke-dasharray="5,4" stroke-width="2.5" marker-end="url(#arrT2)"/>
+<!-- weight labels -->
+<text x="218" y="125" font-size="12" fill="#0f766e">a₁ᵗ</text>
+<text x="280" y="135" font-size="12" fill="#0f766e">a₂ᵗ</text>
+<text x="342" y="148" font-size="12" fill="#0f766e">a₃ᵗ</text>
+<text x="404" y="162" font-size="12" fill="#0f766e" font-weight="bold">a₄ᵗ</text>
+<!-- solid arrow from h_t to attention -->
+<line x1="525" y1="200" x2="525" y2="80" stroke="#555" stroke-width="2" marker-end="url(#arr2)"/>
+<text x="540" y="145" font-size="12" fill="#555">query</text>
+<!-- recipe -->
+<text x="30" y="30" font-size="12" fill="#555">scores  e_j = sim(c_j, h_t)   →   softmax   →   weights a_j   →   output  Σ_j a_j c_j</text>
+</svg>
+<figcaption>Figure 2 — Attention at one decoder step. The decoder state \(h_t\) acts as a query against every encoder context vector; similarity scores pass through a softmax to become weights \(a_j^t\) (thicker dashed arrow = larger weight); the attention output is the weighted average, recomputed fresh at every decoding step.</figcaption>
+</figure>
+
+<h3>3.3 Choosing the similarity function</h3>
+
+<p>The one undefined symbol left is \(\operatorname{sim}\). Here is the standard taxonomy — and it's exam-worthy:</p>
+
+<ul>
+<li><strong>Dot-product attention:</strong> \(\operatorname{sim}(c_j, h_t) = c_j^\top h_t\). Zero parameters, but requires \(c\) and \(h\) to have equal dimensions.</li>
+<li><strong>Multiplicative (bilinear) attention:</strong> \(\operatorname{sim}(c_j, h_t) = c_j^\top W h_t\), with \(W\) a learnable matrix — a learned change of basis before the dot product, which also reconciles mismatched dimensions.</li>
+<li><strong>Additive attention:</strong> \(\operatorname{sim}(c_j, h_t) = v^\top \tanh(W_c c_j + W_h h_t)\), with learnable matrices \(W_c, W_h\) and vector \(v\) — a one-hidden-layer network that scores the pair.</li>
+</ul>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Neural Machine Translation by Jointly Learning to Align and Translate</strong> (Bahdanau et al., 2014; ICLR 2015) — <a href="https://arxiv.org/abs/1409.0473">arXiv:1409.0473</a>. The attention paper, and the second essential reading: the decoder computes a softmax-weighted sum over <em>all</em> encoder states at every output step, learning a soft alignment jointly with translation (using the additive score above). It removed the fixed-vector bottleneck, fixed degradation on long sentences — and is arguably the single most consequential architectural idea between LSTMs and Transformers.</p>
+</div>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Effective Approaches to Attention-based Neural Machine Translation</strong> (Luong et al., 2015; EMNLP 2015) — <a href="https://arxiv.org/abs/1508.04025">arXiv:1508.04025</a>. The systematizer: organizes attention into <em>global</em> (attend everywhere, as above) vs. <em>local</em> (attend within a predicted window) variants and compares scoring functions — dot, general (the bilinear form), and concat. Luong's multiplicative "dot" scoring is the direct ancestor of the Transformer's scaled dot-product attention in <a href="16-transformers-pretraining.html">Chapter 16</a>.</p>
+</div>
+
+<h3>3.4 Does it work? Numbers and pictures</h3>
+
+<p>The numbers come from Luong et al.'s WMT'14 English→German results table; the rows that matter tell a clear story. Their base NMT system: 11.3 BLEU. Add source reversal: +1.3. Add dropout: +1.4. Add <strong>global attention: +2.8</strong> — the single biggest jump from any component in the table, taking perplexity from 8.1 to 7.3 and BLEU to 16.8. Stacking the rest of their tricks (feed input, local attention, unk replacement, an 8-model ensemble) reaches <strong>23.0</strong> — beating both the best phrase-based WMT'14 system (20.7, Buck et al., 2014) and the best prior NMT systems (RNNsearch variants, up to 21.6; Jean et al., 2015). On the longer MT-progress timeline this is the moment neural MT overtakes phrase-based SMT: neural MT with attention (~23 in 2016) passes phrase-based SMT, then pulls far ahead in 2017 (~26.5) — and that 2017 result carries a label we'll explain in Section 6: <em>Transformer</em>. Google's production system (GNMT; Wu et al., 2016) likewise closed 58–87% of the human–machine quality gap across six language pairs in human side-by-side ratings — attention had left the lab.</p>
+
+<p>The prettiest evidence, though, is the attention heatmap (originally from Bahdanau et al.): generate French from English and plot each output word's attention weights over the source. The bright cells hug the diagonal — <em>accord</em>↔<em>agreement</em>, <em>signé</em>↔<em>signed</em>, <em>1992</em>↔<em>1992</em> — except for one conspicuous off-diagonal block: translating "European Economic Area", the French <em>zone économique européenne</em> attends in <strong>reversed order</strong>, because French puts the adjectives after the noun. Nobody told the model about French adjective order. The takeaway: attention weights are <strong>highly correlated with alignment.</strong> Close the loop with Section 1: the IBM models spent a decade modeling word alignment explicitly, with latent variables, \((l+1)^m\)-sized spaces, and EM. Attention learns the same structure as a <em>soft, differentiable byproduct</em> of translating better.</p>
+
+<div class="box warning"><div class="box-title">Common confusion</div>
+<p>"Attention weights show alignment, so attention weights explain the model's decisions." Tempting, widely assumed, and contested: a 2019 back-and-forth in the literature ("Attention is not Explanation," Jain &amp; Wallace, vs. "Attention is not <em>not</em> Explanation," Wiegreffe &amp; Pinter) showed that attention weights are not reliably faithful rationales — you can often find very different weightings that produce the same predictions. Soft alignment in MT is the favorable case, not the general rule. <a href="21-interpretability.html">Chapter 21</a> takes up what faithful explanation actually requires.</p>
+</div>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>This section is the hinge of the entire site. The +2.8 BLEU row in Luong's table is the empirical case that made attention non-optional; the heatmap is the conceptual case that attention computes <em>relationships between positions</em>, not just relevance to a decoder. Within two years the field concluded that if attention is this good, it shouldn't be a bolt-on to an RNN — it should be the whole architecture ("Attention Is All You Need," Section 6 and <a href="16-transformers-pretraining.html">Chapter 16</a>). Every LLM you use today is downstream of the three equations in Section 3.1: same scores, same softmax, same weighted average.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Two source positions have attention scores \(e_1 = 0\) and \(e_2 = \ln 4\). What are the attention weights?</summary><p>\(\exp(0) = 1\) and \(\exp(\ln 4) = 4\); the sum is 5, so \(a_1 = 1/5 = 0.2\) and \(a_2 = 4/5 = 0.8\). The attention output would be \(0.2\,c_1 + 0.8\,c_2\).</p></details>
+<details><summary>Which of the three scoring functions requires \(c_j\) and \(h_t\) to have the same dimension, and why don't the others?</summary><p>Dot-product attention, since \(c_j^\top h_t\) is undefined otherwise. Multiplicative attention's \(W\) can be rectangular (mapping \(h_t\) into \(c_j\)'s space), and additive attention's \(W_c\) and \(W_h\) separately project both into a shared hidden space before the \(\tanh\).</p></details>
+<details><summary>In what precise sense does attention replace the IBM models' alignment variable?</summary><p>IBM models treat alignment as a discrete latent variable \(a\) and must sum over \((l+1)^m\) configurations, learning via EM. Attention replaces the discrete choice with a softmax distribution \(a^t\) over source positions, computed by a differentiable function of the current states — so "alignment" is learned by ordinary backprop, jointly with translation, and the heatmap shows it recovers real alignments (including the French noun–adjective reversal) without alignment supervision.</p></details>
+<details><summary>Why must the attention weights be recomputed at every decoder step rather than once per sentence?</summary><p>Because relevance depends on what you're generating right now: producing "USC" needs 南加大, producing "working" needs 工作. The scores \(e_j^t = \operatorname{sim}(c_j, h_t)\) depend on \(h_t\), which changes every step — that's the superscript \(t\) doing real work.</p></details>
+</div>
+
+<h2>4. Decoding: turning probabilities into a sentence</h2>
+
+<h3>4.1 Exhaustive search is hopeless</h3>
+
+<p>Training gives you \(p_\theta(y_t \mid y_{\lt t}, X)\) for any prefix. Decoding asks: which complete output should we actually emit? The natural target is the most probable sequence, \(\arg\max_Y p_\theta(Y \mid X)\). Pause here for a quick question: if the vocabulary has size \(V = |\mathcal{Y}|\) and the sequence length is \(T\), exhaustive search costs <strong>(b) \(O(V^T)\)</strong> — not \(O(VT)\), not \(O(T^V)\). Every position multiplies the candidate count by \(V\). To feel the magnitude: with a modest \(V = 50{,}000\) and \(T = 20\), \(V^T = 50{,}000^{20} \approx 10^{94}\) sequences — comfortably more than the number of atoms in the observable universe. Exact decoding is off the table.</p>
+
+<h3>4.2 Greedy search</h3>
+
+<p>The cheapest approximation: at each step, take the single best token and feed it back in,</p>
+
+$$
+y_t^* = \arg\max_{y_t}\, p_\theta(y_t \mid y_{\lt t},\, X), \quad \forall t,
+$$
+
+<p>stopping when the model emits <code>&lt;EOS&gt;</code> — this is where the special tokens answer the question "When should the decoder stop translation?" Write greedy decoding with an "\(\approx\)" against the true argmax, and that symbol is the entire critique: greedy maximizes <em>each factor</em>, not the <em>product</em>. A slightly-suboptimal word now can lead into a region where every continuation is bad, and greedy can never back out — it's a myopic walk through the \(V^T\) tree along locally best edges. Note also the contrast with training: in Section 2.3's teacher forcing, the decoder consumed gold tokens; here it consumes its own predictions (the predicted word curves back in as the next input).</p>
+
+<h3>4.3 Beam search: a middle ground</h3>
+
+<p>Beam search keeps not one but \(K\) candidates alive (\(K\) = the <strong>beam size</strong>). The summary: at every step, keep the \(K\) most probable partial translations (<strong>hypotheses</strong>); the score of a hypothesis is its cumulative log-probability \(\sum_{t} \log p_\theta(y_t \mid y_{\lt t}, X)\) (always negative; closer to 0 is better); it is <em>not guaranteed to be optimal</em>, but vastly more efficient than exhaustive search. Each step expands every live hypothesis with its candidate next words, scores all children — child score = parent score + \(\log p(\text{word} \mid \text{prefix}, X)\) — and prunes back to the global top \(K\). The cost per step is \(O(KV)\) scorings, so the whole decode is linear in \(T\), not exponential.</p>
+
+<p>Here is a full example with \(K = 2\) (figure credit: Abigail See, Stanford CS224n). Walk it with Figure 3:</p>
+
+<figure>
+<svg viewBox="0 0 800 375" xmlns="http://www.w3.org/2000/svg" font-family="sans-serif">
+<defs><marker id="arr3" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#999"/></marker>
+<marker id="arrT3" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#0f766e"/></marker></defs>
+<!-- edges (plain) -->
+<line x1="88" y1="196" x2="118" y2="304" stroke="#aaa" marker-end="url(#arr3)"/>
+<line x1="200" y1="124" x2="230" y2="138" stroke="#aaa" marker-end="url(#arr3)"/>
+<line x1="200" y1="304" x2="230" y2="262" stroke="#aaa" marker-end="url(#arr3)"/>
+<line x1="200" y1="306" x2="230" y2="328" stroke="#aaa" marker-end="url(#arr3)"/>
+<line x1="312" y1="68" x2="342" y2="44" stroke="#aaa" marker-end="url(#arr3)"/>
+<line x1="312" y1="262" x2="342" y2="234" stroke="#aaa" marker-end="url(#arr3)"/>
+<line x1="312" y1="264" x2="342" y2="298" stroke="#aaa" marker-end="url(#arr3)"/>
+<line x1="424" y1="38" x2="454" y2="22" stroke="#aaa" marker-end="url(#arr3)"/>
+<line x1="424" y1="42" x2="454" y2="72" stroke="#aaa" marker-end="url(#arr3)"/>
+<line x1="424" y1="114" x2="454" y2="192" stroke="#aaa" marker-end="url(#arr3)"/>
+<line x1="536" y1="72" x2="566" y2="46" stroke="#aaa" marker-end="url(#arr3)"/>
+<line x1="536" y1="76" x2="566" y2="98" stroke="#aaa" marker-end="url(#arr3)"/>
+<line x1="536" y1="138" x2="566" y2="218" stroke="#aaa" marker-end="url(#arr3)"/>
+<line x1="648" y1="162" x2="678" y2="188" stroke="#aaa" marker-end="url(#arr3)"/>
+<line x1="648" y1="222" x2="678" y2="252" stroke="#aaa" marker-end="url(#arr3)"/>
+<line x1="648" y1="224" x2="678" y2="308" stroke="#aaa" marker-end="url(#arr3)"/>
+<!-- edges (winning path) -->
+<line x1="88" y1="192" x2="118" y2="126" stroke="#0f766e" stroke-width="2" marker-end="url(#arrT3)"/>
+<line x1="200" y1="118" x2="230" y2="76" stroke="#0f766e" stroke-width="2" marker-end="url(#arrT3)"/>
+<line x1="312" y1="74" x2="342" y2="106" stroke="#0f766e" stroke-width="2" marker-end="url(#arrT3)"/>
+<line x1="424" y1="118" x2="454" y2="132" stroke="#0f766e" stroke-width="2" marker-end="url(#arrT3)"/>
+<line x1="536" y1="134" x2="566" y2="158" stroke="#0f766e" stroke-width="2" marker-end="url(#arrT3)"/>
+<line x1="648" y1="158" x2="678" y2="138" stroke="#0f766e" stroke-width="2" marker-end="url(#arrT3)"/>
+<!-- col0 -->
+<rect x="10" y="188" width="78" height="24" fill="#d9f2ee" stroke="#0f766e" stroke-width="2"/><text x="49" y="204" font-size="12" text-anchor="middle">&lt;START&gt;</text>
+<!-- col1 -->
+<rect x="122" y="108" width="78" height="24" fill="#d9f2ee" stroke="#0f766e" stroke-width="2"/><text x="161" y="124" font-size="12" text-anchor="middle">he</text><text x="161" y="148" font-size="11" fill="#1d4ed8" text-anchor="middle">−0.7</text>
+<rect x="122" y="288" width="78" height="24" fill="#f4f1ea" stroke="#999"/><text x="161" y="304" font-size="12" text-anchor="middle">I</text><text x="161" y="328" font-size="11" fill="#1d4ed8" text-anchor="middle">−0.9</text>
+<!-- col2 -->
+<rect x="234" y="58" width="78" height="24" fill="#d9f2ee" stroke="#0f766e" stroke-width="2"/><text x="273" y="74" font-size="12" text-anchor="middle">hit</text><text x="273" y="98" font-size="11" fill="#1d4ed8" text-anchor="middle">−1.7</text>
+<rect x="234" y="128" width="78" height="24" fill="#f4f1ea" stroke="#999"/><text x="273" y="144" font-size="12" text-anchor="middle">struck</text><text x="273" y="168" font-size="11" fill="#1d4ed8" text-anchor="middle">−2.9</text>
+<rect x="234" y="248" width="78" height="24" fill="#f4f1ea" stroke="#999"/><text x="273" y="264" font-size="12" text-anchor="middle">was</text><text x="273" y="288" font-size="11" fill="#1d4ed8" text-anchor="middle">−1.6</text>
+<rect x="234" y="318" width="78" height="24" fill="#f4f1ea" stroke="#999"/><text x="273" y="334" font-size="12" text-anchor="middle">got</text><text x="273" y="358" font-size="11" fill="#1d4ed8" text-anchor="middle">−1.8</text>
+<!-- col3 -->
+<rect x="346" y="28" width="78" height="24" fill="#f4f1ea" stroke="#999"/><text x="385" y="44" font-size="12" text-anchor="middle">a</text><text x="385" y="68" font-size="11" fill="#1d4ed8" text-anchor="middle">−2.8</text>
+<rect x="346" y="98" width="78" height="24" fill="#d9f2ee" stroke="#0f766e" stroke-width="2"/><text x="385" y="114" font-size="12" text-anchor="middle">me</text><text x="385" y="138" font-size="11" fill="#1d4ed8" text-anchor="middle">−2.5</text>
+<rect x="346" y="218" width="78" height="24" fill="#f4f1ea" stroke="#999"/><text x="385" y="234" font-size="12" text-anchor="middle">hit</text><text x="385" y="258" font-size="11" fill="#1d4ed8" text-anchor="middle">−2.9</text>
+<rect x="346" y="288" width="78" height="24" fill="#f4f1ea" stroke="#999"/><text x="385" y="304" font-size="12" text-anchor="middle">struck</text><text x="385" y="328" font-size="11" fill="#1d4ed8" text-anchor="middle">−3.8</text>
+<!-- col4 -->
+<rect x="458" y="8" width="78" height="24" fill="#f4f1ea" stroke="#999"/><text x="497" y="24" font-size="12" text-anchor="middle">tart</text><text x="497" y="48" font-size="11" fill="#1d4ed8" text-anchor="middle">−4.0</text>
+<rect x="458" y="62" width="78" height="24" fill="#f4f1ea" stroke="#999"/><text x="497" y="78" font-size="12" text-anchor="middle">pie</text><text x="497" y="102" font-size="11" fill="#1d4ed8" text-anchor="middle">−3.4</text>
+<rect x="458" y="122" width="78" height="24" fill="#d9f2ee" stroke="#0f766e" stroke-width="2"/><text x="497" y="138" font-size="12" text-anchor="middle">with</text><text x="497" y="162" font-size="11" fill="#1d4ed8" text-anchor="middle">−3.3</text>
+<rect x="458" y="182" width="78" height="24" fill="#f4f1ea" stroke="#999"/><text x="497" y="198" font-size="12" text-anchor="middle">on</text><text x="497" y="222" font-size="11" fill="#1d4ed8" text-anchor="middle">−3.5</text>
+<!-- col5 -->
+<rect x="570" y="32" width="78" height="24" fill="#f4f1ea" stroke="#999"/><text x="609" y="48" font-size="12" text-anchor="middle">in</text><text x="609" y="72" font-size="11" fill="#1d4ed8" text-anchor="middle">−4.8</text>
+<rect x="570" y="86" width="78" height="24" fill="#f4f1ea" stroke="#999"/><text x="609" y="102" font-size="12" text-anchor="middle">with</text><text x="609" y="126" font-size="11" fill="#1d4ed8" text-anchor="middle">−4.5</text>
+<rect x="570" y="146" width="78" height="24" fill="#d9f2ee" stroke="#0f766e" stroke-width="2"/><text x="609" y="162" font-size="12" text-anchor="middle">a</text><text x="609" y="186" font-size="11" fill="#1d4ed8" text-anchor="middle">−3.7</text>
+<rect x="570" y="206" width="78" height="24" fill="#f4f1ea" stroke="#999"/><text x="609" y="222" font-size="12" text-anchor="middle">one</text><text x="609" y="246" font-size="11" fill="#1d4ed8" text-anchor="middle">−4.3</text>
+<!-- col6 -->
+<rect x="682" y="126" width="78" height="24" fill="#d9f2ee" stroke="#0f766e" stroke-width="2"/><text x="721" y="142" font-size="12" text-anchor="middle">pie</text><text x="721" y="166" font-size="11" fill="#1d4ed8" text-anchor="middle">−4.3</text>
+<rect x="682" y="180" width="78" height="24" fill="#f4f1ea" stroke="#999"/><text x="721" y="196" font-size="12" text-anchor="middle">tart</text><text x="721" y="220" font-size="11" fill="#1d4ed8" text-anchor="middle">−4.6</text>
+<rect x="682" y="244" width="78" height="24" fill="#f4f1ea" stroke="#999"/><text x="721" y="260" font-size="12" text-anchor="middle">pie</text><text x="721" y="284" font-size="11" fill="#1d4ed8" text-anchor="middle">−5.0</text>
+<rect x="682" y="300" width="78" height="24" fill="#f4f1ea" stroke="#999"/><text x="721" y="316" font-size="12" text-anchor="middle">tart</text><text x="721" y="340" font-size="11" fill="#1d4ed8" text-anchor="middle">−5.3</text>
+</svg>
+<figcaption>Figure 3 — Beam-search worked example, beam size \(K=2\) (figure after Abigail See's CS224n example). Blue numbers are cumulative log-probabilities; at each depth only the two highest-scoring hypotheses are expanded. The teal path is the backtracked winner: "he hit me with a pie", score −4.3.</figcaption>
+</figure>
+
+<ol>
+<li><strong>Step 1:</strong> <code>&lt;START&gt;</code> branches to "he" (−0.7) and "I" (−0.9). With \(K=2\), keep both.</li>
+<li><strong>Step 2:</strong> expand both: he→hit (−1.7), he→struck (−2.9); I→was (−1.6), I→got (−1.8). The global top 2 are "I was" (−1.6) and "he hit" (−1.7); the others are pruned. Check one edge's arithmetic: "he" at −0.7 became "he hit" at −1.7, so \(\log p(\text{hit} \mid \text{he}, X) = -1.7 - (-0.7) = -1.0\).</li>
+<li><strong>Step 3:</strong> hit→a (−2.8), hit→me (−2.5); was→hit (−2.9), was→struck (−3.8). Top 2: "he hit me" (−2.5) and "he hit a" (−2.8). Notice both survivors now descend from "he hit" — the entire "I was" branch, briefly the leader, is dead. Beam search hedges <em>across</em> steps in a way greedy cannot.</li>
+<li><strong>Step 4:</strong> a→tart (−4.0), a→pie (−3.4); me→with (−3.3), me→on (−3.5). Top 2: "he hit me with" (−3.3), "he hit a pie" (−3.4).</li>
+<li><strong>Step 5:</strong> pie→in (−4.8), pie→with (−4.5); with→a (−3.7), with→one (−4.3). Top 2: "…with a" (−3.7), "…with one" (−4.3).</li>
+<li><strong>Step 6:</strong> a→pie (−4.3), a→tart (−4.6); one→pie (−5.0), one→tart (−5.3). Best complete hypothesis: −4.3. <strong>Backtrack</strong> along the parent pointers: <code>&lt;START&gt;</code> → he → hit → me → with → a → pie. Output: <em>"he hit me with a pie."</em></li>
+</ol>
+
+<h3>4.4 Length normalization and the beam-search curse</h3>
+
+<p>Two practical wrinkles round out the picture (length-normalization and pseudocode details come from the standard NMT toolbox). First: every added token adds a <em>negative</em> log-probability, so longer hypotheses are systematically penalized, and the rawest version of beam search develops a taste for short outputs. The standard fix is <strong>length normalization</strong>: rank finished hypotheses by \(\text{score}/\text{len}^\alpha\) (with \(\alpha\) near 1, this is average log-probability per token) rather than raw score. A constructed micro-example: hypothesis A has score −4.3 over 6 tokens, hypothesis B has −3.9 over 4 tokens. Raw scores prefer B (−3.9 \(\gt\) −4.3); per-token scores give A \(= -4.3/6 \approx -0.72\) versus B \(= -3.9/4 \approx -0.98\), preferring A. Normalization can flip the ranking, and usually should.</p>
+
+<p>Second: you'd expect bigger beams to be monotonically better — more hypotheses, closer to the true argmax. Empirically, MT systems use \(K\) around 4–10, because <em>very large beams can make translations worse</em>: the "beam search curse." The diagnosis (Stahlberg &amp; Byrne, 2019, "On NMT Search Errors and Model Errors") is startling: search closer to the model's true argmax and you discover the model's most probable output is often degenerate — frequently the <em>empty</em> sentence. The model is miscalibrated at its mode, and a small beam's "search errors" were accidentally protecting you from it. Beam size acts as an accidental regularizer. Keep this in your pocket for <a href="17-evaluation.html">Chapter 17</a>: optimizing harder against a proxy objective can make real quality worse.</p>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>The \(O(V^T)\) complexity check is exactly the kind of question that shows up on exams — know why the branching factor is \(V\) and the depth is \(T\). And the decoding toolbox is current practice, not history: modern LLMs default to sampling variants for open-ended chat, but greedy and beam search remain the deterministic workhorses for translation and speech, and every serving stack reuses this section's vocabulary (hypotheses, cumulative log-probs, length penalties, early stopping on <code>&lt;EOS&gt;</code>).</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>With vocabulary size \(V\) and sequence length \(T\), what does exhaustive decoding cost — \(O(VT)\), \(O(V^T)\), or \(O(T^V)\)?</summary><p>\(O(V^T)\): each of the \(T\) positions multiplies the number of candidate sequences by \(V\), so the answer is (b). Per-step beam search instead scores \(O(KV)\) children and keeps \(K\), making the total linear in \(T\).</p></details>
+<details><summary>From Figure 3, what is \(\log p(\text{me} \mid \text{he hit}, X)\)?</summary><p>Child score minus parent score: \(-2.5 - (-1.7) = -0.8\).</p></details>
+<details><summary>At step 2 the best hypothesis was "I was" (−1.6), yet the final answer descends from "he hit" (−1.7). What does this tell you about greedy search and about beam search?</summary><p>Greedy-by-prefix would have committed to the "I was" branch and could never recover when its continuations turned out worse (−2.9, −3.8). Beam search kept the runner-up alive and let later evidence reverse the ranking. It still isn't optimal — with \(K=2\), anything outside the top two at any step is gone forever.</p></details>
+<details><summary>Why can increasing the beam size decrease translation quality?</summary><p>Because beam search's failure to find the model's true argmax was masking a <em>model</em> error: the highest-probability sequences under NMT models are often short or empty (Stahlberg &amp; Byrne, 2019). A bigger beam finds those degenerate modes more reliably. Small beams + length normalization act as an implicit regularizer against model miscalibration.</p></details>
+</div>
+
+<h2>5. BLEU: scoring a translation automatically</h2>
+
+<p>One loose end: this chapter has been throwing around BLEU scores — 34.8, 20.7, +2.8 — without defining them. So far BLEU has appeared only as a column in results tables. But you can't read an MT paper, or run an MT homework, without knowing what's behind the number, so here is the metric itself, following the original paper. The problem it solves: human evaluation of translations is slow and expensive, and "exact match against a reference" is hopeless because there are many correct translations (remember 我 不 知道). BLEU's compromise: give credit for <em>overlapping n-grams</em> with one or more reference translations, with two safeguards against gaming.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Bleu: a Method for Automatic Evaluation of Machine Translation</strong> (Papineni et al., 2002; ACL 2002) — <a href="https://aclanthology.org/P02-1040/">ACL Anthology P02-1040</a>. Modified (clipped) n-gram precision against references plus a brevity penalty; won the NAACL 2018 Test-of-Time Award and is still the default MT number despite well-documented flaws. Read it for the safeguards — each exists because the naive version is trivially gameable.</p>
+</div>
+
+<div class="box mathbox"><div class="box-title">The math — BLEU</div>
+<p>For \(n = 1, \dots, 4\), the <strong>modified n-gram precision</strong> \(p_n\) is: of all n-grams in the candidate, the fraction that also appear in a reference — where each candidate n-gram may be counted <em>at most as many times as it appears in any reference</em> (that cap is the "clipping"). Combine with a geometric mean and a <strong>brevity penalty</strong>:</p>
+$$\text{BLEU} = \text{BP} \cdot \exp\!\left(\sum_{n=1}^{4} \tfrac{1}{4} \ln p_n\right), \qquad \text{BP} = \min\!\left(1,\; e^{\,1 - r/c}\right),$$
+<p>where \(c\) is the total candidate length and \(r\) the reference length. Symbol by symbol: the \(\exp\)–\(\ln\) sandwich is just the geometric mean \((p_1 p_2 p_3 p_4)^{1/4}\), which forces a system to be good at <em>all</em> n-gram orders at once (one zero zeroes everything); BP is 1 when the candidate is at least reference-length, and decays exponentially when the candidate is shorter. BLEU is a <strong>corpus-level</strong> statistic — computed from counts pooled over the whole test set, not by averaging per-sentence scores.</p>
+</div>
+
+<p>Why each safeguard exists, via the two classic attacks. Attack one: unclipped precision is maximized by repetition. Against the reference "the cat is on the mat", the candidate <em>"the the the the the the"</em> has unigram precision \(6/6 = 1\) — every candidate word appears in the reference! Clipping caps "the" at its maximum reference count, 2, giving \(p_1 = 2/6 = 1/3\). Attack two: precision alone is maximized by saying almost nothing. The candidate <em>"the cat"</em> has a perfect clipped \(p_1 = 2/2 = 1\) — both words appear, within their caps — but with \(c = 2\) and \(r = 6\), \(\text{BP} = e^{\,1 - 6/2} = e^{-2} \approx 0.14\), an 86% haircut. Precision punishes saying wrong things; the brevity penalty punishes not saying enough. (BLEU has no recall term — the brevity penalty is its stand-in.)</p>
+
+<div class="box example"><div class="box-title">Worked example — BLEU-2 by hand</div>
+<p>Candidate: <em>"the cat sat on the mat"</em> (\(c = 6\)). Reference: <em>"the cat is on the mat"</em> (\(r = 6\)). (We use BLEU-2 — unigrams and bigrams — to keep the arithmetic small.)</p>
+<p><strong>Unigrams.</strong> Candidate counts: the ×2, cat ×1, sat ×1, on ×1, mat ×1. Reference counts: the ×2, cat ×1, is ×1, on ×1, mat ×1. Clipped matches: "the" min(2, 2) = 2, "cat" 1, "sat" 0, "on" 1, "mat" 1 → 5 matches out of 6 candidate unigrams: \(p_1 = 5/6 \approx 0.833\).</p>
+<p><strong>Bigrams.</strong> Candidate: "the cat", "cat sat", "sat on", "on the", "the mat" (5 of them). Reference: "the cat", "cat is", "is on", "on the", "the mat". Matches: "the cat", "on the", "the mat" → \(p_2 = 3/5 = 0.6\).</p>
+<p><strong>Brevity penalty.</strong> \(c = r = 6\), so \(\text{BP} = \min(1, e^{1 - 6/6}) = 1\).</p>
+<p><strong>Combine.</strong> \(\text{BLEU-2} = 1 \cdot \sqrt{p_1 p_2} = \sqrt{0.833 \times 0.6} = \sqrt{0.5} \approx 0.707\), i.e. a BLEU-2 of about 71 in the 0–100 convention. One wrong word ("sat" for "is") cost a sixth of the unigram credit and two-fifths of the bigram credit — higher-order n-grams punish local errors more, which is why they're in the average.</p>
+</div>
+
+<p><strong>What BLEU gets wrong.</strong> Treat BLEU as a corpus-level proxy with known failure modes, not a measure of meaning. It has poor correlation with human judgment at the sentence level and between high-quality systems; it is blind to meaning-preserving paraphrase ("USC employs Max" scores zero 4-gram overlap with "Max is working at USC" while meaning nearly the same); and it depends on tokenization, which is why comparable numbers require the standardized sacreBLEU implementation (Post, 2018). The sharpest critique is older than NMT: Callison-Burch et al. (2006) documented cases where BLEU improvements simply don't track human preference — a system can win the metric and lose the users — and "Tangled up in BLEU" (Mathur et al., 2020) renewed the charge with modern systems. For serious MT evaluation, learned metrics like COMET and BLEURT have largely superseded it; yet BLEU is still reported everywhere, because it's cheap, fast, and comparable across twenty years of literature. <a href="17-evaluation.html">Chapter 17</a> turns this story — proxy metrics, their failure modes, and what "evaluation" should mean — into a chapter of its own.</p>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>BLEU is the field's original cautionary tale about metrics, and it generalizes: any benchmark number you optimize — accuracy on a leaderboard, a reward model's score, an LLM judge's rating — inherits BLEU's pathologies the moment systems start optimizing against it (you saw a mechanical version with the beam-search curse, where searching harder for high model probability made outputs worse). If you build or use benchmarks in research, the discipline is the same one BLEU teaches: know exactly what the metric counts, how it's gamed, and where it diverges from the judgment it proxies.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Compute clipped \(p_1\) for candidate "mat mat mat" against reference "the cat is on the mat".</summary><p>"mat" appears 3 times in the candidate but at most once in the reference, so clipped matches = 1 out of 3 candidate unigrams: \(p_1 = 1/3\). Without clipping it would be a perfect 3/3.</p></details>
+<details><summary>Why does BLEU use a geometric rather than arithmetic mean of \(p_1, \dots, p_4\)?</summary><p>The geometric mean is dragged to zero by any single zero — so a candidate with decent unigram overlap but no correct 4-grams (word salad with the right vocabulary) can't coast on \(p_1\). An arithmetic mean would let strong low-order precision paper over absent fluency.</p></details>
+<details><summary>A system shortens all its outputs and its (unpenalized) precisions rise. What keeps its BLEU honest, and what's the quantitative effect for a candidate half the reference length?</summary><p>The brevity penalty: \(\text{BP} = e^{1 - r/c}\) for \(c \lt r\). At \(c = r/2\), \(\text{BP} = e^{1-2} = e^{-1} \approx 0.37\) — a 63% multiplicative penalty that no precision gain plausibly buys back.</p></details>
+</div>
+
+<h2>6. The punchline: if attention does the work, drop the recurrence</h2>
+
+<h3>6.1 What's still wrong with recurrence</h3>
+
+<p>Tally the evidence. Luong's table: attention is the largest single improvement. The heatmap: attention is doing the alignment — the actual <em>translation</em> work of matching output words to source words. So what is the recurrent network still contributing, and what is it costing? The case against recurrence comes down to two charges, illustrated on the sentence "I loved their mango ice-cream":</p>
+
+<ol>
+<li><strong>The bottleneck again, in miniature:</strong> an RNN must compress all necessary information into one hidden-state representation at every step — the same fixed-capacity problem as Section 2.4, now afflicting every position rather than just the encoder–decoder handoff.</li>
+<li><strong>Vanishing influence:</strong> the first input's contribution to later hidden states gets multiplied by the recurrent matrix once per step — writing it out along the unrolled chain: \(\approx W x^{(1)},\; \approx W^2 x^{(1)},\; \approx W^3 x^{(1)}, \dots\) After \(k\) steps, the first word's influence is \(\approx W^k x^{(1)}\). Repeated multiplication by the same matrix either explodes or — typically — dies.</li>
+</ol>
+
+<div class="box example"><div class="box-title">Worked example — \(W^{50} \approx 0\)</div>
+<p>Make the death concrete with a \(2 \times 2\) recurrent matrix:</p>
+$$\boldsymbol{W} = \begin{pmatrix} 0.8 & 0.2 \\ -0.6 & 0.9 \end{pmatrix}, \quad
+\boldsymbol{W}^5 = \begin{pmatrix} -0.31 & 0.35 \\ -1.06 & -0.13 \end{pmatrix}, \quad
+\boldsymbol{W}^{10} = \begin{pmatrix} -0.28 & -0.16 \\ 0.47 & -0.36 \end{pmatrix}, \quad
+\boldsymbol{W}^{50} = \begin{pmatrix} 0.01 & 0.00 \\ -0.01 & 0.01 \end{pmatrix}.$$
+<p>Focus on the \(W^{50}\) result: after 50 steps the matrix power is essentially the zero matrix, so an input 50 tokens back contributes essentially <em>nothing</em> to the current hidden state — the verdict is that inputs from sufficiently far away do not contribute to the hidden-state representation. The exam-worthy framing: repeated multiplication by a matrix with spectral radius below 1 drives contributions to zero — the vanishing-gradients problem of <a href="14-language-models-rnns.html">Chapter 14</a>, now in four numbers.</p>
+</div>
+
+<p>Attention has neither disease: it connects every position to every other position in <em>one step</em> — no repeated matrix powers, no fixed-size relay — and its output is a weighted average over <em>all</em> positions, not a single compressed state. This is the idea behind <strong>"Attention Is All You Need"</strong> (Vaswani et al., 2017): an architecture built <em>solely</em> from attention, dispensing with recurrence and convolutions entirely, hitting 28.4 BLEU on WMT 2014 English→German (more than 2 BLEU beyond the prior best, ensembles included) and a then-state-of-the-art 41.0 single-model BLEU on English→French after 3.5 days on 8 GPUs. Recall the MT-progress timeline, where the 2017 result was the Transformer — this is that paper. But before Chapter 16 builds it, we need its one new primitive.</p>
+
+<h3>6.2 Self-attention: every position queries every position</h3>
+
+<p>In Sections 3.1–3.2, attention had two distinct cast members: an external query (the decoder state, or <em>pineapple</em>) and a sequence being attended over. <strong>Self-attention</strong> erases the distinction: every position in the sequence simultaneously acts as a query against all positions (including itself), and every position gets its own attention output. For "I loved their mango ice-cream", that's five queries, five softmaxes, five output vectors \(\boldsymbol{o}^{(1)}, \dots, \boldsymbol{o}^{(5)}\) — a sequence-to-sequence layer with no recurrence anywhere.</p>
+
+<p>To make this work, each input \(\boldsymbol{x}^{(i)}\) is given three different vectors for its three different jobs, and this is where the soft-lookup language becomes official: a <strong>query</strong> \(\boldsymbol{q}^{(i)}\) (what position \(i\) is looking for), a <strong>key</strong> \(\boldsymbol{k}^{(i)}\) (what position \(i\) offers to be matched against), and a <strong>value</strong> \(\boldsymbol{v}^{(i)}\) (the content position \(i\) contributes if matched). How do we get \(k, q, v\)? Three learned linear maps of the same input,</p>
+
+$$\boldsymbol{q}^{(s)} = \boldsymbol{Q}\boldsymbol{x}^{(s)}, \qquad \boldsymbol{k}^{(s)} = \boldsymbol{K}\boldsymbol{x}^{(s)}, \qquad \boldsymbol{v}^{(s)} = \boldsymbol{V}\boldsymbol{x}^{(s)}.$$
+
+<div class="box intuition"><div class="box-title">Intuition</div>
+<p>Think of attention as a <strong>soft lookup</strong> in a database. A hash table takes a query, finds the <em>one</em> key that matches exactly, and returns that key's value. Attention takes a query, scores it against <em>every</em> key, converts the scores into weights between 0 and 1, and returns the <em>weighted sum of all values</em>. It's a dictionary lookup made differentiable: instead of "return the entry for <code>d</code>", it's "return 0.28 of entry 2, 0.23 of entry 4, …" — and because every step is smooth, the lookup itself can be trained by backprop. Separating keys from values is what makes the metaphor exact: you match on one representation and retrieve another, just as a database matches on the key column and returns a different column.</p>
+</div>
+
+<div class="box example"><div class="box-title">Worked example — self-attention at position 5</div>
+<p>Work position 5 (<em>ice-cream</em>) in full — the whole computation is for token 5. Its query \(\boldsymbol{q}^{(5)}\) is scored against all five keys, giving the scores \((q^{(5)})^\top k^{(j)}\):</p>
+$$(q^{(5)})^\top k^{(1)} = 0.1, \quad (q^{(5)})^\top k^{(2)} = 1, \quad (q^{(5)})^\top k^{(3)} = -0.2, \quad (q^{(5)})^\top k^{(4)} = 0.8, \quad (q^{(5)})^\top k^{(5)} = 1.$$
+<p>Softmax, in full: exponentials \(e^{0.1} \approx 1.105\), \(e^{1} \approx 2.718\), \(e^{-0.2} \approx 0.819\), \(e^{0.8} \approx 2.226\), \(e^{1} \approx 2.718\); sum \(\approx 9.586\); weights</p>
+$$\frac{1.105}{9.586} \approx 0.12, \quad \frac{2.718}{9.586} \approx 0.28, \quad \frac{0.819}{9.586} \approx 0.09, \quad \frac{2.226}{9.586} \approx 0.23, \quad \frac{2.718}{9.586} \approx 0.28$$
+<p>The output for position 5 mixes all five <em>value</em> vectors:</p>
+$$\boldsymbol{o}^{(5)} = 0.12\,\boldsymbol{v}^{(1)} + 0.28\,\boldsymbol{v}^{(2)} + 0.09\,\boldsymbol{v}^{(3)} + 0.23\,\boldsymbol{v}^{(4)} + 0.28\,\boldsymbol{v}^{(5)}.$$
+<p>Two reads worth making: positions 2 (<em>loved</em>) and 5 (itself) tie at 0.28 because their raw scores tie at 1 — softmax preserves ties — and <em>ice-cream</em>'s representation is now contextual: nearly a quarter of it comes from <em>mango</em>'s value vector. To finish the layer you'd repeat this with \(\boldsymbol{q}^{(1)}, \dots, \boldsymbol{q}^{(4)}\): five queries, one output per position, all computable in parallel — no step waits for the previous one, which is also why this layer is so much friendlier to GPUs than an RNN.</p>
+</div>
+
+<h3>6.3 The matrix form — and the stopping point</h3>
+
+<p>Compress everything into the three-step recipe that will be reused verbatim when building the Transformer:</p>
+
+<div class="box mathbox"><div class="box-title">The math — self-attention in matrix form (the 3-step recipe)</div>
+<p><strong>Step 1.</strong> Transform each word embedding \(\boldsymbol{x}_i\) with three learned weight matrices \(\boldsymbol{Q}, \boldsymbol{K}, \boldsymbol{V} \in \mathbb{R}^{d \times d}\):</p>
+$$\boldsymbol{q}_i = \boldsymbol{Q}\boldsymbol{x}_i \ \ (\text{queries}), \qquad \boldsymbol{k}_i = \boldsymbol{K}\boldsymbol{x}_i \ \ (\text{keys}), \qquad \boldsymbol{v}_i = \boldsymbol{V}\boldsymbol{x}_i \ \ (\text{values}).$$
+<p><strong>Step 2.</strong> Compute all pairwise query–key similarities and normalize each row with softmax:</p>
+$$\alpha_{ij} = \boldsymbol{q}_i^\top \boldsymbol{k}_j, \qquad w_{ij} = \frac{\exp(\alpha_{ij})}{\sum_{j'} \exp(\alpha_{ij'})}.$$
+<p><strong>Step 3.</strong> Each position's output is the weighted sum of all value vectors:</p>
+$$\boldsymbol{o}_i = \sum_j w_{ij}\, \boldsymbol{v}_j.$$
+<p>Symbol check: \(i\) indexes the position doing the looking (the query), \(j\) the positions being looked at (keys/values); \(\alpha_{ij}\) is a raw score, \(w_{ij}\) a normalized weight, and row \(i\) of the weights sums to 1. Sections 3.1's scores → softmax → weighted average, with the one upgrade that <em>what you match on</em> (\(k\)) and <em>what you retrieve</em> (\(v\)) are now separate learned views of the input.</p>
+</div>
+
+<p>And that is precisely where the bare recipe stops: no scaling by \(\sqrt{d}\), no multi-head attention, no positional encodings, no masking — yet. Each of those is a patch on a specific defect of the bare recipe (dot products grow with dimension; one softmax can only encode one pattern of relationships; the recipe is order-blind, scoring "bob ate the salmon" like "the salmon ate bob"; and nothing yet stops a position from peeking at the future during generation). <a href="16-transformers-pretraining.html">Chapter 16</a> opens with exactly these four patches and stacks the result into the Transformer — closing the arc this chapter started: alignment as latent variable (IBM), alignment as attention (Bahdanau), attention as the entire architecture (Vaswani).</p>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>The three-step recipe is the single most reusable formula on this site — it is, with cosmetic changes, the layer that runs hundreds of times in every forward pass of every modern LLM. It's also directly examinable: hw3 P4 (bonus) has you train a decoder-only Transformer character LM on tiny-Shakespeare and reason about its <code>Head</code>/<code>MultiHeadAttention</code> modules — those modules implement these three steps — and quiz2 Q5.4's loss question covers the training objective such a model uses. Since the practice sets ship without solutions, the worked examples above (pineapple, position 5) are your reference arithmetic for checking your own.</p>
+</div>
+
+<h2>Summary</h2>
+
+<ul>
+<li><strong>Seq2seq generation</strong> maps an input sequence to an output sequence of <em>different</em> length over a <em>huge</em> output space — which rules out sequence-labeling machinery. SMT solved translation with latent word alignments (IBM Models 1–2, \((l+1)^m\) alignments, EM) plus heavy pipeline engineering (Moses, "360 pages manual").</li>
+<li><strong>The autoregressive factorization</strong> \(p_\theta(Y \mid X) = \prod_t p_\theta(y_t \mid y_{\lt t}, X)\) is chain rule — exact, no independence assumptions. Per-position independence fails because valid translations differ in words <em>and</em> length ("I have not know").</li>
+<li><strong>The encoder–decoder</strong> (Sutskever et al., 2014) trains end to end with teacher forcing and cross-entropy, but squeezes the whole source through one fixed vector — the <strong>bottleneck</strong> — and suffers vanishing gradients over long paths. Vanilla seq2seq (2015) actually scored <em>below</em> phrase-based SMT.</li>
+<li><strong>Attention</strong> (Bahdanau et al., 2014) recomputes, at every decoder step, scores → softmax → weighted average over all encoder states. Scoring variants: dot, multiplicative, additive (Luong et al., 2015). It added +2.8 BLEU in Luong's ablation, pushed NMT past SMT, and its weights recover word alignments — soft, learned, differentiable IBM models.</li>
+<li><strong>Decoding:</strong> exact argmax is \(O(V^T)\); greedy maximizes factors, not the product; beam search keeps the top \(K\) hypotheses by cumulative log-probability (worked example: "he hit me with a pie", −4.3). Length-normalize scores; beware the beam-search curse — the model's true argmax is often degenerate.</li>
+<li><strong>BLEU</strong> = brevity penalty × geometric mean of clipped n-gram precisions. Clipping blocks repetition ("the the the…" → 2/6); BP blocks under-generation. Known failure modes (Callison-Burch et al., 2006; sentence-level unreliability; paraphrase blindness) preview <a href="17-evaluation.html">Chapter 17</a>.</li>
+<li><strong>Self-attention</strong> makes every position a query over all positions via learned \(\boldsymbol{Q}, \boldsymbol{K}, \boldsymbol{V}\) projections: \(\alpha_{ij} = \boldsymbol{q}_i^\top \boldsymbol{k}_j\), softmax to \(w_{ij}\), output \(\boldsymbol{o}_i = \sum_j w_{ij} \boldsymbol{v}_j\). One step connects any two positions — no \(W^{50} \approx 0\) decay — and everything parallelizes. Missing pieces (\(\sqrt{d}\), multi-head, positions, masking) are Chapter 16's opening act.</li>
+</ul>
+
+<div class="checkpoint"><div class="box-title">Check your understanding — chapter capstone</div>
+<details><summary>Trace the full arc: how does "alignment" appear in SMT, in attention-based NMT, and in self-attention?</summary><p>SMT: alignment is an explicit discrete latent variable \(a_j \in \{0,\dots,l\}\) with \((l+1)^m\) configurations, trained by EM (IBM Models). Attention NMT: alignment becomes a softmax distribution \(a^t\) over source positions, computed from decoder–encoder similarities and trained by backprop — the heatmap shows it recovers real alignments. Self-attention: the same mechanism turned inward — every position aligns against every position of its <em>own</em> sequence via learned query/key/value projections, which is the primitive the Transformer is built from.</p></details>
+<details><summary>Self-attention drill: position 2's query scores against three keys are \((\ln 2,\ 0,\ \ln 2)\). Write \(\boldsymbol{o}_2\).</summary><p>Exponentials: \((2, 1, 2)\), sum 5, weights \((0.4, 0.2, 0.4)\). So \(\boldsymbol{o}_2 = 0.4\,\boldsymbol{v}_1 + 0.2\,\boldsymbol{v}_2 + 0.4\,\boldsymbol{v}_3\). Note the outputs mix <em>value</em> vectors — writing \(\boldsymbol{x}\)'s or \(\boldsymbol{k}\)'s here is the classic slip.</p></details>
+<details><summary>In the position-5 example, why do <em>loved</em> and <em>ice-cream</em> get exactly equal weight, and what would break the tie in a trained model?</summary><p>Their raw scores both equal 1, and softmax maps equal scores to equal weights (0.28 each). The scores are \((q^{(5)})^\top k^{(j)}\), so the tie breaks whenever training adjusts \(\boldsymbol{Q}\) or \(\boldsymbol{K}\) such that the two key vectors no longer project identically against this query — the model <em>learns</em> what should be relevant to what.</p></details>
+<details><summary>Why does self-attention escape both complaints about recurrence?</summary><p>(1) No single-vector relay: each output is a weighted average over <em>all</em> positions' values, so information needn't squeeze through one hidden state. (2) No vanishing influence: position 1 reaches position 50 through one query–key interaction, not through \(W^{50} \approx 0\) — path length between any two positions is 1.</p></details>
+<p>Practice: hw3 P4 (bonus, 4.1 i–iv — decoder-only Transformer on tiny-Shakespeare); quiz2 Q5.4 (neural LM as supervised learning + the cross-entropy loss). These sets ship without solutions — check your arithmetic against this chapter's worked examples.</p>
+</div>
+
+<h2>Going deeper</h2>
+
+<ul>
+<li><strong><a href="https://web.stanford.edu/~jurafsky/slp3/">Jurafsky &amp; Martin, <em>Speech and Language Processing</em> (3rd ed. draft)</a></strong> — the Machine Translation chapter (Ch. 12 in the Jan 2026 draft) is the canonical textbook treatment of this chapter's material, including careful beam-search mechanics and pseudocode beyond what we cover here.</li>
+<li><strong><a href="https://web.stanford.edu/class/cs224n/">Stanford CS224N: NLP with Deep Learning</a></strong> — a closely related course (the beam-search figures here are Abigail See's; the attention material follows Chris Manning's lectures). Public slides and notes, with full 2024 lecture videos free on YouTube, covering word vectors → RNNs → Transformers → pretraining.</li>
+<li><strong><a href="https://github.com/jacobeisenstein/gt-nlp-class/blob/master/notes/eisenstein-nlp-notes.pdf">Eisenstein, <em>Introduction to Natural Language Processing</em> (free notes PDF)</a></strong> — the more mathematical complement to SLP3; strong on the statistical MT and structured-prediction foundations behind Section 1.</li>
+<li><strong><a href="https://huggingface.co/learn/nlp-course/chapter1/1">Hugging Face NLP/LLM Course</a></strong> — the best hands-on counterpart: load a pretrained translation model, generate with greedy vs. beam decoding, and compute BLEU/sacreBLEU on real data in a notebook.</li>
+</ul>
+
+<p>Next: the recipe this chapter ended on — queries, keys, values, softmax, weighted sum — gets its four missing patches and becomes the architecture that ate the field. On to <a href="16-transformers-pretraining.html">Chapter 16: Transformers &amp; Pretraining</a>.</p>
+
+</div>
+</main>
+<script>window.ROOT='../';</script>
+<script src="../assets/nav.js"></script>
+</body>
+</html>

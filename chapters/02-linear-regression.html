@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>2 · Linear Regression &amp; Optimization — Zero to Hero: ML &amp; NLP</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+  onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'\\(',right:'\\)',display:false}]});"></script>
+</head>
+<body>
+<main>
+<div class="content">
+
+<h1>Linear Regression &amp; Optimization</h1>
+<p class="chapter-meta">Part I · ~40 min read · What this chapter assumes: <a href="01-learning-problem.html">Chapter 1</a> (loss functions, empirical risk, ERM, function classes) plus comfort with partial derivatives and basic matrix algebra. · What you'll be able to do after: derive the least-squares closed form from scratch, run gradient descent by hand and predict whether it converges, oscillates, or diverges, explain why stochastic gradients work, and choose between GD, SGD, and Newton's method.</p>
+
+<p><a href="01-learning-problem.html">Chapter 1</a> laid out the four-pillar recipe for every supervised method on this site: pick a <strong>loss</strong>, pick a <strong>representation</strong> (a function class), solve the <strong>optimization</strong> problem, and worry about <strong>generalization</strong>. This chapter is where the recipe gets executed for the first time, end to end. The model is the humblest one imaginable — a straight line through a cloud of house prices — but the optimization machinery we build to fit it is anything but humble. Gradient descent and its stochastic cousin are, with almost no exaggeration, how every model on this site gets trained: the perceptron and logistic regression of <a href="03-linear-classification.html">Chapter 3</a>, the neural networks of <a href="07-neural-networks.html">Chapter 7</a>, and the billion-parameter language models of <a href="16-transformers-pretraining.html">Chapter 16</a>. Learn the hammer once, here, on a problem small enough to do by hand.</p>
+
+<h2>Least squares: turning a scatter plot into an objective</h2>
+
+<p>Take a running example: predict the sale price of a house from its square footage. The scatter plot looks possibly linear — sale price ≈ price per square foot × square footage + fixed expense. The slope is the price per square foot; the intercept is the fixed expense. In general, with a feature vector \(\boldsymbol{x} \in \mathbb{R}^d\) and a real-valued output \(y \in \mathbb{R}\), the <strong>linear model</strong> is the function class</p>
+
+$$\mathcal{F} = \Big\{ f : f(\boldsymbol{x}) = w_0 + \sum_{j=1}^{d} w_j x_j = w_0 + \boldsymbol{w}^\top \boldsymbol{x},\ \ \boldsymbol{w} \in \mathbb{R}^d \Big\},$$
+
+<p>where \(\boldsymbol{w} = [w_1, \ldots, w_d]^\top\) are the <strong>weights</strong> (how much each feature contributes) and \(w_0\) is the <strong>bias</strong> (the prediction when every feature is zero). A notational trick that the rest of this site reuses: append a constant 1 as the first feature, \(\tilde{\boldsymbol{x}} = [1, x_1, \ldots, x_d]^\top\), and stack all \(d+1\) parameters into \(\tilde{\boldsymbol{w}} = [w_0, w_1, \ldots, w_d]^\top\). The model collapses to a single dot product, \(f(\boldsymbol{x}) = \tilde{\boldsymbol{w}}^\top \tilde{\boldsymbol{x}}\), and the bias stops needing special-case algebra.</p>
+
+<p>For the loss, take the <strong>squared loss</strong> \(\ell(f(\boldsymbol{x}), y) = (f(\boldsymbol{x}) - y)^2\) — the most common choice for real-valued outputs (the absolute-value loss \(|f(\boldsymbol{x}) - y|\) is the runner-up). Plugging it into the empirical risk from Chapter 1, over a training set \(S = \{(\boldsymbol{x}_i, y_i)\}_{i=1}^n\):</p>
+
+$$\hat{R}_S(\tilde{\boldsymbol{w}}) = \frac{1}{n}\sum_{i=1}^n \big(\tilde{\boldsymbol{x}}_i^\top \tilde{\boldsymbol{w}} - y_i\big)^2, \qquad \mathrm{RSS}(\tilde{\boldsymbol{w}}) = n\,\hat{R}_S(\tilde{\boldsymbol{w}}) = \sum_{i=1}^n \big(\tilde{\boldsymbol{x}}_i^\top \tilde{\boldsymbol{w}} - y_i\big)^2.$$
+
+<p>The second quantity is the <strong>residual sum of squares</strong> (RSS) — the sum, over training points, of the squared gap between prediction and truth. Each gap \(\tilde{\boldsymbol{x}}_i^\top \tilde{\boldsymbol{w}} - y_i\) is called a <strong>residual</strong>. Multiplying by \(n\) changes nothing about which \(\tilde{\boldsymbol{w}}\) is best, so ERM for linear regression is</p>
+
+$$\tilde{\boldsymbol{w}}^* = \operatorname*{argmin}_{\tilde{\boldsymbol{w}} \in \mathbb{R}^{d+1}} \mathrm{RSS}(\tilde{\boldsymbol{w}}),$$
+
+<p>known as the <strong>least squares solution</strong>.</p>
+
+<figure>
+<svg viewBox="0 0 560 320">
+<defs><marker id="arr1" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+<line x1="60" y1="272" x2="535" y2="272" stroke="#555" stroke-width="1.5" marker-end="url(#arr1)"/>
+<line x1="60" y1="272" x2="60" y2="28" stroke="#555" stroke-width="1.5" marker-end="url(#arr1)"/>
+<text x="300" y="300" font-size="13" fill="#555" text-anchor="middle">square footage</text>
+<text x="48" y="22" font-size="13" fill="#555">sale price</text>
+<line x1="80" y1="250" x2="520" y2="60" stroke="#0f766e" stroke-width="2.5"/>
+<line x1="120" y1="232.7" x2="120" y2="240" stroke="#d97706" stroke-width="2" stroke-dasharray="3,2"/>
+<line x1="190" y1="202.5" x2="190" y2="185" stroke="#d97706" stroke-width="2" stroke-dasharray="3,2"/>
+<line x1="260" y1="172.3" x2="260" y2="195" stroke="#d97706" stroke-width="2" stroke-dasharray="3,2"/>
+<line x1="330" y1="142.1" x2="330" y2="128" stroke="#d97706" stroke-width="2" stroke-dasharray="3,2"/>
+<line x1="410" y1="107.5" x2="410" y2="132" stroke="#d97706" stroke-width="2" stroke-dasharray="3,2"/>
+<line x1="480" y1="77.3" x2="480" y2="68" stroke="#d97706" stroke-width="2" stroke-dasharray="3,2"/>
+<circle cx="120" cy="240" r="5" fill="#d9f2ee" stroke="#0f766e" stroke-width="1.5"/>
+<circle cx="190" cy="185" r="5" fill="#d9f2ee" stroke="#0f766e" stroke-width="1.5"/>
+<circle cx="260" cy="195" r="5" fill="#d9f2ee" stroke="#0f766e" stroke-width="1.5"/>
+<circle cx="330" cy="128" r="5" fill="#d9f2ee" stroke="#0f766e" stroke-width="1.5"/>
+<circle cx="410" cy="132" r="5" fill="#d9f2ee" stroke="#0f766e" stroke-width="1.5"/>
+<circle cx="480" cy="68" r="5" fill="#d9f2ee" stroke="#0f766e" stroke-width="1.5"/>
+<text x="282" y="218" font-size="13" fill="#d97706">residual</text>
+<text x="440" y="48" font-size="13" fill="#0f766e">f(x) = w&#8320; + w&#8321;x</text>
+</svg>
+<figcaption>Figure 1 — Least squares measures a candidate line by the dashed vertical gaps (residuals) between each training point and the line, squares them, and adds them up. The best line minimizes that total.</figcaption>
+</figure>
+
+<div class="box example"><div class="box-title">Worked example</div>
+<p>Work this example with one candidate model: price_per_sqft = 0.3K (\(w_1 = 0.3\) thousand dollars per square foot) and fixed_expense = 210K (\(w_0 = 210\) thousand dollars). Predictions are \(0.3 \times \text{sqft} + 210\), in thousands:</p>
+<table>
+<tr><th>sqft</th><th>sale price (K)</th><th>prediction (K)</th><th>squared error</th></tr>
+<tr><td>2000</td><td>810</td><td>\(0.3 \times 2000 + 210 = 810\)</td><td>\(0^2 = 0\)</td></tr>
+<tr><td>2100</td><td>907</td><td>\(0.3 \times 2100 + 210 = 840\)</td><td>\(67^2 = 4{,}489\)</td></tr>
+<tr><td>1100</td><td>312</td><td>\(0.3 \times 1100 + 210 = 540\)</td><td>\(228^2 = 51{,}984\)</td></tr>
+<tr><td>5500</td><td>2600</td><td>\(0.3 \times 5500 + 210 = 1860\)</td><td>\(740^2 = 547{,}600\)</td></tr>
+<tr><td>…</td><td>…</td><td>…</td><td>…</td></tr>
+<tr><td><strong>Total</strong></td><td></td><td></td><td>\(\mathrm{RSS} = 0 + 67^2 + 228^2 + 740^2 + \cdots = 604{,}073 + \cdots\)</td></tr>
+</table>
+<p>One squared 740K miss dominates everything else — squaring punishes big errors quadratically. The least-squares game is to adjust price_per_sqft and fixed_expense such that the total squared error is minimized.</p>
+</div>
+
+<h3>Warmup: the best constant predictor (d = 0)</h3>
+
+<p>Before fitting a line, fit a <em>horizontal</em> line: a model with only the bias, \(f(x) = w_0\). Where should it sit? Work it out in full by completing the square:</p>
+
+$$\mathrm{RSS}(w_0) = \sum_{i=1}^n (w_0 - y_i)^2 = n w_0^2 - 2\Big(\sum_{i=1}^n y_i\Big) w_0 + \sum_i y_i^2 = n\Big(w_0 - \tfrac{1}{n}\textstyle\sum_i y_i\Big)^2 + \text{const},$$
+
+<p>where the constant does not depend on \(w_0\). A squared term is smallest when it is zero, so</p>
+
+$$w_0^* = \frac{1}{n}\sum_{i=1}^n y_i \quad \text{(the average of the labels)}.$$
+
+<p>This tiny result is worth memorizing: <strong>under squared loss, the best constant prediction is the mean</strong>. On the four houses above, that's \((810 + 907 + 312 + 2600)/4 = 1157.25\)K — a baseline every fancier model must beat.</p>
+
+<h3>One feature: stationary points and the normal equations</h3>
+
+<p>Now the real line, \(f(x) = w_0 + w_1 x\), so \(\mathrm{RSS}(\tilde{\boldsymbol{w}}) = \sum_i (w_0 + w_1 x_i - y_i)^2\). The general strategy: <em>find stationary points — points where the gradient is zero</em>. A <strong>stationary point</strong> of a function is a point where every partial derivative vanishes: the surface is locally flat, so there is no downhill direction to improve in. Work out both partial derivatives and set them to zero:</p>
+
+$$\frac{\partial\,\mathrm{RSS}}{\partial w_0} = 2\sum_{i=1}^n (w_0 + w_1 x_i - y_i) = 0 \;\Rightarrow\; n w_0 + w_1 \sum_i x_i = \sum_i y_i,$$
+
+$$\frac{\partial\,\mathrm{RSS}}{\partial w_1} = 2\sum_{i=1}^n (w_0 + w_1 x_i - y_i)\,x_i = 0 \;\Rightarrow\; w_0 \sum_i x_i + w_1 \sum_i x_i^2 = \sum_i x_i y_i.$$
+
+<p>These two linear equations in two unknowns are the <strong>normal equations</strong> for \(d = 1\). Stacking them into matrix form and inverting:</p>
+
+$$\begin{pmatrix} n &amp; \sum_i x_i \\ \sum_i x_i &amp; \sum_i x_i^2 \end{pmatrix}\begin{pmatrix} w_0 \\ w_1 \end{pmatrix} = \begin{pmatrix} \sum_i y_i \\ \sum_i x_i y_i \end{pmatrix} \;\Rightarrow\; \begin{pmatrix} w_0^* \\ w_1^* \end{pmatrix} = \begin{pmatrix} n &amp; \sum_i x_i \\ \sum_i x_i &amp; \sum_i x_i^2 \end{pmatrix}^{-1}\begin{pmatrix} \sum_i y_i \\ \sum_i x_i y_i \end{pmatrix}.$$
+
+<div class="box warning"><div class="box-title">Common confusion</div>
+<p>"Set the gradient to zero" is <em>not</em> a universally valid recipe for finding minimizers. A stationary point is only guaranteed to be a global minimum when the objective is <strong>convex</strong> — we make this precise below, and we'll see non-convex examples where zero gradient means a maximum or a saddle. It works here because RSS is convex. Whenever you use this move on an exam, say why it's justified.</p>
+</div>
+
+<h3>The general closed form</h3>
+
+<p>For \(d\) features the same plan works, but we need vector calculus. Derive the key gradient lemma from scratch: for fixed \(\boldsymbol{v}\) and \(y\), the function \(F(\boldsymbol{w}) = (\boldsymbol{v}^\top \boldsymbol{w} - y)^2\) has \(\partial F / \partial w_i = 2(\boldsymbol{v}^\top \boldsymbol{w} - y)\,v_i\) by the chain rule, so collecting coordinates:</p>
+
+$$\nabla_{\boldsymbol{w}} (\boldsymbol{v}^\top \boldsymbol{w} - y)^2 = 2\,(\boldsymbol{v}^\top \boldsymbol{w} - y)\,\boldsymbol{v}.$$
+
+<p>In words: the gradient of a squared residual is the residual (a scalar, doubled) times the feature vector that produced it. Apply this term by term to the RSS:</p>
+
+$$\nabla\,\mathrm{RSS}(\tilde{\boldsymbol{w}}) = 2\sum_{i=1}^n (\tilde{\boldsymbol{x}}_i^\top \tilde{\boldsymbol{w}} - y_i)\,\tilde{\boldsymbol{x}}_i = 2\Big(\sum_i \tilde{\boldsymbol{x}}_i \tilde{\boldsymbol{x}}_i^\top\Big)\tilde{\boldsymbol{w}} - 2\sum_i \tilde{\boldsymbol{x}}_i y_i.$$
+
+<p>Now define the <strong>design matrix</strong> \(\tilde{X} \in \mathbb{R}^{n \times (d+1)}\), whose \(i\)-th row is \(\tilde{\boldsymbol{x}}_i^\top\) (one row per training example, one column per feature), and the label vector \(\boldsymbol{y} = [y_1, \ldots, y_n]^\top \in \mathbb{R}^n\). Since \(\sum_i \tilde{\boldsymbol{x}}_i \tilde{\boldsymbol{x}}_i^\top = \tilde{X}^\top \tilde{X}\) and \(\sum_i \tilde{\boldsymbol{x}}_i y_i = \tilde{X}^\top \boldsymbol{y}\), setting the gradient to zero gives the general normal equations and their solution — the boxed result below:</p>
+
+$$\nabla\,\mathrm{RSS}(\tilde{\boldsymbol{w}}) = 2\big(\tilde{X}^\top \tilde{X}\,\tilde{\boldsymbol{w}} - \tilde{X}^\top \boldsymbol{y}\big) = 0 \;\Rightarrow\; \boxed{\,\tilde{\boldsymbol{w}}^* = (\tilde{X}^\top \tilde{X})^{-1}\,\tilde{X}^\top \boldsymbol{y}\,}$$
+
+<p>assuming \(\tilde{X}^\top \tilde{X}\) is invertible. This is one of the very few models in machine learning with an exact, closed-form answer — savor it, because starting with <a href="03-linear-classification.html">Chapter 3</a> closed forms essentially disappear.</p>
+
+<div class="box intuition"><div class="box-title">Intuition</div>
+<p>What is \(\tilde{X}^\top \tilde{X}\)? It's the sum of outer products \(\sum_i \tilde{\boldsymbol{x}}_i \tilde{\boldsymbol{x}}_i^\top\) — the (uncentered) covariance matrix of the features, recording how features co-vary with each other across the dataset. A clean special case: if the features are orthonormal, \(\tilde{X}^\top \tilde{X} = I\), then \(\tilde{\boldsymbol{w}}^* = \tilde{X}^\top \boldsymbol{y}\), and each weight \(w_j\) is simply the covariance of feature \(j\) with the label. In general, the inverse \((\tilde{X}^\top \tilde{X})^{-1}\) is there to <em>undo</em> the correlations among features before crediting each one.</p>
+</div>
+
+<div class="box mathbox"><div class="box-title">The math: a calculus-free derivation, and why this is the global minimum</div>
+<p>Here is a second derivation by completing the square, using \(\|\boldsymbol{v}\|_2^2 = \boldsymbol{v}^\top \boldsymbol{v}\). Writing \(\mathrm{RSS}(\tilde{\boldsymbol{w}}) = \|\tilde{X}\tilde{\boldsymbol{w}} - \boldsymbol{y}\|_2^2\) and expanding, the objective rearranges to</p>
+$$\mathrm{RSS}(\tilde{\boldsymbol{w}}) = \big(\tilde{\boldsymbol{w}} - \tilde{\boldsymbol{w}}^*\big)^\top \big(\tilde{X}^\top \tilde{X}\big)\big(\tilde{\boldsymbol{w}} - \tilde{\boldsymbol{w}}^*\big) + \text{const}, \qquad \tilde{\boldsymbol{w}}^* = (\tilde{X}^\top \tilde{X})^{-1}\tilde{X}^\top \boldsymbol{y}.$$
+<p>For any vector \(\boldsymbol{u}\), \(\boldsymbol{u}^\top (\tilde{X}^\top \tilde{X})\,\boldsymbol{u} = (\tilde{X}\boldsymbol{u})^\top (\tilde{X}\boldsymbol{u}) = \|\tilde{X}\boldsymbol{u}\|_2^2 \ge 0\): the matrix \(\tilde{X}^\top \tilde{X}\) is <strong>positive semi-definite (PSD)</strong>. So the quadratic term can never be negative, and \(\tilde{\boldsymbol{w}} = \tilde{\boldsymbol{w}}^*\) makes it zero — a genuine global minimizer, proved with pure algebra and no calculus at all.</p>
+</div>
+
+<h3>When does the inverse exist?</h3>
+
+<p>The PSD computation above also answers the invertibility question. \(\tilde{X}^\top \tilde{X}\) fails to be invertible exactly when some \(\boldsymbol{u} \neq 0\) gives \(\|\tilde{X}\boldsymbol{u}\|_2^2 = 0\), i.e. \(\tilde{X}\boldsymbol{u} = 0\) — which means the columns of \(\tilde{X}\) are linearly dependent. Two practical ways that happens: (1) <strong>redundant features</strong> — say, square footage recorded in both feet and meters, so one column is a multiple of another; (2) <strong>more parameters than examples</strong> — if \(d + 1 \gt n\), the \(n \times (d+1)\) matrix \(\tilde{X}\) cannot have \(d+1\) independent columns. In either case the normal equations still hold, but they have <em>infinitely many</em> solutions: many different lines fit the training data equally well, and the data alone can't pick one. <a href="04-generalization.html">Chapter 4</a> resolves this with ridge regression, which replaces the inverse with \((\tilde{X}^\top \tilde{X} + \lambda I)^{-1}\) — always invertible — and turns out to help generalization even when the plain inverse exists.</p>
+
+<p>One more thing the closed form costs you: time. The bottleneck is inverting the \((d+1) \times (d+1)\) matrix \(\tilde{X}^\top \tilde{X}\), which costs \(O(d^3)\). For the house example \(d\) is tiny; for a model with millions of parameters, \(d^3\) is game over. That single observation is the motivation for everything in the rest of this chapter: <em>iterative</em> methods that take many cheap steps instead of one astronomically expensive one.</p>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>This section is, almost verbatim, hw1 Problem 4.1: implement \(\boldsymbol{w}_{LS} = (X^\top X)^{-1} X^\top Y\) and compare the objective on training versus test data — your first hands-on look at the generalization gap from Chapter 1. And the \(O(d^3)\) wall is not an academic curiosity: no modern model of any size is fit by matrix inversion. The closed form survives today mainly as a correctness check for the iterative methods you're about to meet, and inside small subroutines (you'll see it again in least-squares form inside <a href="05-kernels-svm.html">kernel methods</a>).</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Under squared loss, what is the best possible constant prediction, and how do you prove it?</summary><p>The mean of the training labels, \(w_0^* = \frac{1}{n}\sum_i y_i\). Complete the square: \(\mathrm{RSS}(w_0) = n(w_0 - \bar{y})^2 + \text{const}\), which is minimized exactly when the squared term vanishes. This is the d = 0 warmup worked out above.</p></details>
+<details><summary>Why does the gradient of the RSS take the form \(2(\tilde{X}^\top\tilde{X}\tilde{\boldsymbol{w}} - \tilde{X}^\top\boldsymbol{y})\)?</summary><p>Each squared residual contributes \(2(\tilde{\boldsymbol{x}}_i^\top\tilde{\boldsymbol{w}} - y_i)\tilde{\boldsymbol{x}}_i\) (residual times feature vector, by the chain rule). Summing over \(i\) and factoring \(\tilde{\boldsymbol{w}}\) out of \(\sum_i \tilde{\boldsymbol{x}}_i\tilde{\boldsymbol{x}}_i^\top = \tilde{X}^\top\tilde{X}\) gives the matrix form. Setting it to zero yields the normal equations.</p></details>
+<details><summary>Name two situations where \(\tilde{X}^\top \tilde{X}\) is not invertible. What goes wrong with least squares there?</summary><p>Linearly dependent (redundant) features, or more parameters than training examples (\(d+1 \gt n\)). The RSS still has minimizers, but infinitely many of them — the data can't distinguish among directions \(\boldsymbol{u}\) with \(\tilde{X}\boldsymbol{u} = 0\). Ridge regression (Chapter 4) restores a unique answer.</p></details>
+<p>Practice: hw1 P4.1 (closed-form least squares, train vs. test objective); hw2 P3.1–3.2 (the \(d = n\) edge case and the ridge fix).</p>
+</div>
+
+<h2>Gradient descent: the universal hammer</h2>
+
+<p>Strip away everything specific to regression and the problem that remains is: given a function \(F(\boldsymbol{w})\), minimize it, at least approximately. Two methods dominate all of machine learning practice — <strong>gradient descent (GD)</strong>, simple and fundamental, and <strong>stochastic gradient descent (SGD)</strong>, its faster large-scale cousin. Both use only the gradient, the <em>first-order information</em> of the function, so they're called <strong>first-order methods</strong>.</p>
+
+<p>The rule itself fits in one line. Start from some \(\boldsymbol{w}^{(0)}\) (zeros, or random), and for \(t = 0, 1, 2, \ldots\):</p>
+
+$$\boldsymbol{w}^{(t+1)} \leftarrow \boldsymbol{w}^{(t)} - \eta\, \nabla F(\boldsymbol{w}^{(t)}),$$
+
+<p>where \(\eta \gt 0\) is the <strong>step size</strong> (in ML, usually called the <strong>learning rate</strong>). Symbol by symbol: \(\boldsymbol{w}^{(t)}\) is the current parameter vector, \(\nabla F(\boldsymbol{w}^{(t)})\) is the gradient of the objective evaluated there — the vector of partial derivatives, pointing in the direction of steepest <em>increase</em> — and we move a small distance \(\eta\) in the <em>opposite</em> direction: keep moving in the negative gradient direction. You stop when \(F(\boldsymbol{w}^{(t)})\) stops changing much, or after a fixed iteration budget — the two standard stopping criteria.</p>
+
+<div class="box mathbox"><div class="box-title">The math: why downhill steps actually go down</div>
+<p>Why is the negative gradient the right direction? The answer is the first-order <strong>Taylor approximation</strong> — near \(\boldsymbol{w}^{(t)}\), any smooth function looks like its tangent plane:</p>
+$$F(\boldsymbol{w}) \approx F(\boldsymbol{w}^{(t)}) + \nabla F(\boldsymbol{w}^{(t)})^\top (\boldsymbol{w} - \boldsymbol{w}^{(t)}).$$
+<p>Substitute the GD step directly: with \(\boldsymbol{w} = \boldsymbol{w}^{(t+1)}\), the displacement is \(\boldsymbol{w}^{(t+1)} - \boldsymbol{w}^{(t)} = -\eta \nabla F(\boldsymbol{w}^{(t)})\), so</p>
+$$F(\boldsymbol{w}^{(t+1)}) \approx F(\boldsymbol{w}^{(t)}) - \eta\, \big\|\nabla F(\boldsymbol{w}^{(t)})\big\|_2^2 \;\le\; F(\boldsymbol{w}^{(t)}),$$
+<p>because a squared norm is never negative. Every step decreases the objective — <em>approximately</em>. One caveat: the approximation can be invalid if the step size is too large, because the tangent plane only describes the function locally. That caveat is about to bite, numerically.</p>
+</div>
+
+<div class="box example"><div class="box-title">Worked example: GD by hand in 1-D</div>
+<p>Take \(F(w) = w^2\) — the standard parabola for illustrating convexity. Then \(\nabla F(w) = 2w\) and the update is \(w^{(t+1)} = w^{(t)} - \eta \cdot 2w^{(t)} = (1 - 2\eta)\,w^{(t)}\): each step just multiplies \(w\) by the constant factor \(1 - 2\eta\). Starting from \(w^{(0)} = 4\):</p>
+<table>
+<tr><th>\(\eta\)</th><th>factor \(1 - 2\eta\)</th><th>iterates</th><th>behavior</th></tr>
+<tr><td>0.25</td><td>0.5</td><td>4 → 2 → 1 → 0.5 → …</td><td>smooth convergence to 0</td></tr>
+<tr><td>0.75</td><td>−0.5</td><td>4 → −2 → 1 → −0.5 → …</td><td>overshoots the minimum each step, still converges</td></tr>
+<tr><td>1.0</td><td>−1</td><td>4 → −4 → 4 → −4 → …</td><td>oscillates forever</td></tr>
+<tr><td>1.1</td><td>−1.2</td><td>4 → −4.8 → 5.76 → −6.91 → …</td><td>diverges</td></tr>
+</table>
+<p>Convergence requires \(|1 - 2\eta| \lt 1\), i.e. \(0 \lt \eta \lt 1\) for this particular function. The lesson generalizes: the safe step size depends on the curvature of \(F\). In theory \(\eta\) should be set using parameters of \(F\); in practice we just try several small values.</p>
+</div>
+
+<div class="box example"><div class="box-title">Worked example: GD by hand in 2-D</div>
+<p>Consider the GD update for the squared loss on a single datapoint \((\boldsymbol{x}, y)\): \(F(\boldsymbol{w}) = (w^{(1)} x^{(1)} + w^{(2)} x^{(2)} - y)^2\), with gradient components \(2(\boldsymbol{w}^\top\boldsymbol{x} - y)\,x^{(1)}\) and \(2(\boldsymbol{w}^\top\boldsymbol{x} - y)\,x^{(2)}\) — residual times feature, again. Let's run it with \(\boldsymbol{x} = (1, 2)\), \(y = 5\), \(\boldsymbol{w}^{(0)} = (0, 0)\), \(\eta = 0.05\). Write \(r\) for the residual \(\boldsymbol{w}^\top\boldsymbol{x} - y\).</p>
+<table>
+<tr><th>\(t\)</th><th>\(\boldsymbol{w}^{(t)}\)</th><th>prediction</th><th>residual \(r\)</th><th>\(F = r^2\)</th><th>gradient \(2r\boldsymbol{x}\)</th></tr>
+<tr><td>0</td><td>(0, 0)</td><td>0</td><td>−5</td><td>25</td><td>(−10, −20)</td></tr>
+<tr><td>1</td><td>(0.5, 1.0)</td><td>2.5</td><td>−2.5</td><td>6.25</td><td>(−5, −10)</td></tr>
+<tr><td>2</td><td>(0.75, 1.5)</td><td>3.75</td><td>−1.25</td><td>1.5625</td><td>(−2.5, −5)</td></tr>
+<tr><td>3</td><td>(0.875, 1.75)</td><td>4.375</td><td>−0.625</td><td>0.3906</td><td>…</td></tr>
+</table>
+<p>Sample arithmetic for step 1: \(\boldsymbol{w}^{(1)} = (0,0) - 0.05\,(-10, -20) = (0.5, 1.0)\); prediction \(0.5 \cdot 1 + 1.0 \cdot 2 = 2.5\). There's a clean pattern: after an update, the new residual is \(r' = (\boldsymbol{w} - 2\eta r \boldsymbol{x})^\top \boldsymbol{x} - y = r\,(1 - 2\eta \|\boldsymbol{x}\|_2^2)\). Here \(\|\boldsymbol{x}\|_2^2 = 1^2 + 2^2 = 5\), so the residual is multiplied by \(1 - 2(0.05)(5) = 0.5\) every step — it halves, and \(F\) quarters. And the same formula predicts failure: \(\eta = 0.2\) gives factor \(1 - 2 = -1\), bouncing between residuals \(-5\) and \(+5\) forever, while \(\eta = 0.25\) gives \(-1.5\) and diverges. A companion Colab notebook (<code>optimization.ipynb</code>) animates exactly this picture on a 2-D quadratic bowl.</p>
+</div>
+
+<figure>
+<svg viewBox="0 0 560 320">
+<defs><marker id="arr2" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#0f766e"/></marker></defs>
+<ellipse cx="280" cy="165" rx="225" ry="120" fill="none" stroke="#999" stroke-width="1"/>
+<ellipse cx="280" cy="165" rx="170" ry="90" fill="none" stroke="#999" stroke-width="1"/>
+<ellipse cx="280" cy="165" rx="118" ry="62" fill="none" stroke="#999" stroke-width="1"/>
+<ellipse cx="280" cy="165" rx="70" ry="37" fill="none" stroke="#999" stroke-width="1"/>
+<ellipse cx="280" cy="165" rx="30" ry="16" fill="none" stroke="#999" stroke-width="1"/>
+<line x1="452" y1="78" x2="354" y2="226" stroke="#0f766e" stroke-width="2" marker-end="url(#arr2)"/>
+<line x1="354" y1="226" x2="318" y2="118" stroke="#0f766e" stroke-width="2" marker-end="url(#arr2)"/>
+<line x1="318" y1="118" x2="296" y2="196" stroke="#0f766e" stroke-width="2" marker-end="url(#arr2)"/>
+<line x1="296" y1="196" x2="285" y2="150" stroke="#0f766e" stroke-width="2" marker-end="url(#arr2)"/>
+<circle cx="452" cy="78" r="5" fill="#d9f2ee" stroke="#0f766e" stroke-width="1.5"/>
+<circle cx="354" cy="226" r="4" fill="#d9f2ee" stroke="#0f766e" stroke-width="1.5"/>
+<circle cx="318" cy="118" r="4" fill="#d9f2ee" stroke="#0f766e" stroke-width="1.5"/>
+<circle cx="296" cy="196" r="4" fill="#d9f2ee" stroke="#0f766e" stroke-width="1.5"/>
+<circle cx="280" cy="165" r="5" fill="#0f766e"/>
+<text x="464" y="70" font-size="13" fill="#555">w(0)</text>
+<text x="262" y="192" font-size="13" fill="#0f766e">w*</text>
+<text x="92" y="60" font-size="13" fill="#999">contours of F</text>
+</svg>
+<figcaption>Figure 2 — Gradient descent on a quadratic bowl, seen from above: each arrow is one step perpendicular to the local contour line, shrinking as the gradient shrinks near the minimum \(w^*\).</figcaption>
+</figure>
+
+<div class="box warning"><div class="box-title">Common confusion</div>
+<p>A fixed step size isn't always the right choice even when it doesn't diverge. Consider \(F(w) = |w|\): its gradient magnitude is 1 everywhere except the minimum, so a fixed-\(\eta\) GD ends up hopping back and forth across 0 by \(\eta\) forever — you need a step size that <em>decays</em> over iterations. Adaptive, automatic step-size tuning is an active research area; <a href="08-training-in-practice.html">Chapter 8</a> picks that thread up with Adam.</p>
+</div>
+
+<p>How long does GD take? Here is the theory landscape without proofs. For <strong>convex</strong> objectives there are many guarantees: they bound how many iterations \(t\) you need (as a function of the accuracy target \(\varepsilon\)) to reach \(F(\boldsymbol{w}^{(t)}) - F(\boldsymbol{w}^*) \le \varepsilon\), i.e. to get within \(\varepsilon\) of the best achievable objective value. Even for <strong>non-convex</strong> objectives there are guarantees, but of a weaker kind: iterations needed to reach \(\|\nabla F(\boldsymbol{w}^{(t)})\| \le \varepsilon\), an <em>approximate stationary point</em>. For convex functions a stationary point is a global minimizer, so the two notions coincide. For non-convex functions, "stationary" might mean something much less satisfying — the subject of the next section.</p>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>hw1 P4.2 is this section as a lab: run GD on least squares with step sizes \(\{0.00005, 0.0005, 0.0007\}\) for 20 iterations, plot the objective, and explain what you see. The 1-D table above is your answer key in miniature — one of those step sizes crawls, and the behavior differences come straight from the \(|1 - 2\eta\,(\text{curvature})|\) story. The same trade-off, scaled up a few orders of magnitude, is what a learning-rate sweep on any modern neural network is probing.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Use the first-order Taylor expansion to show that a GD step (approximately) decreases \(F\). Where can the argument break?</summary><p>Substituting \(\boldsymbol{w}^{(t+1)} - \boldsymbol{w}^{(t)} = -\eta\nabla F(\boldsymbol{w}^{(t)})\) into \(F(\boldsymbol{w}) \approx F(\boldsymbol{w}^{(t)}) + \nabla F(\boldsymbol{w}^{(t)})^\top(\boldsymbol{w} - \boldsymbol{w}^{(t)})\) gives \(F(\boldsymbol{w}^{(t+1)}) \approx F(\boldsymbol{w}^{(t)}) - \eta\|\nabla F(\boldsymbol{w}^{(t)})\|_2^2\), and the subtracted term is non-negative. It breaks when \(\eta\) is so large that \(\boldsymbol{w}^{(t+1)}\) leaves the region where the tangent-plane approximation is accurate — as in the \(\eta = 1.1\) row of the 1-D table.</p></details>
+<details><summary>In the 2-D worked example, what exactly happens with \(\eta = 0.2\), and why?</summary><p>The residual is multiplied by \(1 - 2\eta\|\boldsymbol{x}\|_2^2 = 1 - 2(0.2)(5) = -1\) each step, so it flips sign with unchanged magnitude: the iterates bounce between two points with \(F = 25\) forever. Neither convergence nor divergence — pure oscillation, the knife edge between the two.</p></details>
+<details><summary>What do convergence guarantees promise for convex vs. non-convex objectives?</summary><p>Convex: after enough iterations, \(F(\boldsymbol{w}^{(t)}) - F(\boldsymbol{w}^*) \le \varepsilon\) — closeness to the <em>optimal value</em>. Non-convex: only \(\|\nabla F(\boldsymbol{w}^{(t)})\| \le \varepsilon\) — closeness to <em>some</em> stationary point, which may not be a minimum at all.</p></details>
+<p>Practice: hw1 P4.2 (GD on least squares with three step sizes).</p>
+</div>
+
+<h2>Convexity, and what stationary points mean without it</h2>
+
+<p>We've now leaned twice on the claim that stationary points of the RSS are minimizers. Make the condition explicit: are stationary points minimizers? Yes, for <strong>convex</strong> objectives. The definition is geometric: a function is <strong>convex</strong> if the line segment joining any two points on its graph lies <em>above</em> the graph (picture \(f(x) = x^2\) with a chord floating above it, next to a wiggly counterexample whose chord dips below). Convex functions are bowls: no hidden dips, no false bottoms, so flat means bottom. The checkable criteria: in 1-D, \(f''(x) \ge 0\) everywhere; in higher dimensions, the <strong>Hessian</strong> \(\nabla^2 F\) — the \(d \times d\) matrix of second partial derivatives — is positive semi-definite everywhere.</p>
+
+<p>This is a tool worth practicing: for a quadratic \(f(\boldsymbol{x}) = \frac{1}{2}\boldsymbol{x}^\top A\boldsymbol{x} + \boldsymbol{b}^\top\boldsymbol{x} + c\) with symmetric \(A\), the Hessian is \(A\), so \(A \succeq 0\) implies convex. The RSS is such a quadratic with \(A = 2\tilde{X}^\top\tilde{X}\), which we proved PSD in the completing-the-square box above — so least squares is convex, and the normal-equations move is fully justified. File that two-step argument away; it's the standard pattern for showing an objective is convex.</p>
+
+<h3>Stationary points gone wrong</h3>
+
+<p>Drop convexity and zero gradient stops meaning victory. Here is a gallery of failure modes:</p>
+
+<div class="box example"><div class="box-title">Worked example: classifying the stationary points of a cubic</div>
+<p>A 1-D example is \(f(w) = w^3 + w^2 - 5w\). Setting the derivative to zero:</p>
+$$f'(w) = 3w^2 + 2w - 5 = (3w + 5)(w - 1) = 0 \;\Rightarrow\; w = 1 \ \text{ or } \ w = -\tfrac{5}{3}.$$
+<p>The second derivative \(f''(w) = 6w + 2\) sorts them: \(f''(1) = 8 \gt 0\), so \(w = 1\) is a <strong>local minimum</strong> with \(f(1) = 1 + 1 - 5 = -3\); and \(f''(-\frac{5}{3}) = -8 \lt 0\), so \(w = -\frac{5}{3}\) is a <strong>local maximum</strong> with \(f(-\frac{5}{3}) = \frac{175}{27} \approx 6.5\). Both have zero gradient; only one is anywhere you'd want GD to stop. (Maximizers aren't actually a problem for GD — any tiny perturbation rolls downhill off them.)</p>
+</div>
+
+<p>The genuinely new phenomenon in dimension two and up is the <strong>saddle point</strong>: a stationary point that is neither a local minimum nor a local maximum. The classic example is</p>
+
+$$f(\boldsymbol{w}) = w_1^2 - w_2^2, \qquad \nabla f(\boldsymbol{w}) = (2w_1,\, -2w_2),$$
+
+<p>so \(\boldsymbol{w} = (0,0)\) is stationary. But slice the surface along the \(w_1\)-axis and you get \(w_1^2\), curving <em>up</em> — a local min along that direction — while slicing along the \(w_2\)-axis gives \(-w_2^2\), curving <em>down</em> — a local max along that one. The surface is shaped like a horse's saddle. Is this a problem for GD? Barely: GD gets stuck at the origin only if it is initialized exactly on the \(w_2 = 0\) axis; from anywhere else, the downhill \(-w_2^2\) direction pushes it away. Not a real issue, especially when initialized randomly — which is one reason random initialization is standard practice.</p>
+
+<p>But there is a catch that tempers the optimism: <em>not all saddle points look like a saddle</em>. Consider</p>
+
+$$f(\boldsymbol{w}) = w_1^2 + w_2^3, \qquad \nabla f(\boldsymbol{w}) = (2w_1,\, 3w_2^2).$$
+
+<p>Again \((0,0)\) is stationary, and along the \(w_2\)-axis the cross-section \(w_2^3\) is an inflection — neither min nor max. The trap: the \(w_2\)-component of the gradient is \(3w_2^2 \ge 0\) <em>always</em>, so the update can only ever push \(w_2\) downward toward 0, never through it. The warning to take away: GD gets stuck at \((0,0)\) for <em>any</em> initial point with \(w_2 \ge 0\) and small \(\eta\) — random initialization lands in that bad half-space half the time. And worse still: <strong>distinguishing a local minimum from a saddle point is NP-hard in general</strong>. No efficient algorithm can promise to tell you which kind of stationary point you've found.</p>
+
+<figure>
+<svg viewBox="0 0 580 230">
+<path d="M 25,45 Q 95,200 165,45" fill="none" stroke="#0f766e" stroke-width="2.5"/>
+<circle cx="95" cy="122" r="5" fill="#d9f2ee" stroke="#0f766e" stroke-width="1.5"/>
+<text x="95" y="148" font-size="13" fill="#555" text-anchor="middle">global min</text>
+<text x="95" y="208" font-size="13" fill="#0f766e" text-anchor="middle">convex: flat = done</text>
+<path d="M 215,170 C 235,30 265,30 285,95 C 302,150 322,165 342,130 C 356,104 362,70 368,38" fill="none" stroke="#999" stroke-width="2.5"/>
+<circle cx="247" cy="62" r="5" fill="#f4f1ea" stroke="#999" stroke-width="1.5"/>
+<circle cx="330" cy="146" r="5" fill="#f4f1ea" stroke="#999" stroke-width="1.5"/>
+<text x="247" y="44" font-size="13" fill="#555" text-anchor="middle">local max</text>
+<text x="330" y="172" font-size="13" fill="#555" text-anchor="middle">local min</text>
+<text x="292" y="208" font-size="13" fill="#555" text-anchor="middle">w&#179; + w&#178; &#8722; 5w</text>
+<path d="M 410,40 Q 480,185 550,40" fill="none" stroke="#0f766e" stroke-width="2.5"/>
+<path d="M 418,180 Q 480,15 542,180" fill="none" stroke="#999" stroke-width="2.5" stroke-dasharray="5,3"/>
+<circle cx="480" cy="105" r="5" fill="#d9f2ee" stroke="#0f766e" stroke-width="1.5"/>
+<text x="408" y="28" font-size="13" fill="#0f766e">up along w&#8321;</text>
+<text x="462" y="200" font-size="13" fill="#777">down along w&#8322;</text>
+<text x="480" y="222" font-size="13" fill="#555" text-anchor="middle">saddle point</text>
+</svg>
+<figcaption>Figure 3 — Three fates for a zero gradient. Left: on a convex bowl, stationary means globally optimal. Middle: the cubic \(f(w) = w^3 + w^2 - 5w\) has a flat spot at a local max (\(w = -\frac{5}{3}\)) and another at a local min (\(w = 1\)). Right: at a saddle point like the origin of \(w_1^2 - w_2^2\), the surface curves up along one axis and down along the other.</figcaption>
+</figure>
+
+<p>So where does that leave us? The summary is worth internalizing as the worldview of all modern ML training. GD and SGD converge to a stationary point. For convex objectives, that's everything we could ask for. For non-convex objectives, they can in principle get stuck at local minimizers or "bad" saddle points — though random initialization escapes the benign kind — and yet, worth emphasizing: recent research shows that <em>many problems have no "bad" saddle points or even "bad" local minimizers</em>. That justifies what practice discovered first: GD/SGD is the default method to try.</p>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>Every loss surface you will meet from <a href="07-neural-networks.html">Chapter 7</a> onward — neural networks, word embeddings, transformers — is non-convex, so this section is the honest fine print under all of deep learning: training finds <em>a</em> stationary point, with no certificate that it's a global optimum, and in practice that's fine far more often than the theory once predicted. The convexity toolkit stays load-bearing too: certifying convexity via the Hessian (as in the quadratic and logistic-loss exercises) is exactly how Chapter 3 will justify optimizing surrogate classification losses.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>State the two checkable convexity criteria, and use one to show the RSS is convex.</summary><p>1-D: \(f''(x) \ge 0\) for all \(x\); general: the Hessian \(\nabla^2 F\) is positive semi-definite everywhere. The RSS has constant Hessian \(2\tilde{X}^\top\tilde{X}\), and \(\boldsymbol{u}^\top(2\tilde{X}^\top\tilde{X})\boldsymbol{u} = 2\|\tilde{X}\boldsymbol{u}\|_2^2 \ge 0\) for every \(\boldsymbol{u}\), so it is PSD — convex.</p></details>
+<details><summary>Why is the origin of \(w_1^2 + w_2^3\) a worse trap for GD than the origin of \(w_1^2 - w_2^2\)?</summary><p>For \(w_1^2 - w_2^2\), any initialization with \(w_2 \neq 0\) feels a gradient component that grows \(|w_2|\) and carries GD away from the saddle — only the measure-zero axis \(w_2 = 0\) gets stuck. For \(w_1^2 + w_2^3\), the \(w_2\)-gradient is \(3w_2^2 \ge 0\) everywhere, so from any starting point with \(w_2 \ge 0\) (half of all random initializations), small-step GD slides into the origin and stops.</p></details>
+<details><summary>A friend says: "GD found a point with zero gradient, so we've minimized the training loss." What three follow-up questions should you ask?</summary><p>(1) Is the objective convex? If yes, done — stationary implies global minimum. (2) If not, could this be a local minimum rather than a global one, or a saddle point? (3) Was initialization random (escaping benign saddles), and is there reason to think this problem has no bad saddles or bad local minima? Remember that certifying the answer is NP-hard in general.</p></details>
+</div>
+
+<h2>Stochastic gradient descent: cheaper steps, same destination</h2>
+
+<p>Look back at the RSS gradient: \(\nabla\,\mathrm{RSS}(\tilde{\boldsymbol{w}}) = 2\sum_{i=1}^n (\tilde{\boldsymbol{x}}_i^\top\tilde{\boldsymbol{w}} - y_i)\,\tilde{\boldsymbol{x}}_i\). Every single GD step touches <em>all</em> \(n\) training examples. With \(n\) in the millions (or, for language models, the trillions of tokens), one step of "simple" gradient descent is itself a massive computation. SGD's fix is almost cheeky: don't compute the gradient — <em>estimate</em> it.</p>
+
+$$\boldsymbol{w}^{(t+1)} \leftarrow \boldsymbol{w}^{(t)} - \eta\, \tilde{\nabla} F(\boldsymbol{w}^{(t)}), \qquad \text{where} \qquad \mathbb{E}\big[\tilde{\nabla} F(\boldsymbol{w}^{(t)})\big] = \nabla F(\boldsymbol{w}^{(t)}).$$
+
+<p>Here \(\tilde{\nabla} F(\boldsymbol{w}^{(t)})\) is a <em>random variable</em> called the <strong>stochastic gradient</strong>, and the one requirement on it is <strong>unbiasedness</strong>: on average over its randomness, it equals the true gradient. Put another way, GD moves in the negative gradient direction; SGD moves in the <em>noisy</em> negative gradient direction. Individual steps wander, but there's no systematic drift — the noise averages out over many steps, and the iterates still make their way downhill.</p>
+
+<p>Where does an unbiased estimate come from? For any ERM objective — an average of per-example losses, \(F(\boldsymbol{w}) = \frac{1}{n}\sum_{i=1}^n F_i(\boldsymbol{w})\) — pick an index \(i\) uniformly at random and use that one example's gradient, \(\tilde{\nabla}F(\boldsymbol{w}) = \nabla F_i(\boldsymbol{w})\). Each index has probability \(\frac{1}{n}\), so</p>
+
+$$\mathbb{E}\big[\tilde{\nabla} F(\boldsymbol{w})\big] = \sum_{i=1}^n \frac{1}{n}\, \nabla F_i(\boldsymbol{w}) = \nabla F(\boldsymbol{w}).$$
+
+<p>That's the whole proof. (This exact computation reappears for the perceptron loss when deriving the perceptron algorithm you'll meet in <a href="03-linear-classification.html">Chapter 3</a>.) The key point: it can be <em>much</em> faster to obtain a stochastic gradient — one example instead of \(n\) means each step is \(n\) times cheaper.</p>
+
+<div class="box example"><div class="box-title">Worked example: unbiasedness with two datapoints</div>
+<p>Let \(F(w) = \frac{1}{2}\big[(w - 1)^2 + (w - 3)^2\big]\) — least squares with two 1-D examples whose targets are 1 and 3. The full gradient at \(w = 0\) is \(\frac{1}{2}[2(0-1) + 2(0-3)] = \frac{1}{2}(-2 - 6) = -4\). The stochastic gradient picks one example uniformly: with probability \(\frac{1}{2}\) it returns \(2(0 - 1) = -2\), with probability \(\frac{1}{2}\) it returns \(2(0 - 3) = -6\). Expectation: \(\frac{1}{2}(-2) + \frac{1}{2}(-6) = -4\). Exactly the true gradient — at half the per-step cost. Notice also what unbiasedness does <em>not</em> say: neither single estimate (−2 or −6) equals −4; only the average does. The price of cheap steps is variance.</p>
+</div>
+
+<p>That variance is the trade-off, distilled into one line worth being able to recite: SGD has <em>similar convergence guarantees, but usually needs more iterations, while each iteration takes less time</em>. Here is that summary as a table:</p>
+
+<table>
+<tr><th></th><th>Gradient descent</th><th>Stochastic gradient descent</th></tr>
+<tr><td>Step direction</td><td>exact negative gradient</td><td>noisy but unbiased negative gradient</td></tr>
+<tr><td>Cost per step</td><td>touches all \(n\) examples</td><td>touches 1 example (\(n\times\) cheaper)</td></tr>
+<tr><td>Iterations needed</td><td>fewer</td><td>usually more</td></tr>
+<tr><td>Converges to</td><td>a stationary point</td><td>a stationary point (similar guarantees)</td></tr>
+</table>
+
+<p>In between the two extremes lives <strong>mini-batch SGD</strong> — average the gradients of a small random batch of examples (still unbiased, less noisy) — which is what essentially all deep-learning practice actually runs; you'll implement it for a neural network in hw3 and study it properly in <a href="08-training-in-practice.html">Chapter 8</a>.</p>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>The exam2 practice problems check the bookkeeping this section sets up: §1 Q2 asks how many gradient updates mini-batch SGD makes with batch size 50, 50,000 examples, and 5 epochs (one epoch = one pass over the data: \(50{,}000 / 50 = 1{,}000\) updates per epoch, times 5). hw1 P4.3 has you race SGD against GD on least squares, and hw3 P3.2 sweeps batch sizes \(\{1, 5, 50, 500, 5000\}\) and asks whether smaller batches mean faster training — the GD-vs-SGD trade-off table, turned into plots. And every modern LLM is trained with a mini-batch SGD descendant, so "more, cheaper, noisier steps beat fewer exact ones" is arguably the single most consequential idea in this chapter.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Define a stochastic gradient. What property must it have, and why is the uniform-sampling construction valid?</summary><p>A random variable \(\tilde{\nabla}F(\boldsymbol{w})\) used in place of the gradient, required to be unbiased: \(\mathbb{E}[\tilde{\nabla}F(\boldsymbol{w})] = \nabla F(\boldsymbol{w})\). When \(F\) is an average of \(n\) per-example losses, sampling \(i\) uniformly and using \(\nabla F_i\) gives each example weight \(\frac{1}{n}\) in expectation, recovering the full-average gradient exactly.</p></details>
+<details><summary>State the GD vs. SGD trade-off in one sentence, and say which wins for very large \(n\).</summary><p>SGD has similar convergence guarantees but usually needs more iterations, while each iteration is far cheaper. For large \(n\) the per-step saving (a factor of \(n\)) dwarfs the extra iterations, which is why SGD and mini-batch SGD are the default at scale.</p></details>
+<details><summary>With 50,000 training examples, batch size 50, and 5 epochs, how many gradient updates happen?</summary><p>\(50{,}000 / 50 = 1{,}000\) updates per epoch; \(1{,}000 \times 5 = 5{,}000\) updates total. (This is exam2 practice §1 Q2.)</p></details>
+<p>Practice: hw1 P4.3 (SGD vs. GD on least squares); hw2 P3.3–3.4 (SGD on regression, 10⁶ iterations); hw3 P3.2 (batch-size sweep); exam2-practice §1 Q2; quiz2 Q7(2).</p>
+</div>
+
+<h2>Newton's method: using curvature</h2>
+
+<p>GD builds a <em>linear</em> model of the objective at each step — the tangent plane — and a plane has no minimum, which is why GD needs you to supply a step size by hand. The natural upgrade: build a <em>quadratic</em> model instead. The second-order Taylor approximation around \(\boldsymbol{w}^{(t)}\) is</p>
+
+$$F(\boldsymbol{w}) \approx \tilde{F}(\boldsymbol{w}) = F(\boldsymbol{w}^{(t)}) + \nabla F(\boldsymbol{w}^{(t)})^\top(\boldsymbol{w} - \boldsymbol{w}^{(t)}) + \tfrac{1}{2}(\boldsymbol{w} - \boldsymbol{w}^{(t)})^\top H_t\, (\boldsymbol{w} - \boldsymbol{w}^{(t)}),$$
+
+<p>where \(H_t = \nabla^2 F(\boldsymbol{w}^{(t)})\) is the Hessian at the current point — the matrix of second derivatives, i.e. the local curvature. (The familiar 1-D version is \(f(y) \approx f(x) + f'(x)(y - x) + \frac{f''(x)}{2}(y - x)^2\).) Unlike a tangent plane, a (curving-up) quadratic bowl <em>has</em> a minimum, and we can jump straight to it. Setting \(\nabla \tilde{F}(\boldsymbol{w}) = 0\), collecting the terms, and solving:</p>
+
+$$\nabla\tilde{F}(\boldsymbol{w}) = \nabla F(\boldsymbol{w}^{(t)}) + H_t \boldsymbol{w} - H_t \boldsymbol{w}^{(t)} = 0 \;\Rightarrow\; \boxed{\,\boldsymbol{w}^{(t+1)} = \boldsymbol{w}^{(t)} - H_t^{-1}\, \nabla F(\boldsymbol{w}^{(t)})\,}$$
+
+<p>This is <strong>Newton's method</strong>. Set it beside GD — \(\boldsymbol{w}^{(t+1)} = \boldsymbol{w}^{(t)} - \eta\,\nabla F(\boldsymbol{w}^{(t)})\) — and the difference is one substitution: <strong>the inverse Hessian replaces the learning rate</strong>. Instead of a single hand-tuned scalar \(\eta\) applied to every direction, the curvature matrix automatically takes big steps along flat directions and small careful steps along steep ones.</p>
+
+<div class="box example"><div class="box-title">Worked example: Newton in one step</div>
+<p>Back to \(F(w) = w^2\) from \(w^{(0)} = 4\): we have \(F'(4) = 8\) and \(F''(w) = 2\), so the Newton update is \(w^{(1)} = 4 - \frac{8}{2} = 0\). Done — the exact minimum, in one step, with no learning rate, while GD with \(\eta = 0.25\) was still at 2 after its first step. No accident: for any quadratic, the second-order Taylor model isn't an approximation, it's the function itself, so Newton's first jump lands on the true minimizer. In particular, apply Newton to the RSS (Hessian \(2\tilde{X}^\top\tilde{X}\), gradient \(2(\tilde{X}^\top\tilde{X}\tilde{\boldsymbol{w}} - \tilde{X}^\top\boldsymbol{y})\)) from any starting point and one step gives \(\tilde{\boldsymbol{w}} - (\tilde{X}^\top\tilde{X})^{-1}(\tilde{X}^\top\tilde{X}\tilde{\boldsymbol{w}} - \tilde{X}^\top\boldsymbol{y}) = (\tilde{X}^\top\tilde{X})^{-1}\tilde{X}^\top\boldsymbol{y}\) — the least-squares closed form. The normal equations were Newton's method in disguise all along, \(O(d^3)\) inversion included.</p>
+</div>
+
+<p>So why isn't Newton the universal hammer? The comparison says it all:</p>
+
+<table>
+<tr><th>Newton's method</th><th>Gradient descent</th></tr>
+<tr><td>No learning rate to tune</td><td>Need to tune the learning rate</td></tr>
+<tr><td>Super fast convergence</td><td>Slower convergence</td></tr>
+<tr><td>Must compute and invert the Hessian — \(O(d^3)\) time, naively</td><td>Fast: \(O(d)\) time per step</td></tr>
+</table>
+
+<p>For \(d\) in the tens or hundreds, Newton is wonderful — especially when the objective is very flat along some direction, the geometry (picture a long curved valley) where single-step-size GD inches along painfully. For \(d\) in the millions or billions, forming a \(d \times d\) Hessian is unthinkable, never mind inverting it. That's why deep learning runs on first-order methods, with curvature smuggled back in cheaply through per-parameter adaptive step sizes — Adam, in <a href="08-training-in-practice.html">Chapter 8</a>, keeps running averages of gradients and squared gradients to approximate exactly the "different step sizes for different directions" effect at \(O(d)\) cost.</p>
+
+<h2>The bridge: one hammer, every chapter</h2>
+
+<p>Here's the claim this chapter opened with, now backed up: <strong>everything on this site trains with some variant of the loop you just learned.</strong> In <a href="03-linear-classification.html">Chapter 3</a>, classification losses have no closed-form minimizer — the sharp contrast with linear regression — so GD/SGD <em>is</em> the algorithm: the perceptron turns out to be precisely SGD with \(\eta = 1\) on the perceptron loss, and logistic regression trains by SGD on the logistic loss. In <a href="07-neural-networks.html">Chapter 7</a>, backpropagation is nothing more than an efficient way to compute \(\nabla F\) for a network, so that this chapter's update rule can be applied. <a href="08-training-in-practice.html">Chapter 8</a> is the practice manual for the same loop at scale — mini-batches, momentum, learning-rate schedules, Adam. And the word vectors of <a href="12-word-vectors.html">Chapter 12</a> through the pretrained transformers of <a href="16-transformers-pretraining.html">Chapter 16</a> are all fit by mini-batch SGD variants on enormous corpora. When a later chapter says "train the model," it is silently invoking this chapter.</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Adam: A Method for Stochastic Optimization</strong> (Kingma &amp; Ba, 2014) — <a href="https://arxiv.org/abs/1412.6980">arXiv</a>. The first-order optimizer that became deep learning's default: it keeps exponential moving averages of the gradient and the squared gradient (with bias correction) to give each parameter its own adaptive step size — first-order cost, a whiff of second-order behavior. Its AdamW variant remains the standard optimizer for transformers; Chapter 8 unpacks it line by line.</p>
+</div>
+
+<h2>Summary</h2>
+
+<ul>
+<li>Linear regression instantiates Chapter 1's recipe: squared loss + linear function class, giving the ERM objective \(\mathrm{RSS}(\tilde{\boldsymbol{w}}) = \sum_i (\tilde{\boldsymbol{x}}_i^\top\tilde{\boldsymbol{w}} - y_i)^2\), with the bias absorbed into an appended constant-1 feature.</li>
+<li>Setting the gradient to zero yields the normal equations and the closed form \(\tilde{\boldsymbol{w}}^* = (\tilde{X}^\top\tilde{X})^{-1}\tilde{X}^\top\boldsymbol{y}\) — valid when \(\tilde{X}\)'s columns are linearly independent, and a global minimum because the RSS is convex (its Hessian \(2\tilde{X}^\top\tilde{X}\) is PSD). The special case \(d = 0\) says the best constant prediction is the label mean.</li>
+<li>The closed form costs \(O(d^3)\) (matrix inversion), motivating iterative first-order methods: GD repeats \(\boldsymbol{w}^{(t+1)} = \boldsymbol{w}^{(t)} - \eta\nabla F(\boldsymbol{w}^{(t)})\), and the first-order Taylor expansion shows each step decreases \(F\) by about \(\eta\|\nabla F\|_2^2\) — provided \(\eta\) is small enough, as the by-hand examples (converge / oscillate / diverge) make concrete.</li>
+<li>Stationary points are global minimizers only for convex objectives (chords above the graph; \(f'' \ge 0\); PSD Hessian). Without convexity they can be local minima, local maxima, or saddle points — some saddles are escaped by random initialization, some trap GD outright, and telling minima from saddles is NP-hard in general.</li>
+<li>SGD replaces the gradient with an unbiased estimate from one (or a mini-batch of) sampled example(s): each step is up to \(n\times\) cheaper, more steps are needed, and the guarantees are similar — making it the default method at scale.</li>
+<li>Newton's method minimizes the local second-order Taylor model, replacing \(\eta\) with \(H_t^{-1}\): no learning rate and very fast convergence, but \(O(d^3)\) per step — exact on quadratics, where one step reproduces the least-squares closed form.</li>
+<li>Every model in the rest of this site — perceptron, logistic regression, neural networks, word vectors, transformers — trains with a variant of GD/SGD; Adam (Chapter 8) adds cheap per-parameter adaptivity to the same loop.</li>
+</ul>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>You fit linear regression three ways: closed form, GD, and SGD. Rank the cost of one "step" of each, and say what each converges to.</summary><p>Closed form: one step of \(O(nd^2 + d^3)\) (form and invert \(\tilde{X}^\top\tilde{X}\)) — lands exactly on \(\tilde{\boldsymbol{w}}^*\). GD: \(O(nd)\) per step (all examples), converging to \(\tilde{\boldsymbol{w}}^*\) since RSS is convex. SGD: \(O(d)\) per step (one example), also approaching \(\tilde{\boldsymbol{w}}^*\) but with noisy iterates and more steps. hw1 P4 has you build all three and watch this play out.</p></details>
+<details><summary>Why does Newton's method need no learning rate, and why don't we use it to train neural networks?</summary><p>Its step is derived by exactly minimizing the local quadratic model, so the inverse Hessian \(H_t^{-1}\) already encodes the right step length per direction — there is no free scalar left to tune. But computing and inverting a \(d \times d\) Hessian costs \(O(d^3)\) naively, which is impossible for models with millions or billions of parameters; first-order methods at \(O(d)\) per step win, with Adam approximating per-direction step sizes cheaply.</p></details>
+<details><summary>Run one GD step by hand: \(F(\boldsymbol{w}) = (w_1 \cdot 2 + w_2 \cdot 1 - 4)^2\), \(\boldsymbol{w}^{(0)} = (0, 0)\), \(\eta = 0.05\).</summary><p>Residual \(r = 0 - 4 = -4\); gradient \(2r\,\boldsymbol{x} = 2(-4)(2, 1) = (-16, -8)\); update \(\boldsymbol{w}^{(1)} = (0,0) - 0.05\,(-16, -8) = (0.8, 0.4)\). New prediction \(0.8 \cdot 2 + 0.4 \cdot 1 = 2.0\), residual \(-2\), so \(F\) dropped from 16 to 4 — the residual was scaled by \(1 - 2\eta\|\boldsymbol{x}\|_2^2 = 1 - 2(0.05)(5) = 0.5\).</p></details>
+<p>Practice: hw1 P4.1–4.3 (closed form, GD, SGD on least squares — the single best end-to-end exercise for this chapter); hw2 P3 (regularized least squares and long-run SGD); hw3 P3.2 (batch sizes); exam2-practice §1 Q2; quiz2 Q7(2).</p>
+</div>
+
+<h2>Going deeper</h2>
+
+<ul>
+<li><a href="https://cs229.stanford.edu/main_notes.pdf">Stanford CS229 lecture notes</a> (Ng &amp; Ma) — the canonical free derivation companion: linear regression, the normal equations, and GD/SGD worked in full, in notation close to this chapter's.</li>
+<li><a href="https://mml-book.github.io/">Mathematics for Machine Learning</a> (Deisenroth, Faisal &amp; Ong) — if the vector-calculus steps here (gradients, Hessians, the quadratic-form manipulations) felt shaky, its chapters on vector calculus and continuous optimization are the targeted fix, with linear regression as a worked case study. For heavier matrix derivatives, the standard reference is the <em>Matrix Cookbook</em>.</li>
+<li><a href="https://d2l.ai/">Dive into Deep Learning</a> (Zhang, Lipton, Li &amp; Smola) — implements linear regression, GD, SGD, and mini-batching as runnable notebooks, then carries the same optimization loop into deep networks; the executable twin of this chapter and Chapter 8.</li>
+<li><a href="https://www.statlearning.com/">An Introduction to Statistical Learning</a> (James, Witten, Hastie &amp; Tibshirani) — the gentlest rigorous treatment of linear regression as a statistical model, with labs; ideal if you want more intuition for residuals and fit quality before Chapter 4's generalization story.</li>
+<li><a href="https://www.3blue1brown.com/">3Blue1Brown</a> — the "Essence of Calculus" and "Essence of Linear Algebra" series build the visual model of derivatives, gradients, and matrix transformations that makes Figure 2's "perpendicular to the contours" picture feel obvious.</li>
+</ul>
+
+</div>
+</main>
+<script>window.ROOT='../';</script>
+<script src="../assets/nav.js"></script>
+</body>
+</html>

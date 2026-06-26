@@ -1,0 +1,694 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>9 · Clustering, EM &amp; PCA — Zero to Hero: ML &amp; NLP</title>
+<link rel="stylesheet" href="../assets/style.css">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"
+  onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'\\(',right:'\\)',display:false}]});"></script>
+</head>
+<body>
+<main>
+<div class="content">
+
+<h1>Clustering, EM &amp; PCA</h1>
+<p class="chapter-meta">Part I · ~60 min read · What this chapter assumes: vectors, norms, and dot products from <a href="01-learning-problem.html">Chapter 1</a>, gradients and the "set the derivative to zero" move from <a href="02-linear-regression.html">Chapter 2</a>, and maximum likelihood estimation from <a href="03-linear-classification.html">Chapter 3</a> · What you'll be able to do after: run k-means by hand and prove it converges, explain why it can still land in a bad clustering, derive both steps of EM for a Gaussian mixture, derive PCA as the top-\(k\) eigenvectors of the covariance matrix, and decide how many principal components to keep.</p>
+
+<p>Every chapter so far began with a labeled dataset: inputs \(\boldsymbol{x}_i\) paired with answers \(y_i\). This chapter throws the answers away. You get points, nothing else, and the job is to <em>discover structure</em>: which points belong together (clustering), what probability distribution could have generated them (density estimation), and which few directions carry most of the information (dimensionality reduction). These three problems — and the three algorithms this chapter builds for them, k-means, EM, and PCA — are the classical core of <strong>unsupervised learning</strong>.</p>
+
+<p>This chapter covers the unsupervised core in two passes: clustering, Gaussian mixtures, and EM, then PCA (a presentation closely based on Gregory Valiant's Stanford CS168 notes). We work the full derivations of the k-means subproblems, the Bayes-rule view of the E-step, and an entire PCA proof. Pleasantly, the optimization instincts you built in <a href="08-training-in-practice.html">Chapter 8</a> all reappear here: alternating updates, local minima, and initialization mattering a great deal.</p>
+
+<h2>1. Learning without labels</h2>
+
+<p>Start from the standard taxonomy of three circles: <strong>supervised learning</strong> aims to predict outputs of future datapoints; <strong>reinforcement learning</strong> aims to make sequential decisions (that circle returns when we pivot to the bandits of <a href="10-bandits.html">Chapter 10</a>); and <strong>unsupervised learning</strong> — our subject here — aims to <em>discover hidden patterns and explore data</em>.</p>
+
+<p>One observation deserves a moment of respect, because it changes how every objective in this chapter gets written: <em>with no labels, there is no ground truth to measure the quality of an answer.</em> In supervised learning, the loss compared your prediction to the true \(y_i\). Here there is no \(y_i\). So instead of measuring agreement with truth, each unsupervised method writes down an <strong>internal</strong> criterion — points should be near their cluster centers, the model should assign high probability to the data, the projection should lose as little of the data as possible — and optimizes that. Whether the criterion captures what <em>you</em> meant by "structure" is a modeling judgment, not a theorem. Keep that caveat in your pocket; it explains both why k-means can converge to something silly and why PCA can fail on perfectly nice data.</p>
+
+<h2>2. Clustering and k-means</h2>
+
+<h3>2.1 The problem, informally and formally</h3>
+
+<p><strong>Clustering</strong>: given a set of feature vectors without labels, group them — meaning two outputs, not one. You must (1) <strong>assign</strong> each point to a cluster, and (2) find the <strong>center</strong> (a representative, or prototype) of each cluster. Our running picture is a 2-D scatter of about 400 green points forming two visible blobs; after clustering, the points are colored red and blue with a white × at each blob's center. Four applications motivate this: recognizing communities in a social network, grouping similar customers in market research, image segmentation, and accelerating other algorithms such as nearest-neighbor classification (search only the nearest cluster instead of all points).</p>
+
+<p>Formally — and this is the notation worth memorizing — you are given datapoints \(\boldsymbol{x}_1,\dots,\boldsymbol{x}_n \in \mathbb{R}^d\) and a target number of clusters \(k\). You must output:</p>
+
+<ul>
+<li><strong>Assignments</strong> \(\gamma_{ij} \in \{0,1\}\) for each datapoint \(i \in [n]\) and cluster \(j \in [k]\), with \(\sum_{j\in[k]} \gamma_{ij} = 1\) for every \(i\). The constraint says exactly this: <em>each datapoint is assigned to exactly 1 cluster.</em> Think of \(\gamma\) as an \(n \times k\) table of zeros with exactly one 1 per row.</li>
+<li><strong>Cluster centers</strong> \(\boldsymbol{\mu}_1,\dots,\boldsymbol{\mu}_k \in \mathbb{R}^d\) — one point in feature space per cluster, not necessarily a datapoint.</li>
+</ul>
+
+<p>Throughout, \(i\) indexes datapoints and \(j\) indexes clusters; \([n]\) is shorthand for \(\{1,\dots,n\}\).</p>
+
+<h3>2.2 The k-means objective — and why we can't just solve it</h3>
+
+<p>The high-level goal: partition the points into \(k\) clusters such that points within each cluster are close to their cluster center. Translating directly into math gives the <strong>k-means objective</strong>:</p>
+
+$$
+F\big(\{\gamma_{ij}\}, \{\boldsymbol{\mu}_j\}\big) = \sum_{i=1}^{n}\sum_{j=1}^{k} \gamma_{ij}\,\|\boldsymbol{x}_i - \boldsymbol{\mu}_j\|_2^2 .
+$$
+
+<p>Read it symbol by symbol: for each point \(i\), the inner sum over \(j\) picks out exactly one term — the squared Euclidean distance from \(\boldsymbol{x}_i\) to the center it's assigned to (every other term is multiplied by \(\gamma_{ij}=0\)). So \(F\) is simply the <em>sum of squared distances of each point to its own center</em>, and we want the assignments and centers that jointly minimize it.</p>
+
+<p>Bad news first: finding the exact minimizer of \(F\) is <strong>NP-hard</strong> — so don't expect to solve the problem efficiently. The variables are tangled: the best centers depend on the assignments, and the best assignments depend on the centers. Trying all assignments is hopeless (there are exponentially many). So we settle for a heuristic.</p>
+
+<h3>2.3 Alternating minimization: two easy subproblems</h3>
+
+<div class="box intuition"><div class="box-title">Intuition</div>
+<p>The objective couples two groups of variables, and it's a chicken-and-egg problem: knowing the clusters makes finding centers trivial, and knowing the centers makes assigning points trivial. So break the egg by force: <em>fix one group, optimize the other exactly, and alternate.</em> Each half-step is an easy problem with a closed-form answer, even though the joint problem is NP-hard. You saw this "coordinate-wise" pattern as a mindset in <a href="08-training-in-practice.html">Chapter 8</a>; here it is the entire algorithm — and it will return, softened, as EM in Section 4.</p>
+</div>
+
+<p>The scheme: initialize centers \(\{\boldsymbol{\mu}_j^{(1)}\}\), then for \(t = 1, 2, \dots\) repeat two argmins. The two are easy to name: first <em>fix \(\{\mu_j\}\), find \(\{\gamma_{ij}\}\)</em>, then <em>fix \(\{\gamma_{ij}\}\), find \(\{\mu_j\}\)</em>:</p>
+
+$$
+\{\gamma_{ij}^{(t+1)}\} = \operatorname*{argmin}_{\{\gamma_{ij}\}} F\big(\{\gamma_{ij}\}, \{\boldsymbol{\mu}_j^{(t)}\}\big),
+\qquad
+\{\boldsymbol{\mu}_j^{(t+1)}\} = \operatorname*{argmin}_{\{\boldsymbol{\mu}_j\}} F\big(\{\gamma_{ij}^{(t+1)}\}, \{\boldsymbol{\mu}_j\}\big).
+$$
+
+<p>Crucially, we won't just assert the solutions — we derive both argmins, and both derivations work by noticing that the objective <em>decouples</em>.</p>
+
+<p><strong>Subproblem 1: best assignments for fixed centers.</strong> With the centers frozen, the double sum splits into \(n\) independent little problems, one per datapoint:</p>
+
+$$
+\min_{\{\gamma_{ij}\}} \sum_{i}\sum_{j} \gamma_{ij}\|\boldsymbol{x}_i - \boldsymbol{\mu}_j\|_2^2
+= \sum_{i} \;\min_{\{\gamma_{ij}\}} \sum_{j} \gamma_{ij}\|\boldsymbol{x}_i - \boldsymbol{\mu}_j\|_2^2 .
+$$
+
+<p>For a single point \(i\), you must put weight 1 on exactly one of the \(k\) distances — obviously you put it on the smallest. So the optimal assignment is <em>assign each point to its closest center</em>:</p>
+
+$$
+\gamma_{ij} = \mathbb{I}\Big[\,j == \operatorname*{argmin}_{c\in[k]} \|\boldsymbol{x}_i - \boldsymbol{\mu}_c\|_2^2\,\Big] \quad \text{for all } j \in [k],\ i \in [n],
+$$
+
+<p>where \(\mathbb{I}[\cdot]\) is the indicator function. In words: \(1\) if \(\mu_j\) is the closest center to \(x_i\), and \(0\) otherwise.</p>
+
+<p><strong>Subproblem 2: best centers for fixed assignments.</strong> Now the sum decouples the other way — into \(k\) independent problems, one per cluster:</p>
+
+$$
+\min_{\{\boldsymbol{\mu}_j\}} \sum_{i}\sum_{j} \gamma_{ij}\|\boldsymbol{x}_i-\boldsymbol{\mu}_j\|_2^2
+= \sum_{j}\; \min_{\boldsymbol{\mu}_j} \sum_{i:\,\gamma_{ij}=1} \|\boldsymbol{x}_i - \boldsymbol{\mu}_j\|_2^2 .
+$$
+
+<p>For one cluster, this asks: which single point \(\boldsymbol{\mu}_j\) minimizes the total squared distance to a fixed set of points? The answer is their <strong>mean</strong> — hence the algorithm's name:</p>
+
+$$
+\boldsymbol{\mu}_j = \frac{\sum_{i:\,\gamma_{ij}=1} \boldsymbol{x}_i}{|\{i : \gamma_{ij}=1\}|} = \frac{\sum_i \gamma_{ij}\,\boldsymbol{x}_i}{\sum_i \gamma_{ij}} \quad \text{for each } j \in [k].
+$$
+
+<p>The second form (a <em>vectorized operation</em>) is how you'd implement it. And it's worth verifying by taking gradients once, since it's a two-line exercise: \(\nabla_{\boldsymbol{\mu}_j} \sum_{i:\gamma_{ij}=1} \|\boldsymbol{x}_i - \boldsymbol{\mu}_j\|_2^2 = \sum_{i:\gamma_{ij}=1} 2(\boldsymbol{\mu}_j - \boldsymbol{x}_i)\); setting it to zero gives \(\boldsymbol{\mu}_j \cdot |\{i:\gamma_{ij}=1\}| = \sum_{i:\gamma_{ij}=1}\boldsymbol{x}_i\), i.e. the mean. Since the objective is a convex quadratic in \(\boldsymbol{\mu}_j\), the mean is the unique minimizer — a fact the convergence proof will lean on.</p>
+
+<h3>2.4 The algorithm, and what it looks like running</h3>
+
+<p>Putting the two argmins in a loop gives <strong>the k-means algorithm</strong> (this exact pseudocode appears in quiz2 Q1):</p>
+
+<ul>
+<li><strong>Step 0</strong> — Initialize \(\boldsymbol{\mu}_1,\dots,\boldsymbol{\mu}_k\).</li>
+<li><strong>Step 1</strong> — With centers fixed, assign each point to the closest center: \(\gamma_{ij} = \mathbb{I}\big[j == \operatorname*{argmin}_c \|\boldsymbol{x}_i - \boldsymbol{\mu}_c\|_2^2\big]\).</li>
+<li><strong>Step 2</strong> — With assignments fixed, update the centers: \(\boldsymbol{\mu}_j = \frac{\sum_i \gamma_{ij}\boldsymbol{x}_i}{\sum_i \gamma_{ij}}\).</li>
+<li><strong>Step 3</strong> — Return to Step 1 if not converged. (<strong>Convergence</strong> = nothing changed: all assignments and all means are identical after Steps 1 and 2.)</li>
+</ul>
+
+<p>It helps to watch this as a nine-panel movie (the classic Bishop figure, with \(k=2\)) on the two-blob dataset. Panel (a): the green unlabeled points, with two initial centers deliberately placed badly — a blue × at the upper <em>left</em> and a red × at the lower <em>right</em>, labeled \(\mu_1^{(1)}\) and \(\mu_2^{(1)}\), neither anywhere near a blob center. Panel (b): the first assignment step. Because each point goes to its nearest center, the boundary between the blue and red territories is the <em>perpendicular bisector</em> of the segment joining the two centers — a straight magenta line slicing the cloud diagonally, badly. Panel (c): each center jumps to the mean of the points it was just assigned, pulling both toward the data. Panels (d)–(h): re-assign (the bisector rotates), re-average, re-assign, re-average. Panel (i): converged — the red cluster owns the upper-right blob, blue owns the lower-left blob, and the white ×'s sit at the blob means. The takeaway image to keep: <em>alternating steps progressively rotate the decision boundary into place</em>, each step provably not making things worse.</p>
+
+<div class="box example"><div class="box-title">Worked example — k-means by hand (quiz2 Q1a)</div>
+<p>Let's work the quiz2 Q1a problem in full. Data: three points in the plane, \(\boldsymbol{a}=(0,3)\), \(\boldsymbol{b}=(0,0)\), \(\boldsymbol{c}=(4,0)\). Run k-means with \(k=2\), initial centers \(\boldsymbol{\mu}_1 = (4,0)\) and \(\boldsymbol{\mu}_2 = (0,3)\).</p>
+<p><strong>Step 1 (assign).</strong> Squared distances: \(\boldsymbol{a}\): to \(\boldsymbol{\mu}_1\): \(4^2+3^2=25\); to \(\boldsymbol{\mu}_2\): \(0\) → cluster 2. \(\boldsymbol{b}\): \(16\) vs \(9\) → cluster 2. \(\boldsymbol{c}\): \(0\) vs \(25\) → cluster 1.</p>
+<p><strong>Step 2 (average).</strong> \(\boldsymbol{\mu}_1 = \boldsymbol{c} = (4,0)\); \(\boldsymbol{\mu}_2 = \frac{1}{2}\big((0,3)+(0,0)\big) = (0, 1.5)\).</p>
+<p><strong>Step 1 again.</strong> \(\boldsymbol{a}\): \(25\) vs \(0+2.25=2.25\) → cluster 2. \(\boldsymbol{b}\): \(16\) vs \(2.25\) → cluster 2. \(\boldsymbol{c}\): \(0\) vs \(16+2.25=18.25\) → cluster 1. Nothing changed → <strong>converged</strong>, with final centers \((4,0)\) and \((0,1.5)\).</p>
+<p>Final objective: \(F = 0 + 2.25 + 2.25 = 4.5\). Part (b) of the quiz asks you to prove this is the <em>global</em> minimum by enumerating the (only three) ways to split three points into two nonempty clusters: \(\{\boldsymbol{a},\boldsymbol{b}\}\)+\(\{\boldsymbol{c}\}\) costs \(4.5\); \(\{\boldsymbol{b},\boldsymbol{c}\}\)+\(\{\boldsymbol{a}\}\) puts its center at \((2,0)\), costing \(4+4 = 8\); \(\{\boldsymbol{a},\boldsymbol{c}\}\)+\(\{\boldsymbol{b}\}\) puts its center at \((2,1.5)\), costing \(6.25+6.25 = 12.5\). So \(4.5\) wins. ∎</p>
+</div>
+
+<h3>2.5 Why k-means always converges</h3>
+
+<div class="box mathbox"><div class="box-title">The math — convergence in finitely many steps</div>
+<p><strong>Claim:</strong> k-means converges in a finite number of iterations. The proof has three ingredients.</p>
+<p><strong>(1) The objective never increases — and strictly decreases until convergence.</strong> Each half-step is an <em>exact</em> argmin over its variables, so it can only improve (or tie) the objective. Sharpen this: the assignment step will never increase the objective function value (and as long as there are no ties, it decreases it), and for the mean step, if the means change, that reduces the objective function value (the mean is the unique minimizer of the sum-of-squares objective). That uniqueness is exactly what the gradient exercise above established. So while the algorithm keeps moving, \(F\) strictly drops.</p>
+<p><strong>(2) There are finitely many assignments.</strong> Each of the \(n\) points can go to one of \(k\) clusters — \(k\) choices per point — so there are at most \(k^n\) possible clusterings. Finite, though exponentially large.</p>
+<p><strong>(3) The algorithm cannot cycle.</strong> Suppose for contradiction it visits the same clustering at two different times \(t_1\) and \(t_2\) without having converged. The objective strictly decreased somewhere between them — but a clustering determines its cost, so the same clustering would have two different costs. Contradiction; no cycling. ∎</p>
+<p>A strictly decreasing journey through a finite set of states with no revisits must stop: <strong>k-means converges in at most \(k^n\) iterations.</strong></p>
+</div>
+
+<p>Two caveats immediately temper the celebration. First, "finite" might mean <em>exponentially many</em> iterations in the worst case (in practice it's almost always fast). Second — far more important day to day — convergence says the algorithm <em>stops</em>, not that it stops anywhere <em>good</em>. It might not converge to the global minimum of the k-means objective.</p>
+
+<h3>2.6 Local vs. global minima: the rectangle that ruins everything</h3>
+
+<p>The local-minimum danger becomes concrete with a four-point example that is the single best picture in this chapter. Take 4 points at the corners of a rectangle of width \(L = 2W\) and height \(W\), and cluster with \(k=2\). Two different initializations lead k-means to two different fixed points:</p>
+
+<figure>
+<svg viewBox="0 0 760 290" role="img" aria-label="Two clusterings of four rectangle corners">
+  <defs><marker id="arr1" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+  <!-- Left panel: bad clustering -->
+  <text x="170" y="24" text-anchor="middle" font-size="14" font-weight="bold" fill="#333">Local minimum: cost 4W²</text>
+  <rect x="60" y="60" width="220" height="110" fill="none" stroke="#ccc" stroke-dasharray="4 3"/>
+  <!-- cluster ovals -->
+  <ellipse cx="170" cy="60" rx="135" ry="28" fill="#f8e3e3" stroke="#b91c1c" opacity="0.85"/>
+  <ellipse cx="170" cy="170" rx="135" ry="28" fill="#e3ecf8" stroke="#1d4ed8" opacity="0.85"/>
+  <!-- points -->
+  <circle cx="60" cy="60" r="5" fill="#0f766e"/>
+  <circle cx="280" cy="60" r="5" fill="#0f766e"/>
+  <circle cx="60" cy="170" r="5" fill="#0f766e"/>
+  <circle cx="280" cy="170" r="5" fill="#0f766e"/>
+  <!-- centers -->
+  <text x="170" y="66" text-anchor="middle" font-size="16" fill="#b91c1c">×</text>
+  <text x="170" y="176" text-anchor="middle" font-size="16" fill="#1d4ed8">×</text>
+  <!-- distance brace -->
+  <line x1="65" y1="48" x2="165" y2="48" stroke="#555" marker-end="url(#arr1)"/>
+  <text x="112" y="42" text-anchor="middle" font-size="13" fill="#555">W = L/2</text>
+  <text x="170" y="200" text-anchor="middle" font-size="13" fill="#666">each point at distance W from its center</text>
+  <text x="170" y="218" text-anchor="middle" font-size="13" fill="#666">F = 4 · W² = L²</text>
+  <!-- Right panel: good clustering -->
+  <text x="570" y="24" text-anchor="middle" font-size="14" font-weight="bold" fill="#333">Global minimum: cost W²</text>
+  <rect x="460" y="60" width="220" height="110" fill="none" stroke="#ccc" stroke-dasharray="4 3"/>
+  <ellipse cx="460" cy="115" rx="28" ry="80" fill="#d9f2ee" stroke="#0f766e" opacity="0.9"/>
+  <ellipse cx="680" cy="115" rx="28" ry="80" fill="#d9f2ee" stroke="#0f766e" opacity="0.9"/>
+  <circle cx="460" cy="60" r="5" fill="#0f766e"/>
+  <circle cx="680" cy="60" r="5" fill="#0f766e"/>
+  <circle cx="460" cy="170" r="5" fill="#0f766e"/>
+  <circle cx="680" cy="170" r="5" fill="#0f766e"/>
+  <text x="460" y="121" text-anchor="middle" font-size="16" fill="#0f766e">×</text>
+  <text x="680" y="121" text-anchor="middle" font-size="16" fill="#0f766e">×</text>
+  <line x1="447" y1="66" x2="447" y2="109" stroke="#555" marker-end="url(#arr1)"/>
+  <text x="436" y="92" text-anchor="end" font-size="13" fill="#555">W/2</text>
+  <text x="570" y="200" text-anchor="middle" font-size="13" fill="#666">each point at distance W/2 from its center</text>
+  <text x="570" y="218" text-anchor="middle" font-size="13" fill="#666">F = 4 · (W/2)² = W²</text>
+  <!-- bottom width label -->
+  <line x1="60" y1="246" x2="280" y2="246" stroke="#555" marker-end="url(#arr1)"/>
+  <text x="170" y="266" text-anchor="middle" font-size="13" fill="#555">rectangle width L = 2W (height W)</text>
+  <line x1="460" y1="246" x2="680" y2="246" stroke="#555" marker-end="url(#arr1)"/>
+  <text x="570" y="266" text-anchor="middle" font-size="13" fill="#555">same four points, different initialization</text>
+</svg>
+<figcaption>Figure 1 — The 4-points-on-a-rectangle example. Left: clustering by rows (top pair / bottom pair) is a fixed point of k-means with cost \(4W^2\). Right: clustering by columns (left pair / right pair) is also a fixed point, with cost \(W^2\) — four times better. The braces mark the \(W\) and \(W/2\) distances.</figcaption>
+</figure>
+
+<p>Both configurations are <em>fixed points</em>: in each, every point is already closest to its own center, and every center is already the mean of its points, so k-means started there converges immediately and stays. But the costs differ by a factor of 4. The <strong>left clustering</strong> pairs each point with a center a horizontal distance \(W\) away (half of \(L = 2W\)), giving \(F = 4W^2 = L^2\); the <strong>right clustering</strong> pairs each point with a center a vertical distance \(W/2\) away, giving \(F = 4\cdot(W/2)^2 = W^2\). The left is a <strong>local minimum</strong>, the right the <strong>global minimum</strong>. And here is the punchline: as we increase \(L\), we can make the local minimizer arbitrarily bad, so initialization matters for convergence. Stretch the rectangle and the ratio \(L^2/W^2\) grows without bound — there is no constant-factor guarantee for vanilla k-means.</p>
+
+<p>So how should you initialize? Three options: randomly pick \(k\) datapoints as initial centers; randomly assign every point to a cluster and average to get centers; or use a more principled scheme such as <strong>k-means++</strong>, which spreads initial centers out probabilistically and comes with guarantees on the quality of the solution it finds (we name it rather than derive it here; in practice it's the default in most libraries, and running multiple random restarts and keeping the lowest-\(F\) result is also standard).</p>
+
+<div class="box warning"><div class="box-title">Common confusion</div>
+<p>"k-means converged, so it found the best clustering." No — convergence and optimality are different claims, and exam2-practice §1 Q9 tests exactly this distinction (along with what k-means++ does and doesn't guarantee). k-means <em>always</em> converges (Section 2.5's proof), but possibly to a local minimum that is arbitrarily worse than the global one (the rectangle). Relatedly, watch the quantifiers in part (c) of quiz2 Q1: with random initialization, reaching the global minimum is a <em>probabilistic</em> event — for those three points you can check that 2 of the 3 possible pairs of initial centers lead to the global minimum, so the probability is \(2/3\).</p>
+</div>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Least Squares Quantization in PCM</strong> (Lloyd, 1982 — written as a Bell Labs report in 1957) — <a href="https://doi.org/10.1109/tit.1982.1056489">IEEE Trans. Information Theory</a>. The alternating assign/average procedure you just learned <em>is</em> "Lloyd's algorithm," originally invented for signal quantization; each step monotonically decreases within-cluster squared distance, guaranteeing convergence to a local optimum. The name "k-means" comes from <a href="https://digicoll.lib.berkeley.edu/record/113015/files/math_s5_v1_article-17.pdf">MacQueen (1967)</a>.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>The assignment step and the center step each solve an argmin exactly. Why doesn't "two exact argmins, alternated" add up to an exact solution of the joint problem?</summary><p>Each argmin is exact only <em>with the other block of variables frozen</em>. The alternation can get stuck at a point where neither block can improve alone but a coordinated change of both would help — that's precisely a local minimum, like the rectangle's row-clustering. The joint problem remains NP-hard.</p></details>
+<details><summary>In the convergence proof, where exactly is the "mean is the unique minimizer" fact used?</summary><p>In the no-cycling argument's premise that the objective <em>strictly</em> decreases while the algorithm hasn't converged. If the mean weren't the unique minimizer, a center could hop between two equally good positions without changing \(F\), and the cost-based contradiction (same clustering, two different costs) would no longer rule out cycles.</p></details>
+<details><summary>For the rectangle example, verify that the left clustering really is a fixed point.</summary><p>Centers sit at the midpoints of the top and bottom edges. Each point's distance to its own center is \(W\) (horizontal); to the other center it is \(\sqrt{W^2 + W^2} = W\sqrt{2} \gt W\) — so no point wants to switch (assignment step changes nothing), and each center is already the mean of its two points (center step changes nothing). k-means halts with cost \(4W^2\).</p></details>
+<p>Practice: quiz2 Q1(a)–(c); exam2-practice §1 Q9.</p>
+</div>
+
+<h2>3. Gaussian mixture models: clustering as a generative story</h2>
+
+<h3>3.1 From hard clusters to a probabilistic model</h3>
+
+<p>k-means gives you a partition and nothing more. The next move is to ask for a richer object: a <strong>probabilistic model \(p\) that "explains" how the data was generated</strong>, treating each datapoint as an independent sample \(\boldsymbol{x} \sim p\). You've met this generative mindset before — recall the <a href="03-linear-classification.html">Chapter 3</a> story \(\Pr[y \mid \boldsymbol{x}, \boldsymbol{w}] = \sigma(y\,\boldsymbol{w}^{\top}\boldsymbol{x})\), the probabilistic model that "explains" labels in logistic regression. Now we want the same kind of story for unlabeled points.</p>
+
+<p>Why bother? There are two payoffs. You can <strong>generate data</strong> from \(p\) (synthetic samples). And you can <strong>estimate the probability of any datapoint</strong> — useful for <em>finding outliers and anomalies</em>. Picture a magenta scatter of ~700 points forming overlapping elongated blobs, with one stray point at the top-left: that point will probably have low probability under \(p\). A hard k-means assignment can't say "this point is weird"; a density can.</p>
+
+<p>What model generates blob-shaped data? Assume there are a few ground-truth Gaussians (our picture uses 3). To generate one point, <strong>first randomly pick one of the Gaussian components, then draw the point from that Gaussian.</strong> Hence the name: <strong>Gaussian mixture model (GMM)</strong>.</p>
+
+<h3>3.2 The model, and the latent variable hiding in it</h3>
+
+<p>Formally, a GMM with \(k\) components has density</p>
+
+$$
+p(\boldsymbol{x}) = \sum_{j=1}^{k} \pi_j\, N(\boldsymbol{x} \mid \boldsymbol{\mu}_j, \boldsymbol{\Sigma}_j),
+$$
+
+<p>where each piece of the formula has a clear role: \(k\) is the number of Gaussian components (the \(k\) Gaussians — same role as the number of clusters); \(\pi_j\) is the <em>probability of picking Gaussian \(j\)</em> (the <strong>mixture weights</strong> \(\pi_1,\dots,\pi_k\) form a distribution: nonnegative, summing to 1); and \(N(\boldsymbol{x}\mid\boldsymbol{\mu}_j,\boldsymbol{\Sigma}_j)\) is the step that <em>samples the datapoint from Gaussian \(\{\mu_j, \Sigma_j\}\)</em> — the Gaussian density with <strong>mean</strong> \(\boldsymbol{\mu}_j\) and <strong>covariance matrix</strong> \(\boldsymbol{\Sigma}_j\).</p>
+
+<p>The "first pick a component" step deserves its own variable. Introduce a <strong>latent variable</strong> \(z \in [k]\) recording <em>which</em> component generated the point ("latent" = unobserved). Then \(p(\boldsymbol{x})\) is a <strong>marginal distribution</strong>: summing the joint over the variable we don't see,</p>
+
+$$
+p(\boldsymbol{x}) = \sum_{j=1}^{k} p(\boldsymbol{x}, z=j) = \sum_{j=1}^{k} \underbrace{p(z=j)}_{\pi_j}\,\underbrace{p(\boldsymbol{x}\mid z=j)}_{N(\boldsymbol{x}\mid \boldsymbol{\mu}_j, \boldsymbol{\Sigma}_j)} .
+$$
+
+<p>Both \(\boldsymbol{x}\) and \(z\) are random draws from the model; \(\boldsymbol{x}\) is observed, \(z\) is not. This one-line reframing is the key to everything in Section 4: <em>if</em> we observed the \(z\)'s, fitting would be easy; because we don't, we'll have to infer them.</p>
+
+<p><strong>Learning a GMM</strong> means finding all the parameters \(\boldsymbol{\theta} = \{\pi_j, \boldsymbol{\mu}_j, \boldsymbol{\Sigma}_j\}_{j=1}^{k}\) — and in the process we also learn, for each point, the distribution of its latent variable:</p>
+
+$$
+\gamma_{ij} := p(z_i = j \mid \boldsymbol{x}_i) \in [0,1].
+$$
+
+<p>Note the contrast: this is a <strong>"soft assignment"</strong>, versus the <strong>"hard assignment"</strong> of k-means. The notation reuse is deliberate. In k-means \(\gamma_{ij}\) was binary; in a GMM it is a probability — point \(i\) can be 70% cluster 1 and 30% cluster 2. GMMs are <em>more explanatory</em> than k-means: both learn centers \(\boldsymbol{\mu}_j\), but the GMM also learns weights \(\pi_j\) and covariances \(\boldsymbol{\Sigma}_j\), so it can score new points and generate synthetic ones. One more advantage: GMMs can be better at handling scaling — per-cluster covariances let clusters be elongated, tilted, and different sizes, where vanilla k-means implicitly assumes round, equal-radius blobs.</p>
+
+<div class="box warning"><div class="box-title">Common confusion</div>
+<p>Two bookkeeping facts about the soft-assignment matrix \(\gamma \in [0,1]^{n\times k}\) that exams love. First, each <em>row</em> sums to 1 (it's a posterior distribution over components for one point) — so the sum of <em>all</em> entries is \(n\), not 1 and not \(k\); that is literally exam2-practice §1 Q11. Second, \(\gamma_{ij}\) depends on the priors too, not just distances: at a point exactly equidistant between two component means, the posterior is <em>not</em> 50/50 if \(\pi_1 \ne \pi_2\) — it tilts toward the component with larger prior (a select-all trap in quiz2 Q7(7); the worked EM example below computes a case of this).</p>
+</div>
+
+<h3>3.3 Fitting by maximum likelihood: the multinomial warm-up</h3>
+
+<p>Fitting a density to data is <strong>density estimation</strong>, and a model like the GMM — where the parameter set \(\boldsymbol{\theta}\) has a fixed size that doesn't grow with the training set — is called <strong>parametric</strong>. The fitting tool is the one from <a href="03-linear-classification.html">Chapter 3</a>: <strong>maximum likelihood estimation</strong>. Choose the parameters under which the observed data is most probable:</p>
+
+$$
+\operatorname*{argmax}_{\boldsymbol{\theta}} \;\ln \prod_{i=1}^{n} p(\boldsymbol{x}_i;\boldsymbol{\theta}) = \operatorname*{argmax}_{\boldsymbol{\theta}} \;\sum_{i=1}^{n} \ln p(\boldsymbol{x}_i;\boldsymbol{\theta}),
+$$
+
+<p>this is the <em>log-likelihood of getting the data.</em> Sometimes it has a clean closed form, and we work out the one example you must know cold, because it reappears <em>inside</em> the EM M-step: the <strong>multinomial</strong>. A multinomial random variable takes values in \(\{1,\dots,k\}\) with \(p(x = j;\boldsymbol{\theta}) = \theta_j\), where \(\boldsymbol{\theta}\) is a distribution over the \(k\) values. The log-likelihood chain in full:</p>
+
+$$
+\sum_{i=1}^{n} \ln p(x = x_i;\boldsymbol{\theta})
+= \sum_{i=1}^{n} \ln \theta_{x_i}
+= \sum_{i=1}^{n}\sum_{j=1}^{k} \mathbf{1}(x_i = j)\ln\theta_j
+= \sum_{j=1}^{k} z_j \ln\theta_j,
+$$
+
+<p>where \(z_j = |\{i : x_i = j\}|\) counts the examples with value \(j\) (the middle step just regroups the sum by value). Maximizing \(\sum_j z_j \ln \theta_j\) over distributions \(\boldsymbol{\theta}\) gives</p>
+
+$$
+\theta_j = \frac{z_j}{n},
+$$
+
+<p>the <em>fraction of examples with value \(j\)</em>. Counts, normalized — the answer you'd have guessed. (hw4 P2.1 hands you the general version as a usable fact: the maximizer of \(\sum_j a_j \ln q_j\) over the probability simplex is \(q_j^* = a_j / \sum_{c} a_{c}\). File it away; the M-step uses it twice.)</p>
+
+<div class="box example"><div class="box-title">Worked example — multinomial MLE with numbers</div>
+<p>Roll a (possibly loaded) 3-sided die \(n = 10\) times and observe values \(1,1,3,2,1,1,2,3,1,2\). Counts: \(z_1 = 5\), \(z_2 = 3\), \(z_3 = 2\). The MLE is \(\boldsymbol{\theta} = (0.5,\ 0.3,\ 0.2)\). Sanity-check against a rival, say the uniform \((1/3,1/3,1/3)\): the log-likelihood at the MLE is \(5\ln 0.5 + 3\ln 0.3 + 2\ln 0.2 \approx -3.466 - 3.612 - 3.219 = -10.30\), versus \(10\ln(1/3) \approx -10.99\) for uniform. The counts-normalized estimate wins, as the theorem promises.</p>
+</div>
+
+<h3>3.4 The GMM likelihood is "incomplete" — and that breaks the closed form</h3>
+
+<p>Now try the same move on the GMM. We want \(\operatorname*{argmax}_{\boldsymbol{\theta}} P(\boldsymbol{\theta})\) where:</p>
+
+$$
+P(\boldsymbol{\theta}) = \sum_{i=1}^{n} \ln p(\boldsymbol{x}_i;\boldsymbol{\theta})
+= \sum_{i=1}^{n} \ln\!\Big(\sum_{j=1}^{k} \pi_j\, N(\boldsymbol{x}_i\mid\boldsymbol{\mu}_j,\boldsymbol{\Sigma}_j)\Big).
+$$
+
+<p>The inner sum is there because we had to <em>marginalize out</em> the unobserved \(z_i\)'s — which is why \(P(\boldsymbol{\theta})\) is the <strong>incomplete log-likelihood</strong>: the data we'd need to make the likelihood factor nicely (the component labels) is missing. And that inner sum is exactly what poisons the optimization. For the multinomial, the log sat directly on \(\theta_{x_i}\) and everything decoupled into counts. Here the log sits on a <em>sum of Gaussians</em>: the log can't be pushed inside, derivatives of \(P\) tangle all parameters together, and the problem is <strong>non-concave</strong> with <strong>no closed-form solution</strong>. Geometrically, non-concavity is easy to believe: relabeling the components (swap cluster 1 and cluster 2's parameters) gives a different \(\boldsymbol{\theta}\) with identical likelihood, so the landscape has multiple equally good peaks with valleys between them — a concave function can't do that. Quiz2 Q7(7) asks you to affirm precisely this fact for a two-component 1-D mixture.</p>
+
+<p>You could throw gradient ascent at \(P(\boldsymbol{\theta})\) (GD/SGD is an option), but there is a much more effective approach that exploits the latent-variable structure: the <strong>Expectation Maximization algorithm</strong>.</p>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>In one sentence each: what extra things does a fitted GMM give you that a k-means clustering does not?</summary><p>Mixture weights \(\pi_j\) (how big each cluster is), covariances \(\boldsymbol{\Sigma}_j\) (each cluster's shape/scale), soft posteriors \(\gamma_{ij}\) (graded membership), a density value \(p(\boldsymbol{x})\) for any point (outlier scoring), and the ability to sample synthetic data — exactly the GMM-vs-k-means contrasts tested in exam2-practice §1 Q10.</p></details>
+<details><summary>Why does the multinomial MLE have a one-line answer while the GMM MLE has none?</summary><p>In the multinomial the log applies directly to a single parameter per example (\(\ln \theta_{x_i}\)), so the log-likelihood separates into independent count-weighted terms. In the GMM each example's term is the log of a <em>sum</em> over components (the marginalization over latent \(z_i\)); the log of a sum doesn't separate, the objective is non-concave, and no closed form exists.</p></details>
+<p>Practice: exam2-practice §1 Q10, Q11; quiz2 Q7(7).</p>
+</div>
+
+<h2>4. Expectation Maximization</h2>
+
+<h3>4.1 The general recipe</h3>
+
+<p>EM is not a GMM-specific trick: it is <strong>a general heuristic for maximum likelihood with latent variables</strong>. The target is</p>
+
+$$
+P(\boldsymbol{\theta}) = \sum_{i=1}^{n} \ln p(\boldsymbol{x}_i;\boldsymbol{\theta}) = \sum_{i=1}^{n} \ln \int_{z_i} p(\boldsymbol{x}_i, z_i;\boldsymbol{\theta})\,dz_i,
+$$
+
+<p>where \(\boldsymbol{x}_i\) are observed, \(z_i\) are latent, and \(\boldsymbol{\theta}\) are the model parameters (for the GMM, \(\{\mu_j, \Sigma_j, \pi_j\}\)). As with k-means, direct optimization is messy — so EM alternates between two blocks, and the k-means parallel is explicit:</p>
+
+<ul>
+<li><strong>Step 0</strong> — Initialize \(\boldsymbol{\theta}^{(1)}\), set \(t=1\).</li>
+<li><strong>Step 1 (E-step)</strong> — <em>fix \(\theta\), find the distribution of \(z_i\)</em>: compute the posterior of each latent variable under current parameters,
+$$ q_i^{(t)}(z_i) = p(z_i \mid \boldsymbol{x}_i;\boldsymbol{\theta}^{(t)}), $$
+and form the <strong>Expectation</strong> of the complete-data log-likelihood:
+$$ Q(\boldsymbol{\theta};\boldsymbol{\theta}^{(t)}) = \sum_{i=1}^{n} \mathbb{E}_{z_i\sim q_i^{(t)}}\big[\ln p(\boldsymbol{x}_i, z_i;\boldsymbol{\theta})\big]. $$
+In words: pretend we partially observe each \(z_i\) (to the degree the posterior believes it), and write the log-likelihood we <em>would</em> have if the data were complete, averaged over that belief.</li>
+<li><strong>Step 2 (M-step)</strong> — <em>fix the distribution of \(z_i\), find \(\theta\)</em>: <strong>Maximize</strong>,
+$$ \boldsymbol{\theta}^{(t+1)} \leftarrow \operatorname*{argmax}_{\boldsymbol{\theta}}\; Q(\boldsymbol{\theta};\boldsymbol{\theta}^{(t)}). $$</li>
+<li><strong>Step 3</strong> — \(t \leftarrow t+1\); return to Step 1 if not converged.</li>
+</ul>
+
+<p>Why is this a good idea? \(\ln p(\boldsymbol{x}_i, z_i;\boldsymbol{\theta})\) — the <em>complete</em>-data log-likelihood — is the easy object: with \(z_i\) known, the log lands directly on products of simple densities and everything decouples (Section 4.3 shows this for the GMM). \(Q\) replaces the unknowable "true \(z_i\)" with the current posterior belief, getting easy optimization at the price of having to iterate. Like k-means, EM monotonically improves its objective — Dempster, Laird &amp; Rubin proved the observed-data likelihood \(P(\boldsymbol{\theta}^{(t)})\) never decreases across iterations — and like k-means it can converge to a local maximum rather than the global one (quiz2 Q7(8) shows four EM runs with \(k=1,\dots,4\) and asks where EM <em>could</em> have converged; exam2-practice §1 Q10 asks whether EM finds the global maximum — it need not).</p>
+
+<div class="box paper"><div class="box-title">Key paper</div>
+<p><strong>Maximum Likelihood from Incomplete Data via the EM Algorithm</strong> (Dempster, Laird &amp; Rubin, 1977) — <a href="https://academic.oup.com/jrsssb/article/39/1/1/7027539">JRSS-B</a>. The paper that named EM and proved the monotone-likelihood guarantee, unifying mixtures, missing data, censored data, and factor analysis under one E-step/M-step scheme. The same lower-bound-and-maximize pattern underlies HMM training (<a href="13-sequence-labeling.html">Chapter 13</a>) and, in gradient form, the ELBO that variational autoencoders optimize.</p>
+</div>
+
+<h3>4.2 The E-step for GMMs is just Bayes' rule</h3>
+
+<p>Specialize to the GMM. Derived step by step, with the two factors labeled, the E-step posterior is:</p>
+
+$$
+q_i^{(t)}(z_i = j) = p\big(z_i = j \mid \boldsymbol{x}_i;\boldsymbol{\theta}^{(t)}\big)
+= \frac{p\big(\boldsymbol{x}_i, z_i=j;\boldsymbol{\theta}^{(t)}\big)}{p\big(\boldsymbol{x}_i;\boldsymbol{\theta}^{(t)}\big)}
+\;\propto\; \underbrace{p\big(z_i=j;\boldsymbol{\theta}^{(t)}\big)}_{\text{Prior}}\;\underbrace{p\big(\boldsymbol{x}_i\mid z_i=j;\boldsymbol{\theta}^{(t)}\big)}_{\text{Likelihood}}
+= \pi_j^{(t)}\, N\big(\boldsymbol{x}_i \mid \boldsymbol{\mu}_j^{(t)}, \boldsymbol{\Sigma}_j^{(t)}\big).
+$$
+
+<p>Walk through it: the first equality is the definition of conditional probability; dropping the denominator is legal because \(p(\boldsymbol{x}_i;\boldsymbol{\theta}^{(t)})\) <em>does not depend on \(j\)</em> (it's the same normalizer for every component, hence the \(\propto\)); and the final factorization is the chain rule. Reading off the labels: \(\pi_j\) is the <strong>prior</strong> probability of component \(j\) before seeing the point, and the Gaussian density is the <strong>likelihood</strong> of the point under component \(j\). This is Bayes' rule, nothing more. To turn \(\propto\) into actual probabilities, normalize over components:</p>
+
+$$
+\gamma_{ij} = \frac{\pi_j\, N(\boldsymbol{x}_i\mid\boldsymbol{\mu}_j,\boldsymbol{\Sigma}_j)}{\sum_{c=1}^{k} \pi_c\, N(\boldsymbol{x}_i\mid\boldsymbol{\mu}_c,\boldsymbol{\Sigma}_c)} .
+$$
+
+<p>So the E-step computes the soft assignments: \(\gamma_{ij}\) = current belief that point \(i\) came from component \(j\), balancing how popular the component is (prior) against how well it explains the point (likelihood).</p>
+
+<h3>4.3 The M-step decouples into MLEs you already know</h3>
+
+<p>Now fix the \(\gamma_{ij}\)'s and maximize \(Q\). Expanding the expectation — writing it out as a \(\gamma\)-weighted sum, \(\mathbb{E}_{z_i \sim q_i}[\cdot] = \sum_j q_i^{(t)}(z_i = j)(\cdot) = \sum_j \gamma_{ij}(\cdot)\) — and splitting the joint with the chain rule (\(\ln p(\boldsymbol{x}_i, z_i;\boldsymbol{\theta}) = \ln p(z_i;\boldsymbol{\theta}) + \ln p(\boldsymbol{x}_i \mid z_i;\boldsymbol{\theta})\)):</p>
+
+$$
+\operatorname*{argmax}_{\boldsymbol{\theta}}\; Q(\boldsymbol{\theta};\boldsymbol{\theta}^{(t)})
+= \operatorname*{argmax}_{\{\pi_j,\boldsymbol{\mu}_j,\boldsymbol{\Sigma}_j\}} \sum_{i=1}^{n}\sum_{j=1}^{k} \gamma_{ij}\Big(\ln\pi_j + \ln N(\boldsymbol{x}_i\mid\boldsymbol{\mu}_j,\boldsymbol{\Sigma}_j)\Big).
+$$
+
+<p>Here is the payoff for all that setup. Observe that \(\gamma_{ij}\ln\pi_j\) only depends on \(\pi_j\), and \(\ln N(\cdot)\) only depends on \(\mu_j, \Sigma_j\) — so the maximization <strong>decouples</strong> into independent problems:</p>
+
+<ul>
+<li><strong>The \(\pi\) problem:</strong> \(\operatorname*{argmax}_{\boldsymbol{\pi}} \sum_i \sum_j \gamma_{ij}\ln \pi_j\) subject to \(\boldsymbol{\pi}\) being a distribution. This has exactly the structure of the multinomial MLE from Section 3.3, with soft counts \(a_j = \sum_i \gamma_{ij}\) in place of hard counts \(z_j\). By the simplex fact, \(\pi_j = \sum_i \gamma_{ij} / n\).</li>
+<li><strong>The \((\boldsymbol{\mu}_j, \boldsymbol{\Sigma}_j)\) problems</strong> (one per component): \(\operatorname*{argmax}_{\boldsymbol{\mu}_j,\boldsymbol{\Sigma}_j} \sum_i \gamma_{ij} \ln N(\boldsymbol{x}_i\mid\boldsymbol{\mu}_j,\boldsymbol{\Sigma}_j)\) — a <em>weighted</em> Gaussian MLE, where each point counts with weight \(\gamma_{ij}\).</li>
+</ul>
+
+<p>The closed forms are very natural (the derivations go via Lagrange multipliers and gradients, and hw4 P2.1 makes you do the isotropic case):</p>
+
+$$
+\pi_j = \frac{\sum_i \gamma_{ij}}{n}, \qquad
+\boldsymbol{\mu}_j = \frac{\sum_i \gamma_{ij}\,\boldsymbol{x}_i}{\sum_i \gamma_{ij}}, \qquad
+\boldsymbol{\Sigma}_j = \frac{1}{\sum_i \gamma_{ij}}\sum_i \gamma_{ij}(\boldsymbol{x}_i - \boldsymbol{\mu}_j)(\boldsymbol{x}_i - \boldsymbol{\mu}_j)^{\mathrm{T}} .
+$$
+
+<p>Read them off: the (weighted) <em>fraction</em> of examples belonging to cluster \(j\); the <em>weighted mean</em>; the <em>weighted covariance</em>. Every formula is the obvious estimate, with hard membership replaced by soft membership. Note how the \(\boldsymbol{\mu}_j\) update generalizes k-means' center step: same formula, but \(\gamma_{ij} \in [0,1]\) instead of \(\{0,1\}\).</p>
+
+<p><strong>The full EM-for-GMM algorithm</strong> (worth seeing first as a preview, then re-derived as a special case of general EM):</p>
+
+<ul>
+<li><strong>Step 0</strong> — Initialize \(\pi_j, \boldsymbol{\mu}_j, \boldsymbol{\Sigma}_j\) for each \(j \in [k]\).</li>
+<li><strong>Step 1 (E-step)</strong> — Fixing parameters, update soft assignments: \(\gamma_{ij} \propto \pi_j N(\boldsymbol{x}_i\mid\boldsymbol{\mu}_j,\boldsymbol{\Sigma}_j)\), normalized over \(j\).</li>
+<li><strong>Step 2 (M-step)</strong> — Fixing assignments, update parameters with the three weighted formulas above.</li>
+<li><strong>Step 3</strong> — Return to Step 1 if not converged.</li>
+</ul>
+
+<p>A 1-D demo of this loop is illuminating: a histogram of data from a bimodal density, with the EM density estimate (green) gradually bending toward the true curve (red dashed) as the iteration count advances — by \(t=12\) it has captured the big mode and is still smoothing over the small one. Patience required: EM improves monotonically but can crawl.</p>
+
+<div class="box example"><div class="box-title">Worked example — one full EM iteration in 1-D</div>
+<p>Let \(k=2\) with current parameters \(\pi_1=\pi_2=\tfrac12\), \(\mu_1 = 0\), \(\mu_2 = 4\), \(\sigma_1^2 = \sigma_2^2 = 1\), and three datapoints \(x \in \{1, 2, 3\}\).</p>
+<p><strong>E-step.</strong> Since the priors and variances are equal, everything but \(e^{-(x-\mu_j)^2/2}\) cancels in the normalized ratio. For \(x=1\): \(e^{-1/2} = 0.607\) vs \(e^{-9/2} = 0.011\), so \(\gamma_{11} = 0.607/(0.607+0.011) = 0.982\), \(\gamma_{12} = 0.018\). For \(x=2\) (equidistant): \(\gamma_{21} = \gamma_{22} = 0.5\). For \(x=3\) (mirror of \(x=1\)): \(\gamma_{31} = 0.018\), \(\gamma_{32} = 0.982\).</p>
+<p><strong>M-step.</strong> Soft counts: \(\sum_i \gamma_{i1} = 0.982+0.5+0.018 = 1.5\), so \(\pi_1 = 1.5/3 = 0.5\) (symmetric data keeps the weights even). New mean: \(\mu_1 = (0.982\cdot 1 + 0.5\cdot 2 + 0.018\cdot 3)/1.5 = 2.036/1.5 \approx 1.36\), and by symmetry \(\mu_2 \approx 2.64\). The means pull inward toward the data — sensible, since all three points sit between the stale initial means.</p>
+<p><strong>The exam trap, quantified.</strong> Redo \(x=2\) with unequal priors \(\pi = (0.8, 0.2)\): the likelihoods still cancel, so \(\gamma_{21} = 0.8\) — the equidistant point is <em>not</em> split 50/50. That's the quiz2 Q7(7) distinction between distance and posterior.</p>
+</div>
+
+<h3>4.4 k-means is EM with the softness turned off</h3>
+
+<p>The structural parallel — E-step ↔ assignment step, M-step ↔ center step — is not a coincidence; it's a limit. Take a GMM constrained to isotropic, equal-size, equal-weight components: \(\boldsymbol{\Sigma}_j = \sigma^2 \boldsymbol{I}\) and \(\pi_j = 1/k\) for all \(j\). The E-step responsibility becomes</p>
+
+$$
+\gamma_{ij} \;\propto\; \exp\!\Big(-\frac{\|\boldsymbol{x}_i - \boldsymbol{\mu}_j\|_2^2}{2\sigma^2}\Big),
+$$
+
+<p>a softmax over negative squared distances with temperature \(\sigma^2\). As \(\sigma \to 0\), the nearest center's exponential dominates every other by an unbounded factor, so \(\gamma_{ij} \to 1\) for the closest center and \(\to 0\) for the rest — exactly k-means' hard indicator assignment. The M-step's weighted mean then reduces to the plain cluster mean. So <strong>k-means is the "hard-EM" zero-variance limit of a spherical GMM</strong>, which explains both its speed (no densities to evaluate) and its blind spots (no shapes, no weights, no uncertainty). Deriving this limit is hw4 P2.2 (the bonus part), and the GMM↔k-means contrast headlines exam2-practice §1 Q10.</p>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>This section is the chapter's center of gravity: the one long derivation problem (exam2-practice §2) is EM for a <em>zero-inflated Poisson</em> mixture — a model you have never seen, which is the point: it tests whether you can run the E-step-by-Bayes / M-step-decouples playbook on a fresh model, exactly as Sections 4.2–4.3 ran it on Gaussians (the final checkpoint below walks through the strategy). hw4 P2 drills the M-step. Beyond these problems, EM is the trunk of a large family tree: the Baum–Welch algorithm that trains the HMMs of <a href="13-sequence-labeling.html">Chapter 13</a> is EM with the E-step computed by dynamic programming, and EM's expected-complete-likelihood objective is the ancestor of the ELBO that variational autoencoders ascend with gradients. The "infer soft latent structure, then re-fit parameters" pattern is one of the most reusable ideas in this book.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>State precisely what gets fixed and what gets optimized in each EM step, for the GMM.</summary><p>E-step: fix \(\boldsymbol{\theta} = \{\pi_j, \boldsymbol{\mu}_j, \boldsymbol{\Sigma}_j\}\); compute the posterior of each \(z_i\), i.e. the soft assignments \(\gamma_{ij} \propto \pi_j N(\boldsymbol{x}_i|\boldsymbol{\mu}_j,\boldsymbol{\Sigma}_j)\). M-step: fix \(\{\gamma_{ij}\}\); maximize the expected complete log-likelihood over \(\boldsymbol{\theta}\), giving the weighted fraction / weighted mean / weighted covariance updates. This is the "fix \(\theta\), find distribution of \(z_i\)" / "fix distribution of \(z_i\), find \(\theta\)" pairing — alternating minimization, exactly as in k-means.</p></details>
+<details><summary>Exam strategy: set up the E-step of exam2-practice §2 (zero-inflated Poisson) without solving it fully.</summary><p>The model: \(z \sim \text{Bernoulli}(\pi)\); if \(z=0\) then \(x=0\) deterministically; if \(z=1\) then \(x \sim \text{Poisson}(\lambda)\). Run the Section 4.2 playbook: posterior \(\propto\) prior × likelihood, case-split on the observation. If \(x_i \gt 0\): the \(z_i=0\) branch has likelihood zero (it can only produce \(x=0\)), so \(\gamma'_0 = 0,\ \gamma'_1 = 1\) — the latent variable is fully revealed. If \(x_i = 0\): both branches are alive; \(p(z=0, x=0) = 1-\pi\) and \(p(z=1, x=0) = \pi e^{-\lambda}\) (the Poisson's probability of emitting 0), so \(\gamma_1 = \pi e^{-\lambda} / (1-\pi+\pi e^{-\lambda})\) and \(\gamma_0 = 1 - \gamma_1\). For the M-step (2.2–2.4): write \(Q(\pi,\lambda)\) as a \(\gamma\)-weighted sum, notice it decouples into a Bernoulli piece in \(\pi\) (use the simplex fact, as in Section 3.3) and a Poisson piece in \(\lambda\) (set the derivative to zero — you get a \(\gamma\)-weighted Poisson mean, \(\lambda^* = \sum_i x_i\) divided by the expected number of \(z=1\) examples, \(N_0\gamma_1 + (N - N_0)\) with \(N_0\) = number of zero observations). The structure, not the algebra, is what the problem grades.</p></details>
+<details><summary>Why can't the incomplete log-likelihood decrease across an EM iteration, intuitively?</summary><p>The E-step chooses \(q_i\) to make the expected-complete-likelihood surrogate touch the true objective at the current \(\boldsymbol{\theta}^{(t)}\) (it's a tight lower bound there); the M-step then maximizes the surrogate. Raising a lower bound that starts at your current value can only leave you at least as high on the true objective — Dempster et al.'s monotonicity guarantee, the EM analog of k-means' "each argmin can't increase \(F\)."</p></details>
+<p>Practice: hw4 P2 (2.1–2.2); exam2-practice §1 Q10–Q11, §2 (2.1–2.4); quiz2 Q7(7)–(8).</p>
+</div>
+
+<h2>5. Principal Component Analysis</h2>
+
+<p>Clustering compressed the <em>rows</em> of your data matrix: \(n\) points became \(k\) groups. <strong>Dimensionality reduction</strong> compresses the <em>columns</em>: \(d\) features become \(k\) coordinates per point. The goals: data that's easier to visualize and explore, less time and space for downstream algorithms, and reduced noise. Many methods exist; we cover the fundamental <em>linear</em> one, <strong>Principal Component Analysis (PCA)</strong>.</p>
+
+<h3>5.1 The motivating example: what do four countries eat?</h3>
+
+<p>A good way to motivate PCA is with a dataset where you can stare directly at all the numbers and still see nothing. The UK food consumption table: \(n = 4\) datapoints (countries) and \(d = 17\) features (average grams consumed of each food):</p>
+
+<table>
+<thead><tr><th>Food</th><th>England</th><th>N&nbsp;Ireland</th><th>Scotland</th><th>Wales</th></tr></thead>
+<tbody>
+<tr><td>Alcoholic drinks</td><td>375</td><td>135</td><td>458</td><td>475</td></tr>
+<tr><td>Beverages</td><td>57</td><td>47</td><td>53</td><td>73</td></tr>
+<tr><td>Carcase meat</td><td>245</td><td>267</td><td>242</td><td>227</td></tr>
+<tr><td>Cereals</td><td>1472</td><td>1494</td><td>1462</td><td>1582</td></tr>
+<tr><td>Cheese</td><td>105</td><td>66</td><td>103</td><td>103</td></tr>
+<tr><td>Confectionery</td><td>54</td><td>41</td><td>62</td><td>64</td></tr>
+<tr><td>Fats and oils</td><td>193</td><td>209</td><td>184</td><td>235</td></tr>
+<tr><td>Fish</td><td>147</td><td>93</td><td>122</td><td>160</td></tr>
+<tr><td>Fresh fruit</td><td>1102</td><td>674</td><td>957</td><td>1137</td></tr>
+<tr><td>Fresh potatoes</td><td>720</td><td>1033</td><td>566</td><td>874</td></tr>
+<tr><td>Fresh veg</td><td>253</td><td>143</td><td>171</td><td>265</td></tr>
+<tr><td>Other meat</td><td>685</td><td>586</td><td>750</td><td>803</td></tr>
+<tr><td>Other veg</td><td>488</td><td>355</td><td>418</td><td>570</td></tr>
+<tr><td>Processed potatoes</td><td>198</td><td>187</td><td>220</td><td>203</td></tr>
+<tr><td>Processed veg</td><td>360</td><td>334</td><td>337</td><td>365</td></tr>
+<tr><td>Soft drinks</td><td>1374</td><td>1506</td><td>1572</td><td>1256</td></tr>
+<tr><td>Sugars</td><td>156</td><td>139</td><td>147</td><td>175</td></tr>
+</tbody>
+</table>
+
+<p>The verdict from the raw table: it's hard to say anything looking at all these 17 features. Now project each country onto the data's <strong>first principal component</strong> — the single best direction, computed by the machinery below — so each country becomes one number on a line. The 1-D coordinates: Wales ≈ −240, England ≈ −150, Scotland ≈ −90, and <strong>N Ireland ≈ +470</strong>. Suddenly one datapoint is glaringly different from the rest — and it's Northern Ireland, the only one of the four countries not on the island of Great Britain. Better still, the component itself is interpretable: reading off which foods PC1 weights (Fresh potatoes ≈ +0.40 on PC1, Fresh fruit ≈ −0.62, Alcoholic drinks ≈ −0.46), PC1 says the Northern Irish eat <em>more grams of fresh potatoes and fewer of fresh fruit and alcoholic drinks</em>. Seventeen columns of mush, one learned axis of meaning.</p>
+
+<h3>5.2 The high-level goal, and two preprocessing steps that aren't optional</h3>
+
+<p>Given \(\boldsymbol{x}_1,\dots,\boldsymbol{x}_n \in \mathbb{R}^d\) (in the food example \(n=4\), \(d=17\)), PCA seeks \(k\) <strong>principal components</strong> (or principal vectors) \(\boldsymbol{v}_1,\dots,\boldsymbol{v}_k \in \mathbb{R}^d\) such that every datapoint is approximately a linear combination of them:</p>
+
+$$
+\boldsymbol{x}_i \approx \sum_{j=1}^{k} \alpha_{ij}\,\boldsymbol{v}_j
+$$
+
+<p>for some coefficients \(\alpha_{ij} \in \mathbb{R}\). Grounded in the example: the \(\boldsymbol{v}_j\) are <em>principal food consumption vectors</em> — archetypal diets — and each \(\boldsymbol{x}_i\) is one country's <em>food consumption</em>, expressed as a blend of archetypes. Explain the data as different linear combinations of a few shared directions.</p>
+
+<p>Two preprocessing steps first. <strong>Center</strong> the data: compute \(\bar{\boldsymbol{x}} = \frac{1}{n}\sum_i \boldsymbol{x}_i\) and replace each point with \(\tilde{\boldsymbol{x}}_i = \boldsymbol{x}_i - \bar{\boldsymbol{x}}\), so the cloud sits at the origin (everything below assumes \(\sum_i \boldsymbol{x}_i = \boldsymbol{0}\); since the components describe directions through the origin, an uncentered cloud would force PC1 to waste itself pointing at the data's mean). And <strong>scale each coordinate</strong>: divide the \(j\)-th coordinate of every point by \(\sqrt{\sum_{i} x_{ij}^2}\), the per-coordinate root-sum-of-squares — essential whenever coordinates live on different scales or units. A figure from the CS168 notes drives scaling home: the same point cloud, before and after stretching the \(x\)-axis, has visibly different best-fit lines (the line is the principal component \(\boldsymbol{v}\)). PCA's answer depends on your units. Measure one food in milligrams instead of grams and you've changed the principal components — a fact quiz2 Q7(9) turns into a select-all option ("PCA is invariant to coordinate rescaling" — false).</p>
+
+<h3>5.3 The objective for \(k=1\): best-fit line, two equivalent ways</h3>
+
+<p>As with clustering: no labels, no ground truth — but we can still write an optimization problem. For one component, the objective is the <strong>best-fit line through the origin</strong>: find the unit vector whose line stays closest to all the points,</p>
+
+$$
+\boldsymbol{v}_1 = \operatorname*{argmin}_{\boldsymbol{v}:\,\|\boldsymbol{v}\|_2 = 1}\; \sum_{i=1}^{n}\big(\text{distance between } \boldsymbol{x}_i \text{ and the line spanned by } \boldsymbol{v}\big)^2 .
+$$
+
+<p>The unit-norm constraint just fixes the scale: only the line's direction matters. Now the one geometric insight of the whole derivation. Drop a perpendicular from \(\boldsymbol{x}_i\) onto the line spanned by \(\boldsymbol{v}\). You get a right triangle: hypotenuse \(\|\boldsymbol{x}_i\|\) (origin to the point), one leg along the line of length \(\langle \boldsymbol{x}_i, \boldsymbol{v}\rangle\) (the <strong>projection</strong> — for unit \(\boldsymbol{v}\), the dot product <em>is</em> the length of the shadow \(\boldsymbol{x}_i\) casts on the line), and one leg perpendicular of length \(\mathrm{dist}(\boldsymbol{x}_i, \text{line})\). The Pythagorean identity:</p>
+
+$$
+\big(\mathrm{dist}(\boldsymbol{x}_i, \text{line spanned by } \boldsymbol{v})\big)^2 + \langle \boldsymbol{x}_i, \boldsymbol{v}\rangle^2 = \|\boldsymbol{x}_i\|_2^2 .
+$$
+
+<figure>
+<svg viewBox="0 0 520 250" role="img" aria-label="Right triangle showing distance plus projection equals norm">
+  <defs><marker id="arr2" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+  <!-- line spanned by v -->
+  <line x1="30" y1="210" x2="470" y2="80" stroke="#999" stroke-width="1.5"/>
+  <text x="478" y="78" font-size="13" fill="#666">line spanned by v</text>
+  <!-- unit vector v -->
+  <line x1="60" y1="201" x2="128" y2="181" stroke="#0f766e" stroke-width="3" marker-end="url(#arr2)"/>
+  <text x="92" y="222" font-size="14" fill="#0f766e">v (unit)</text>
+  <!-- origin -->
+  <circle cx="60" cy="201" r="4" fill="#333"/>
+  <text x="44" y="218" font-size="13" fill="#333">O</text>
+  <!-- data point -->
+  <circle cx="290" cy="40" r="5" fill="#0f766e"/>
+  <text x="300" y="34" font-size="14" fill="#0f766e">xᵢ</text>
+  <!-- hypotenuse -->
+  <line x1="60" y1="201" x2="290" y2="40" stroke="#555" stroke-width="1.5"/>
+  <text x="142" y="105" font-size="13" fill="#555">‖xᵢ‖₂</text>
+  <!-- projection foot: compute approx foot of perpendicular onto the line -->
+  <line x1="290" y1="40" x2="330" y2="121" stroke="#b91c1c" stroke-width="1.5" stroke-dasharray="5 3"/>
+  <circle cx="330" cy="121" r="4" fill="#b91c1c"/>
+  <!-- right angle marker -->
+  <path d="M 319 113 l 4 9 l 9 -4" fill="none" stroke="#b91c1c" stroke-width="1.2"/>
+  <text x="345" y="92" font-size="13" fill="#b91c1c">dist(xᵢ, line)</text>
+  <!-- projection segment -->
+  <line x1="60" y1="201" x2="330" y2="121" stroke="#0f766e" stroke-width="2.5"/>
+  <text x="178" y="185" font-size="13" fill="#0f766e">projection length ⟨xᵢ, v⟩</text>
+  <text x="260" y="244" font-size="13" fill="#666">dist² + ⟨xᵢ, v⟩² = ‖xᵢ‖² — minimizing one leg ⇔ maximizing the other</text>
+</svg>
+<figcaption>Figure 2 — The Pythagoras argument. The squared distance to the line and the squared projection along the line always sum to \(\|\boldsymbol{x}_i\|_2^2\), which doesn't depend on \(\boldsymbol{v}\). So min-distance and max-projection are the same problem.</figcaption>
+</figure>
+
+<p>Since \(\|\boldsymbol{x}_i\|_2^2\) is a constant that doesn't involve \(\boldsymbol{v}\), <strong>minimizing total squared distance is equivalent to maximizing total squared projection</strong>:</p>
+
+$$
+\boldsymbol{v}_1 = \operatorname*{argmax}_{\boldsymbol{v}:\,\|\boldsymbol{v}\|_2 = 1}\; \sum_{i=1}^{n} \langle \boldsymbol{x}_i, \boldsymbol{v}\rangle^2 .
+$$
+
+<p>For centered data, \(\frac{1}{n}\sum_i \langle\boldsymbol{x}_i,\boldsymbol{v}\rangle^2\) is precisely the <em>variance</em> of the data along direction \(\boldsymbol{v}\) — so PC1 is the <strong>variance-maximizing direction</strong>. A good-line/bad-line picture shows why that's what you want: projecting two separated clusters onto the high-variance line keeps them separated; projecting onto a bad line merges them. Spread is structure.</p>
+
+<h3>5.4 General \(k\): a subspace of orthonormal directions</h3>
+
+<p>For \(k\) components, replace "line" with "\(k\)-dimensional subspace \(S\)": minimize \(\sum_i \mathrm{dist}(\boldsymbol{x}_i, S)^2\), which by the same Pythagoras argument equals maximizing \(\sum_i (\text{length of } \boldsymbol{x}_i\text{'s projection on } S)^2\) — call this equivalence ①. Represent \(S\) as the <strong>span</strong> (set of all linear combinations) of \(k\) <strong>orthonormal</strong> vectors \(\boldsymbol{v}_1,\dots,\boldsymbol{v}_k\): each has unit norm, and every pair is perpendicular, \(\langle \boldsymbol{v}_i, \boldsymbol{v}_j\rangle = 0\) for \(i \ne j\) (for example, the standard basis vectors \(e_1 = (1,0,0,\dots)\), \(e_2 = (0,1,0,\dots)\)). Orthonormality buys a clean formula, fact ②: the squared projection length onto the span decomposes coordinate-wise,</p>
+
+$$
+\big(\text{length of } \boldsymbol{x}_i\text{'s projection onto } \mathrm{span}(\boldsymbol{v}_1,\dots,\boldsymbol{v}_k)\big)^2 = \sum_{j=1}^{k} \langle \boldsymbol{x}_i, \boldsymbol{v}_j\rangle^2 .
+$$
+
+<p>Combining ① and ② gives <strong>the formal problem PCA solves</strong>: given \(\boldsymbol{x}_1,\dots,\boldsymbol{x}_n\) and \(k \ge 1\), compute orthonormal \(\boldsymbol{v}_1,\dots,\boldsymbol{v}_k\) maximizing</p>
+
+$$
+\sum_{i=1}^{n}\sum_{j=1}^{k} \langle \boldsymbol{x}_i, \boldsymbol{v}_j\rangle^2 .
+$$
+
+<p>There is an equivalent greedy reading, which matches how people talk about PCA: pick \(\boldsymbol{v}_1\) as the variance-maximizing direction; pick \(\boldsymbol{v}_2\) as the variance-maximizing direction <em>orthogonal to</em> \(\boldsymbol{v}_1\); then \(\boldsymbol{v}_3\) orthogonal to both; and so on.</p>
+
+<h3>5.5 Solving it, step 1: enter the covariance matrix</h3>
+
+<p>Now the solution, which we build through a sequence of special cases. Start with \(k=1\) and rewrite the objective in matrix form. Stack the datapoints as the rows of \(\boldsymbol{X} \in \mathbb{R}^{n\times d}\). Then \(\boldsymbol{X}\boldsymbol{v}\) is the vector of all \(n\) projections \((\boldsymbol{x}_1^{\top}\boldsymbol{v},\dots,\boldsymbol{x}_n^{\top}\boldsymbol{v})\), and</p>
+
+$$
+\sum_{i=1}^{n}\langle \boldsymbol{x}_i, \boldsymbol{v}\rangle^2 = \|\boldsymbol{X}\boldsymbol{v}\|_2^2 = (\boldsymbol{X}\boldsymbol{v})^{\top}(\boldsymbol{X}\boldsymbol{v}) = \boldsymbol{v}^{\top}\big(\boldsymbol{X}^{\top}\boldsymbol{X}\big)\,\boldsymbol{v} .
+$$
+
+<p>So with \(\boldsymbol{A} = \boldsymbol{X}^{\top}\boldsymbol{X} \in \mathbb{R}^{d\times d}\), the problem is</p>
+
+$$
+\boldsymbol{v}_1 = \operatorname*{argmax}_{\boldsymbol{v}:\,\|\boldsymbol{v}\|_2=1}\; \boldsymbol{v}^{\top}\boldsymbol{A}\,\boldsymbol{v} .
+$$
+
+<p>What is this \(\boldsymbol{A}\)? Check its entries (data centered): \(A_{11} = \sum_i x_{i,1}^2\) is the variance of the first coordinate; \(A_{12} = \sum_i x_{i,1}x_{i,2}\) is the covariance between the first and second coordinates. The key fact: <strong>\(\boldsymbol{X}^{\top}\boldsymbol{X}\) is the covariance matrix of the (centered) data.</strong> Everything PCA needs to know about the cloud's shape is in this single symmetric \(d \times d\) matrix.</p>
+
+<h3>5.6 Solving it, step 2: the diagonal case</h3>
+
+<p>When is \(\operatorname*{argmax}_{\|\boldsymbol{v}\|=1} \boldsymbol{v}^{\top}\boldsymbol{A}\boldsymbol{v}\) easy? When \(\boldsymbol{A}\) is <strong>diagonal</strong>, with sorted entries \(\lambda_1 \ge \lambda_2 \ge \cdots \ge \lambda_d \ge 0\). Think of \(\boldsymbol{A}\) as a function \(\boldsymbol{v} \mapsto \boldsymbol{A}\boldsymbol{v}\): a diagonal matrix just <em>stretches each axis</em> by its diagonal entry. As an illustration, \(\big(\begin{smallmatrix}2 &amp; 0\\ 0 &amp; 1\end{smallmatrix}\big)\) maps the unit circle to an ellipse stretched to \(\pm 2\) along the \(x\)-axis and unchanged along \(y\). The direction that gets stretched the most is the first axis — so the maximizer should be \(\boldsymbol{v} = e_1\). The proof is two lines:</p>
+
+$$
+\boldsymbol{v}^{\top}\boldsymbol{A}\boldsymbol{v} = \sum_{i=1}^{d} v_i^2\,\lambda_i \;\le\; \lambda_1\sum_{i=1}^{d} v_i^2 = \lambda_1,
+$$
+
+<p>since \(\boldsymbol{v}\) is a unit vector (\(\sum_i v_i^2 = 1\)) and \(\lambda_1\) is the largest weight. The bound is achieved by putting all the budget on the first coordinate: \(v_1 = 1\), the rest 0, i.e. \(\boldsymbol{v} = e_1\), with value \(\lambda_1\). ∎ Interpretation: \(\boldsymbol{v}^{\top}\boldsymbol{A}\boldsymbol{v}\) is a weighted average of the \(\lambda_i\)'s with weights \(v_i^2\); to maximize an average, bet everything on the biggest term.</p>
+
+<h3>5.7 Solving it, step 3: diagonals in disguise</h3>
+
+<p>Most covariance matrices aren't diagonal — but many are <em>diagonals in disguise</em>: a stretch along axes that have been rotated. An example worth working by hand:</p>
+
+<div class="box example"><div class="box-title">Worked example — a rotated stretch</div>
+<p>$$
+\boldsymbol{A} = \begin{pmatrix} \tfrac{3}{2} &amp; \tfrac{1}{2} \\ \tfrac{1}{2} &amp; \tfrac{3}{2} \end{pmatrix}
+= \underbrace{\begin{pmatrix} \tfrac{1}{\sqrt2} &amp; -\tfrac{1}{\sqrt2} \\ \tfrac{1}{\sqrt2} &amp; \tfrac{1}{\sqrt2} \end{pmatrix}}_{\boldsymbol{Q}}
+\underbrace{\begin{pmatrix} 2 &amp; 0 \\ 0 &amp; 1 \end{pmatrix}}_{\boldsymbol{D}}
+\underbrace{\begin{pmatrix} \tfrac{1}{\sqrt2} &amp; \tfrac{1}{\sqrt2} \\ -\tfrac{1}{\sqrt2} &amp; \tfrac{1}{\sqrt2} \end{pmatrix}}_{\boldsymbol{Q}^{\top}}
+$$</p>
+<p>Reading the pipeline right-to-left: \(\boldsymbol{Q}^{\top}\) <em>rotates clockwise by 45°</em>, \(\boldsymbol{D}\) <em>stretches</em>, \(\boldsymbol{Q}\) <em>rotates back by 45°</em>. So \(\boldsymbol{A}\) is the same circle-to-ellipse picture as before, tilted 45° (the previous figure, rotated 45 degrees) — its maximum-stretch direction is the rotated first axis, \(\boldsymbol{v} = \frac{1}{\sqrt2}(1,1)\). Verify directly: \(\boldsymbol{A}\boldsymbol{v} = \frac{1}{\sqrt2}\big(\tfrac32 + \tfrac12,\; \tfrac12 + \tfrac32\big) = \frac{1}{\sqrt2}(2, 2) = 2\boldsymbol{v}\). The direction is preserved and stretched by exactly 2, and the objective value is \(\boldsymbol{v}^{\top}\boldsymbol{A}\boldsymbol{v} = \boldsymbol{v}^{\top}(2\boldsymbol{v}) = 2\) — matching \(\lambda_1 = 2\) from \(\boldsymbol{D}\). (You've just verified an eigenvector, one section early.)</p>
+</div>
+
+<p>To make "rotation in high dimensions" precise, define an <strong>orthogonal matrix</strong>: a square matrix \(\boldsymbol{Q}\) whose columns are orthonormal — \(\|\boldsymbol{Q}_i\|_2 = 1\) for every column and \(\boldsymbol{Q}_i^{\top}\boldsymbol{Q}_j = 0\) for \(i \ne j\). Three properties, each with a one-line proof:</p>
+
+<ol>
+<li>\(\boldsymbol{Q}^{\top}\boldsymbol{Q} = \boldsymbol{I}\), so \(\boldsymbol{Q}^{-1} = \boldsymbol{Q}^{\top}\) — the \((i,j)\) entry of \(\boldsymbol{Q}^{\top}\boldsymbol{Q}\) is exactly the dot product \(\boldsymbol{Q}_i^{\top}\boldsymbol{Q}_j\): 1 on the diagonal, 0 off it.</li>
+<li>\(\|\boldsymbol{Q}\boldsymbol{v}\|_2 = \|\boldsymbol{v}\|_2\) — <strong>length-preserving</strong>: \(\|\boldsymbol{Q}\boldsymbol{v}\|_2^2 = \boldsymbol{v}^{\top}\boldsymbol{Q}^{\top}\boldsymbol{Q}\boldsymbol{v} = \boldsymbol{v}^{\top}\boldsymbol{v}\). Rotations (and reflections) don't change lengths.</li>
+<li>If \(\boldsymbol{Q}\) is orthogonal, so is \(\boldsymbol{Q}^{\top}\).</li>
+</ol>
+
+<div class="box mathbox"><div class="box-title">The math — maximum stretch under \(\boldsymbol{A} = \boldsymbol{Q}\boldsymbol{D}\boldsymbol{Q}^{\top}\)</div>
+<p><strong>Claim:</strong> if \(\boldsymbol{A} = \boldsymbol{Q}\boldsymbol{D}\boldsymbol{Q}^{\top}\) with \(\boldsymbol{Q}\) orthogonal and \(\boldsymbol{D}\) diagonal with sorted entries \(\lambda_1 \ge \cdots \ge \lambda_d \ge 0\), then
+$$ \operatorname*{argmax}_{\boldsymbol{v}:\,\|\boldsymbol{v}\|_2=1} \boldsymbol{v}^{\top}\boldsymbol{A}\boldsymbol{v} = \boldsymbol{Q}e_1 \quad (\text{the first column of } \boldsymbol{Q}). $$</p>
+<p><strong>Achievability.</strong> Plug in \(\boldsymbol{v}_1 = \boldsymbol{Q}e_1\) and let the \(\boldsymbol{Q}\)'s annihilate each other:
+$$ (\boldsymbol{Q}e_1)^{\top}\boldsymbol{A}(\boldsymbol{Q}e_1) = e_1^{\top}\,\boldsymbol{Q}^{\top}\boldsymbol{Q}\,\boldsymbol{D}\,\boldsymbol{Q}^{\top}\boldsymbol{Q}\,e_1 = e_1^{\top}\boldsymbol{D}\,e_1 = \lambda_1 . $$</p>
+<p><strong>Optimality.</strong> For any unit \(\boldsymbol{v}\), write \(\boldsymbol{v}^{\top}\boldsymbol{A}\boldsymbol{v} = (\boldsymbol{Q}^{\top}\boldsymbol{v})^{\top}\boldsymbol{D}\,(\boldsymbol{Q}^{\top}\boldsymbol{v})\). Here is the key sentence: \(\boldsymbol{Q}\) will only rotate, so it doesn't increase length — \(\boldsymbol{Q}^{\top}\boldsymbol{v}\) is still a unit vector. So by the diagonal case of Section 5.6, the value is at most \(\lambda_1\). Achieved and bounded: \(\boldsymbol{Q}e_1\) wins. ∎</p>
+<p>(Informally: the direction \(\boldsymbol{D}\) stretches most is \(e_1\); so the direction \(\boldsymbol{D}\boldsymbol{Q}^{\top}\) stretches most is the \(\boldsymbol{v}\) with \(\boldsymbol{Q}^{\top}\boldsymbol{v} = e_1\), i.e. \(\boldsymbol{v} = \boldsymbol{Q}e_1\).)</p>
+</div>
+
+<h3>5.8 Solving it, step 4: every covariance matrix is a diagonal in disguise</h3>
+
+<p>The final piece is a linear algebra fact (this is the <strong>spectral decomposition</strong>): <strong>any symmetric matrix</strong> \(\boldsymbol{A}\) <strong>can be written as</strong> \(\boldsymbol{A} = \boldsymbol{Q}\boldsymbol{D}\boldsymbol{Q}^{\top}\) for some orthogonal \(\boldsymbol{Q}\) and diagonal \(\boldsymbol{D}\). Our \(\boldsymbol{A} = \boldsymbol{X}^{\top}\boldsymbol{X}\) is symmetric, so it qualifies — and its \(\boldsymbol{D}\) is automatically nonnegative. Why: for any \(\boldsymbol{v}\), \(\boldsymbol{v}^{\top}\boldsymbol{A}\boldsymbol{v} = \|\boldsymbol{X}\boldsymbol{v}\|_2^2 \ge 0\); if some \(D_{ii} \lt 0\), taking \(\boldsymbol{v} = \boldsymbol{Q}e_i\) would give \(\boldsymbol{v}^{\top}\boldsymbol{A}\boldsymbol{v} = D_{ii} \lt 0\) — contradiction. (In the language of <a href="05-kernels-svm.html">Chapter 5</a>: covariance matrices are positive semidefinite.)</p>
+
+<p>Chain the steps: the PCA objective is \(\boldsymbol{v}^{\top}\boldsymbol{A}\boldsymbol{v}\) for the covariance \(\boldsymbol{A}\); decompose \(\boldsymbol{A} = \boldsymbol{Q}\boldsymbol{D}\boldsymbol{Q}^{\top}\); the maximizer is the first column of \(\boldsymbol{Q}\). For general \(k\), the answer extends the same way: <strong>take the first \(k\) columns of \(\boldsymbol{Q}\)</strong> — automatically orthonormal, since \(\boldsymbol{Q}\) is orthogonal — and these are the top \(k\) principal components.</p>
+
+<p>One more name makes the recipe computable. An <strong>eigenvector</strong> of \(\boldsymbol{A}\) is a vector \(\boldsymbol{v}\) that \(\boldsymbol{A}\) stretches without turning: \(\boldsymbol{A}\boldsymbol{v} = \lambda\boldsymbol{v}\) for some scalar \(\lambda\), the <strong>eigenvalue</strong>. Eigenvectors are the axes of stretch; eigenvalues are the stretch factors. And the columns of \(\boldsymbol{Q}\) are exactly the eigenvectors of \(\boldsymbol{A}\), with the entries of \(\boldsymbol{D}\) their eigenvalues — the proof is one line:</p>
+
+$$
+\boldsymbol{A}(\boldsymbol{Q}e_i) = \boldsymbol{Q}\boldsymbol{D}\boldsymbol{Q}^{\top}\boldsymbol{Q}e_i = \boldsymbol{Q}\boldsymbol{D}e_i = \lambda_i\,(\boldsymbol{Q}e_i).
+$$
+
+<p>Which yields the boxed headline of the entire PCA unit:</p>
+
+<div class="box intuition"><div class="box-title">Intuition — the whole of PCA in one sentence</div>
+<p><strong>PCA boils down to computing the \(k\) eigenvectors of the covariance matrix \(\boldsymbol{X}^{\top}\boldsymbol{X}\) that have the largest eigenvalues.</strong> The covariance matrix encodes how the centered cloud is stretched in space; its eigenvectors are the stretch axes; its eigenvalues are how much variance lives along each axis; and "keep the \(k\) biggest" is the optimal \(k\)-dimensional summary in both the min-reconstruction-distance and max-projected-variance senses — which Pythagoras showed are the same sense. (You met this matrix's exact rotated-ellipse geometry in the Section 5.7 worked example: eigenvector \(\frac{1}{\sqrt{2}}(1,1)\), eigenvalue 2.)</p>
+</div>
+
+<h3>5.9 Using PCA: coordinates, how many components, famous wins, and failure modes</h3>
+
+<p>To use the components: compute the top \(k\) eigenvectors \(\boldsymbol{v}_1,\dots,\boldsymbol{v}_k\); give each datapoint the \(k\) new coordinates \(\langle\boldsymbol{x}_i,\boldsymbol{v}_1\rangle, \dots, \langle\boldsymbol{x}_i,\boldsymbol{v}_k\rangle\) — the \(j\)-th coordinate measures the extent to which \(\boldsymbol{x}_i\) points along \(\boldsymbol{v}_j\); plot or store those instead of the original \(d\). The reconstruction formula inverts the compression: \(\boldsymbol{x}_i \approx \sum_{j=1}^{k} \langle \boldsymbol{x}_i, \boldsymbol{v}_j\rangle\,\boldsymbol{v}_j\) — and the chapter checkpoint proves exactly how much this reconstruction loses.</p>
+
+<p><strong>How many PCs?</strong> For visualization, \(k\) is 2 or 3 by fiat. For compression, plot the eigenvalues: real data is often close to <em>low rank</em>, so the eigenvalues decay fast and most directions carry almost nothing. The standard recipe is to threshold on variance captured — to keep 90% of the variance, choose the smallest \(k\) with</p>
+
+$$
+\frac{\sum_{j=1}^{k}\lambda_j}{\sum_{j=1}^{d}\lambda_j} \ge 0.9,
+$$
+
+<p>and a computational footnote: the denominator \(\sum_j \lambda_j = \mathrm{trace}(\boldsymbol{X}^{\top}\boldsymbol{X})\) (the sum of the diagonal entries), so you can get the total without computing all \(d\) eigenvalues.</p>
+
+<p>Two famous applications, one for each use of PCA. <em>Visualization:</em> "Do genomes encode geography?" — genotypes of 1,387 Europeans at about 200,000 genome locations (\(n = 1387\), \(d \approx 200{,}000\)), projected onto the top 2 PCs, produce a scatter that looks remarkably like the map of Europe (PC1 ≈ latitude, PC2 ≈ longitude); this is "Genes mirror geography within Europe" (Novembre et al., <em>Nature</em>, 2008). Two unsupervised axes recover continental geography from raw genotypes. <em>Compression:</em> "eigenfaces" — about 2,500 face images at \(256\times256 \approx 65{,}000\) pixels each (\(n = 2500\), \(d \approx 65{,}000\)) can be reconstructed with high accuracy from only <strong>100–150 principal components</strong>, and the components themselves (the "eigenfaces") look like ghostly prototype faces; from "Eigenfaces for recognition" (Turk &amp; Pentland, <em>J. Cognitive Neuroscience</em>, 1991). A 65,000-dimensional image, captured in ~150 numbers.</p>
+
+<div class="box paper"><div class="box-title">Key papers</div>
+<p><strong>On Lines and Planes of Closest Fit to Systems of Points in Space</strong> (Pearson, 1901) — <a href="https://pca.narod.ru/pearson1901.pdf">scanned PDF</a>. Pearson's original geometric framing is exactly the Section 5.3 objective: find the subspace minimizing the sum of squared <em>orthogonal</em> distances to the points. Two showcase results are <strong>"Genes mirror geography within Europe"</strong> (Novembre et al., <em>Nature</em> 2008) and <strong>"Eigenfaces for recognition"</strong> (Turk &amp; Pentland, <em>J. Cognitive Neuroscience</em> 1991).</p>
+</div>
+
+<p><strong>When and why PCA fails.</strong> Three failure modes, all consequences of PCA being <em>linear</em> and <em>orthogonal</em>:</p>
+
+<ol>
+<li><strong>Data not properly scaled/normalized</strong> — a feature on a large numerical scale dominates the top PC purely because of its units (Section 5.2's warning made fatal).</li>
+<li><strong>Non-orthogonal structure</strong> — PCA forces its components to be mutually perpendicular, but the genuinely meaningful directions in your data may not be, so not every PC will be interpretable.</li>
+<li><strong>Non-linear structure</strong> — the killer picture: concentric, "C"-shaped clusters that no straight-line projection can untangle. Here PCA is simply the wrong tool, and nonlinear methods are needed.</li>
+</ol>
+
+<figure>
+<svg viewBox="0 0 420 230" role="img" aria-label="Non-linear concentric structure that PCA cannot separate">
+  <defs><marker id="arr3" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 z" fill="#555"/></marker></defs>
+  <!-- outer ring (red) -->
+  <g fill="#b91c1c">
+    <circle cx="210" cy="115" r="3"/><circle cx="290" cy="60" r="3"/><circle cx="320" cy="115" r="3"/><circle cx="295" cy="170" r="3"/><circle cx="210" cy="200" r="3"/><circle cx="125" cy="170" r="3"/><circle cx="100" cy="115" r="3"/><circle cx="128" cy="58" r="3"/><circle cx="210" cy="28" r="3"/><circle cx="258" cy="38" r="3"/><circle cx="162" cy="38" r="3"/>
+  </g>
+  <!-- middle ring (blue) -->
+  <g fill="#1d4ed8">
+    <circle cx="210" cy="70" r="3"/><circle cx="255" cy="95" r="3"/><circle cx="262" cy="135" r="3"/><circle cx="210" cy="160" r="3"/><circle cx="160" cy="135" r="3"/><circle cx="158" cy="95" r="3"/>
+  </g>
+  <!-- center cluster (green) -->
+  <g fill="#0f766e">
+    <circle cx="208" cy="112" r="3"/><circle cx="216" cy="118" r="3"/><circle cx="202" cy="120" r="3"/><circle cx="214" cy="106" r="3"/>
+  </g>
+  <!-- a "bad" PC line through it -->
+  <line x1="70" y1="180" x2="350" y2="50" stroke="#999" stroke-dasharray="5 3"/>
+  <text x="356" y="48" font-size="12" fill="#666">top PC</text>
+  <text x="210" y="222" text-anchor="middle" font-size="12" fill="#666">three nested groups — no straight projection separates them</text>
+</svg>
+<figcaption>Figure 3 — A non-linear structure. The three groups are nested rings, distinguished by <em>radius</em>, not by any linear direction. Projecting onto any line (dashed) collapses the rings on top of each other — linear PCA cannot find this structure.</figcaption>
+</figure>
+
+<div class="box project"><div class="box-title">Why this matters</div>
+<p>PCA is the most-used algorithm in this chapter outside the exam room. In NLP it is the simplest way to build and inspect word embeddings: hw4 P4 has you run PCA on a \(10{,}000\times10{,}000\) word co-occurrence matrix, read off the eigenvalue decay and the percent variance explained, then find nearest words by cosine similarity — a hands-on bridge to the learned word vectors of <a href="12-word-vectors.html">Chapter 12</a>. That same homework projects words onto a "gender direction" \(\hat{\boldsymbol{w}} = (\boldsymbol{w}_{\text{woman}} - \boldsymbol{w}_{\text{man}})/\|\cdot\|\) to expose embedding bias — a fairness concern (what if LinkedIn matched job-seekers with such embeddings?) that recurs throughout modern NLP. And the spectral toolkit here — "the top eigenvectors of a covariance/Gram matrix are the directions that matter" — is the same machinery behind whitening, low-rank approximation (the LoRA adapters of <a href="08-training-in-practice.html">Chapter 8</a> are a learned low-rank update), and the activation-space analyses used to interpret what large models represent.</p>
+</div>
+
+<div class="checkpoint"><div class="box-title">Check your understanding</div>
+<details><summary>Why is "minimize reconstruction distance" the same problem as "maximize projected variance"?</summary><p>Pythagoras (Figure 2): for each point, \((\text{distance to the line})^2 + (\text{projection length})^2 = \|\boldsymbol{x}_i\|^2\), and \(\|\boldsymbol{x}_i\|^2\) is fixed. So decreasing the summed squared distances is identical to increasing the summed squared projections — and because the data is centered, the summed squared projection <em>is</em> (proportional to) the variance of the projections.</p></details>
+<details><summary>You're told \(\boldsymbol{X}^{\top}\boldsymbol{X}\) has eigenvalues \(50, 30, 15, 4, 1\). How many PCs for 90% variance? What's the reconstruction error keeping 3?</summary><p>Total \(= 100\). Cumulative: \(50, 80, 95\) — three PCs reach 95% \(\ge\) 90%, so \(k=3\) (two would give only 80%). The reconstruction error keeping 3 PCs is the sum of the <em>trailing</em> eigenvalues, \(4 + 1 = 5\) (5% of the variance) — exactly the theorem quiz2 Q4 asks you to prove, derived in the capstone checkpoint below.</p></details>
+<details><summary>The genome scatter looks like a map of Europe. Did PCA "know" about geography?</summary><p>No. PCA only maximized variance in the 200,000-dimensional genotype data. Geographic neighbors interbreed more, so genetic variation correlates with location; the top-2 variance directions therefore happen to align with latitude and longitude. The geography is emergent from the data, not an input — the same reason PC1 flagged Northern Ireland in the food example.</p></details>
+<p>Practice: quiz2 Q4(a)–(b), Q7(9); exam2-practice §1 Q8; hw4 P4 (4.1–4.5).</p>
+</div>
+
+<h2>Summary</h2>
+
+<ul>
+<li><strong>Unsupervised learning</strong> has no labels, so each method optimizes an internal criterion (closeness to centers, data likelihood, retained variance) — never agreement with a ground-truth answer.</li>
+<li><strong>k-means</strong> minimizes \(F = \sum_i\sum_j \gamma_{ij}\|\boldsymbol{x}_i-\boldsymbol{\mu}_j\|_2^2\). Exact minimization is NP-hard; <strong>alternating minimization</strong> solves two easy argmins — assign each point to its nearest center, then move each center to its cluster mean ("verify: take gradients").</li>
+<li>k-means <strong>always converges</strong> (monotone decrease + finitely many \(\le k^n\) assignments + no cycling), but only to a <em>local</em> minimum: the 4-points-on-a-rectangle example gives cost \(4W^2\) vs. the global \(W^2\), and stretching \(L\) makes the local minimizer arbitrarily bad — so initialization matters (k-means++).</li>
+<li>A <strong>GMM</strong> tells a generative story: pick component \(j\) with prior \(\pi_j\), then sample from \(N(\boldsymbol{\mu}_j,\boldsymbol{\Sigma}_j)\). Learning gives soft assignments \(\gamma_{ij}=p(z_i=j\mid\boldsymbol{x}_i)\in[0,1]\). Its incomplete log-likelihood (latent \(z_i\) marginalized out) is non-concave with no closed form.</li>
+<li><strong>EM</strong> solves latent-variable MLE by alternation. The GMM <strong>E-step is Bayes' rule</strong>, \(\gamma_{ij} \propto \pi_j N(\boldsymbol{x}_i\mid\boldsymbol{\mu}_j,\boldsymbol{\Sigma}_j)\) (prior × likelihood, normalized); the <strong>M-step decouples</strong> into a multinomial MLE for \(\pi\) and weighted Gaussian MLEs for \((\boldsymbol{\mu}_j,\boldsymbol{\Sigma}_j)\), giving weighted fraction / mean / covariance. EM never decreases the likelihood (Dempster et al., 1977).</li>
+<li><strong>k-means is hard-EM</strong>: the \(\sigma\to 0\) limit of an equal-weight isotropic GMM, where soft responsibilities collapse to nearest-center indicators.</li>
+<li><strong>PCA</strong> finds directions of maximum projected variance = minimum reconstruction distance (Pythagoras). The objective \(\max \sum_i\sum_j\langle\boldsymbol{x}_i,\boldsymbol{v}_j\rangle^2 = \boldsymbol{v}^{\top}\boldsymbol{X}^{\top}\boldsymbol{X}\boldsymbol{v}\) is solved by the <strong>top-\(k\) eigenvectors of the covariance matrix</strong> \(\boldsymbol{X}^{\top}\boldsymbol{X} = \boldsymbol{Q}\boldsymbol{D}\boldsymbol{Q}^{\top}\) (the spectral argument: diagonal → diagonals-in-disguise → orthogonal rotations).</li>
+<li>Keep enough PCs for ~90% variance (\(\sum_{j\le k}\lambda_j/\mathrm{trace} \ge 0.9\)); PCA powers eigenfaces and the genomes-map-Europe result, but <strong>fails</strong> on unscaled, non-orthogonal, or non-linear data.</li>
+</ul>
+
+<div class="checkpoint"><div class="box-title">Check your understanding — chapter capstone</div>
+<details><summary>Prove the PCA reconstruction-error identity from quiz2 Q4(b): keeping the top \(k\) PCs incurs error \(E = \sum_{j=k+1}^{d}\lambda_j\).</summary><p>Reconstruct \(\boldsymbol{x}_i\) from its top-\(k\) coordinates: \(\hat{\boldsymbol{x}}_i = \sum_{j=1}^k \langle\boldsymbol{x}_i,\boldsymbol{v}_j\rangle\boldsymbol{v}_j\). Because the full eigenbasis \(\{\boldsymbol{v}_1,\dots,\boldsymbol{v}_d\}\) is orthonormal, \(\boldsymbol{x}_i = \sum_{j=1}^d \langle\boldsymbol{x}_i,\boldsymbol{v}_j\rangle\boldsymbol{v}_j\), so the leftover is the tail: \(\|\boldsymbol{x}_i - \hat{\boldsymbol{x}}_i\|^2 = \sum_{j=k+1}^d \langle\boldsymbol{x}_i,\boldsymbol{v}_j\rangle^2\) (orthonormality / Pythagoras). Summing over points, \(E = \sum_i \sum_{j\gt k}\langle\boldsymbol{x}_i,\boldsymbol{v}_j\rangle^2 = \sum_{j\gt k}\|\boldsymbol{X}\boldsymbol{v}_j\|^2\). Finally \(\|\boldsymbol{X}\boldsymbol{v}_j\|^2 = \boldsymbol{v}_j^{\top}\boldsymbol{X}^{\top}\boldsymbol{X}\boldsymbol{v}_j = \boldsymbol{v}_j^{\top}\lambda_j\boldsymbol{v}_j = \lambda_j\) (the eigenvector relation \(\boldsymbol{X}^{\top}\boldsymbol{X}\boldsymbol{v}_j = \lambda_j\boldsymbol{v}_j\) plus \(\|\boldsymbol{v}_j\| = 1\)). So \(E = \sum_{j=k+1}^d \lambda_j\): the reconstruction error is exactly the sum of the discarded eigenvalues — which is why the 90%-variance rule and the reconstruction-error rule are the same rule. This is the three-step guided proof from quiz2 Q4(b), with the full derivation here for reference.</p></details>
+<details><summary>Connect all three algorithms: what single optimization pattern do k-means, EM, and (the greedy view of) PCA share, and where do they differ?</summary><p>All three are <em>alternating / greedy</em> optimizations of an internal objective with no labels. k-means and EM literally alternate two blocks (assignments ↔ parameters), each an exact subproblem; PCA's greedy view peels off one variance-maximizing orthogonal direction at a time. They differ in what's guaranteed: PCA's objective is solved <em>exactly</em> by eigendecomposition (a convex problem in disguise — no local minima), whereas k-means and EM optimize non-convex objectives and can stall at local optima, so initialization matters for them but not for PCA.</p></details>
+<details><summary>You fit a GMM and one component's covariance \(\boldsymbol{\Sigma}_j\) collapses toward zero while the log-likelihood shoots to \(+\infty\). What happened, and how does it connect to the chapter's "no ground truth" warning?</summary><p>A Gaussian centered exactly on a single point with vanishing variance assigns that point unbounded density — the GMM likelihood is unbounded, with singular solutions where a component "claims" one point and shrinks to a spike. EM, ascending the likelihood, can drift toward such a degenerate peak. It's the sharpest illustration of the Section 1 caveat: maximizing the internal criterion (likelihood) isn't the same as finding good structure. The fix is regularization — a floor on \(\boldsymbol{\Sigma}_j\), or a prior — so the criterion you optimize matches the clustering you actually want.</p></details>
+<p>Practice: quiz2 Q1 (k-means), Q4 (PCA proof), Q7(7)–(9); exam2-practice §1 Q8–Q11, §2 (EM derivation); hw4 P2 (GMM/EM), P4 (PCA).</p>
+</div>
+
+<h2>Going deeper</h2>
+
+<ul>
+<li><strong><a href="https://academic.oup.com/jrsssb/article/39/1/1/7027539">Dempster, Laird &amp; Rubin, "Maximum Likelihood from Incomplete Data via the EM Algorithm" (1977)</a></strong> — the founding EM paper. Read §1–2 for the E-step/M-step alternation and the monotone-likelihood proof; Bishop's <em>PRML</em> Chapter 9 is the gentler companion (full GMM derivation, EM as ELBO ascent).</li>
+<li><strong><a href="https://web.stanford.edu/class/cs168/l/l7.pdf">Gregory Valiant, Stanford CS168 notes (lectures 7–8 on PCA)</a></strong> — the source this chapter's PCA treatment is built on. The figures (scaling, the ellipse stretch, good-line-vs-bad-line) and the diagonals-in-disguise argument are all here in fuller detail.</li>
+<li><strong><a href="https://cs229.stanford.edu/main_notes.pdf">Stanford CS229 lecture notes</a></strong> (Ng &amp; Ma) — a second, equally rigorous pass on clustering, EM, and PCA: k-means convergence, EM derived via Jensen's inequality, and PCA from the covariance eigenvectors, all with the math worked out.</li>
+<li><strong><a href="https://statquest.org/">StatQuest (Josh Starmer)</a></strong> — watch the PCA video before the eigenvector algebra here ever feels like symbol-pushing; the k-means video is an excellent 15-minute first exposure.</li>
+<li><strong><a href="https://www.3blue1brown.com/lessons/eola-preview/">3Blue1Brown, "Essence of Linear Algebra"</a></strong> — the eigenvectors/eigenvalues and change-of-basis episodes are the visual model that makes \(\boldsymbol{A}=\boldsymbol{Q}\boldsymbol{D}\boldsymbol{Q}^{\top}\) (rotate, stretch, rotate back) click; indispensable if Sections 5.6–5.8 felt abstract.</li>
+</ul>
+
+<p>Part I now turns from learning from a fixed dataset to learning by acting: <a href="10-bandits.html">Chapter 10</a> introduces multi-armed bandits and online decisions, where the learner sees only the reward of the arm it pulled, and the exploration-versus-exploitation tension begins.</p>
+
+</div>
+</main>
+<script>window.ROOT='../';</script>
+<script src="../assets/nav.js"></script>
+</body>
+</html>
